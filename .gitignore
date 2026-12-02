@@ -1,0 +1,17 @@
+# 构建产物
+/bin/
+*.log
+
+# 大模型权重：按 models/face/README.md 与 README 中的地址单独下载
+/models/*.gguf
+/models/face/*.onnx
+
+# 测试图片含真实个人证件信息，禁止入库
+/docs/
+
+# 派生结果
+/results_*.json
+
+# 系统与编辑器
+.DS_Store
+.idea/

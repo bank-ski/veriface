@@ -1,0 +1,2294 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+    <meta charset="utf-8">
+    <meta content="width=device-width, initial-scale=1, viewport-fit=cover" name="viewport">
+    <meta name="color-scheme" content="light">
+    <title>人脸核验与活体检测 · 本地体验页</title>
+    <!-- 视觉与交互借鉴 facial-liveness-verification-go 的 dev H5 联调页，
+         按本项目 /verify 与 /liveness 接口重写流程。单文件、无外部依赖。 -->
+    <style>
+        :root {
+            --face: 232px; /* 取景框直径：手机默认，桌面端按视口放大 */
+            --blue: #1677ff;
+            --blue-deep: #0e42d2;
+            --green: #07c160;
+            --red: #fa5151;
+            --ink: #1a1a1a;
+            --ink-2: #595959;
+            --ink-3: #8c8c8c;
+            --line: #ececec;
+            --bg: #f5f6f8;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        html, body {
+            height: 100%;
+        }
+
+        body {
+            background: #17181c;
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC",
+            "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+            color: var(--ink);
+            display: flex;
+            justify-content: center;
+        }
+
+        .phone {
+            position: relative;
+            width: 100%;
+            max-width: 430px;
+            min-height: 100dvh;
+            background: var(--bg);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        /* 桌面端：取景框按视口高度放大，摄像头前无需坐得很远 */
+        @media (min-width: 700px) and (min-height: 620px) {
+            :root {
+                --face: min(56vh, 520px);
+            }
+
+            .phone {
+                max-width: 680px;
+            }
+
+            .camera-stage .hint {
+                font-size: 20px;
+            }
+
+            .camera-stage .subhint {
+                font-size: 14px;
+            }
+        }
+
+        /* ---------- 顶部导航 ---------- */
+        .navbar {
+            flex: none;
+            height: 52px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 0 16px;
+            background: var(--bg);
+            position: relative;
+            z-index: 30;
+        }
+
+        .navbar .back {
+            font-size: 22px;
+            line-height: 1;
+            color: var(--ink);
+            padding: 4px 8px 4px 0;
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .navbar .title {
+            font-size: 17px;
+            font-weight: 600;
+        }
+
+        .navbar .spacer {
+            flex: 1;
+        }
+
+        .navbar .gear {
+            font-size: 20px;
+            color: var(--ink-2);
+            cursor: pointer;
+            padding: 4px 0 4px 8px;
+            user-select: none;
+        }
+
+        /* ---------- 步骤条 ---------- */
+        .steps {
+            flex: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 6px 16px 14px;
+        }
+
+        .steps .step {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 13px;
+            color: var(--ink-3);
+        }
+
+        .steps .dot {
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            font-size: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #e2e4e9;
+            color: var(--ink-3);
+            font-weight: 600;
+        }
+
+        .steps .step.active {
+            color: var(--blue);
+            font-weight: 600;
+        }
+
+        .steps .step.active .dot {
+            background: var(--blue);
+            color: #fff;
+        }
+
+        .steps .step.done {
+            color: var(--green);
+        }
+
+        .steps .step.done .dot {
+            background: var(--green);
+            color: #fff;
+        }
+
+        .steps .bar {
+            width: 36px;
+            height: 2px;
+            background: #e2e4e9;
+            border-radius: 2px;
+        }
+
+        .steps .bar.done {
+            background: var(--green);
+        }
+
+        main {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+        }
+
+        .view {
+            display: none;
+            flex: 1;
+            flex-direction: column;
+            min-height: 0;
+        }
+
+        .view.show {
+            display: flex;
+        }
+
+        /* ---------- 普通内容页（intro / result / done） ---------- */
+        .page {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            padding: 8px 20px calc(24px + env(safe-area-inset-bottom));
+            overflow-y: auto;
+        }
+
+        .card {
+            background: #fff;
+            border-radius: 16px;
+            padding: 18px 16px;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, .04);
+        }
+
+        .card + .card {
+            margin-top: 12px;
+        }
+
+        .card h3 {
+            font-size: 15px;
+            font-weight: 600;
+            margin-bottom: 8px;
+        }
+
+        .card p, .card li {
+            font-size: 13px;
+            color: var(--ink-2);
+            line-height: 1.8;
+        }
+
+        .card ul {
+            padding-left: 18px;
+        }
+
+        .kv {
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            font-size: 13px;
+            padding: 7px 0;
+            border-bottom: 1px dashed var(--line);
+        }
+
+        .kv:last-child {
+            border-bottom: none;
+        }
+
+        .kv .k {
+            color: var(--ink-3);
+            flex: none;
+        }
+
+        .kv .v {
+            color: var(--ink);
+            text-align: right;
+            word-break: break-all;
+        }
+
+        .kv .v.mono {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 12px;
+        }
+
+        .agree {
+            display: flex;
+            gap: 10px;
+            align-items: flex-start;
+            margin-top: 14px;
+        }
+
+        .agree input {
+            width: 18px;
+            height: 18px;
+            margin-top: 2px;
+            accent-color: var(--blue);
+            flex: none;
+        }
+
+        .agree label {
+            font-size: 13px;
+            color: var(--ink-2);
+            line-height: 1.7;
+            cursor: pointer;
+        }
+
+        .agree a {
+            color: var(--blue);
+            text-decoration: none;
+        }
+
+        .btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            height: 48px;
+            border-radius: 24px;
+            border: none;
+            font-size: 16px;
+            font-weight: 600;
+            background: var(--blue);
+            color: #fff;
+            cursor: pointer;
+            transition: opacity .15s;
+        }
+
+        .btn:disabled {
+            background: #b8cbf5;
+            cursor: not-allowed;
+        }
+
+        .btn.ghost {
+            background: #fff;
+            color: var(--blue);
+            border: 1px solid #b8cbf5;
+        }
+
+        .btn.green {
+            background: var(--green);
+        }
+
+        .btn.red-ghost {
+            background: #fff;
+            color: var(--red);
+            border: 1px solid #ffd1d1;
+        }
+
+        .btn + .btn {
+            margin-top: 10px;
+        }
+
+        .btn-area {
+            margin-top: 18px;
+        }
+
+        /* ---------- 相机取景页 ---------- */
+        .camera-stage {
+            position: relative;
+            flex: 1;
+            min-height: 0;
+            background: radial-gradient(120% 90% at 50% 0%, #12294e 0%, #05070d 70%);
+            overflow: hidden;
+        }
+
+        .camera-stage video {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* 前置镜像，符合大厂刷脸页习惯 */
+        }
+
+        /* 中央圆框 + 四周压暗（大盒阴影遮罩法） */
+        .mask-ring {
+            position: absolute;
+            left: 50%;
+            top: 42%;
+            width: var(--face);
+            height: var(--face);
+            transform: translate(-50%, -50%);
+            border-radius: 50%;
+            box-shadow: 0 0 0 9999px rgba(3, 6, 12, .78);
+            border: 2px solid rgba(255, 255, 255, .85);
+        }
+
+        .mask-ring::before {
+            content: "";
+            position: absolute;
+            inset: -14px;
+            border-radius: 50%;
+            border: 2px solid rgba(22, 119, 255, .55);
+            animation: breathe 2.2s ease-in-out infinite;
+        }
+
+        @keyframes breathe {
+            0%, 100% {
+                transform: scale(1);
+                opacity: .9;
+            }
+            50% {
+                transform: scale(1.045);
+                opacity: .35;
+            }
+        }
+
+        .scanline {
+            position: absolute;
+            left: 50%;
+            top: 42%;
+            width: var(--face);
+            height: var(--face);
+            transform: translate(-50%, -50%);
+            border-radius: 50%;
+            overflow: hidden;
+            pointer-events: none;
+        }
+
+        .scanline::after {
+            content: "";
+            position: absolute;
+            left: 10%;
+            width: 80%;
+            height: 46px;
+            border-radius: 50%;
+            background: linear-gradient(to bottom, rgba(22, 119, 255, 0), rgba(22, 119, 255, .55));
+            animation: scan 2.4s ease-in-out infinite;
+        }
+
+        @keyframes scan {
+            0% {
+                top: -18%;
+            }
+            55% {
+                top: 78%;
+            }
+            100% {
+                top: -18%;
+            }
+        }
+
+        /* 进度环 */
+        .ring {
+            position: absolute;
+            left: 50%;
+            top: 42%;
+            width: calc(var(--face) + 34px);
+            height: calc(var(--face) + 34px);
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+        }
+
+        .ring circle {
+            fill: none;
+            stroke-width: 4;
+        }
+
+        .ring .bg {
+            stroke: rgba(255, 255, 255, .12);
+        }
+
+        .ring .fg {
+            stroke: var(--blue);
+            stroke-linecap: round;
+            transform: rotate(-90deg);
+            transform-origin: center;
+            transition: stroke-dashoffset .25s ease;
+        }
+
+        .camera-stage .hint {
+            position: absolute;
+            left: 0;
+            right: 0;
+            top: calc(42% + var(--face) / 2 + 34px);
+            text-align: center;
+            color: #fff;
+            font-size: 16px;
+            font-weight: 600;
+            text-shadow: 0 1px 6px rgba(0, 0, 0, .6);
+            padding: 0 24px;
+        }
+
+        .camera-stage .subhint {
+            position: absolute;
+            left: 0;
+            right: 0;
+            top: calc(42% + var(--face) / 2 + 64px);
+            text-align: center;
+            color: rgba(255, 255, 255, .66);
+            font-size: 12px;
+            padding: 0 24px;
+        }
+
+        .camera-stage .error-tip {
+            position: absolute;
+            left: 50%;
+            transform: translateX(-50%);
+            top: 16px;
+            max-width: 86%;
+            background: rgba(250, 81, 81, .92);
+            color: #fff;
+            font-size: 13px;
+            padding: 8px 14px;
+            border-radius: 18px;
+            display: none;
+        }
+
+        .camera-stage .foot {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: calc(18px + env(safe-area-inset-bottom));
+            padding: 0 28px;
+        }
+
+        .camera-stage .foot .btn {
+            background: rgba(255, 255, 255, .14);
+            border: 1px solid rgba(255, 255, 255, .4);
+            backdrop-filter: blur(6px);
+        }
+
+        .camera-stage .foot .btn.primary {
+            background: var(--blue);
+            border-color: var(--blue);
+        }
+
+        /* ---------- 处理中 ---------- */
+        .processing {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 18px;
+        }
+
+        .spinner {
+            width: 52px;
+            height: 52px;
+            border-radius: 50%;
+            border: 4px solid #e2e4e9;
+            border-top-color: var(--blue);
+            animation: spin .9s linear infinite;
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        .processing .t1 {
+            font-size: 16px;
+            font-weight: 600;
+        }
+
+        .processing .t2 {
+            font-size: 13px;
+            color: var(--ink-3);
+        }
+
+        /* ---------- 结果页 ---------- */
+        .result-hero {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 34px 0 8px;
+        }
+
+        .badge {
+            width: 96px;
+            height: 96px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .badge.ok {
+            background: linear-gradient(160deg, #35d58a, #07c160);
+            box-shadow: 0 10px 28px rgba(7, 193, 96, .35);
+        }
+
+        .badge.bad {
+            background: linear-gradient(160deg, #ff8f76, #fa5151);
+            box-shadow: 0 10px 28px rgba(250, 81, 81, .35);
+        }
+
+        .badge svg {
+            width: 46px;
+            height: 46px;
+        }
+
+        .badge.ok path {
+            stroke: #fff;
+            stroke-width: 7;
+            fill: none;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            stroke-dasharray: 80;
+            stroke-dashoffset: 80;
+            animation: draw .5s .1s ease forwards;
+        }
+
+        @keyframes draw {
+            to {
+                stroke-dashoffset: 0;
+            }
+        }
+
+        .result-hero .t1 {
+            margin-top: 16px;
+            font-size: 20px;
+            font-weight: 700;
+        }
+
+        .result-hero .t2 {
+            margin-top: 6px;
+            font-size: 13px;
+            color: var(--ink-3);
+            text-align: center;
+            padding: 0 24px;
+        }
+
+        .score-wrap {
+            margin: 16px 0 4px;
+            width: 100%;
+            padding: 0 4px;
+        }
+
+        .score-bar {
+            height: 8px;
+            border-radius: 4px;
+            background: #e2e4e9;
+            overflow: hidden;
+        }
+
+        .score-bar i {
+            display: block;
+            height: 100%;
+            width: 0;
+            border-radius: 4px;
+            background: linear-gradient(90deg, #69b1ff, var(--blue));
+            transition: width .8s ease;
+        }
+
+        .score-cap {
+            display: flex;
+            justify-content: space-between;
+            font-size: 11px;
+            color: var(--ink-3);
+            margin-top: 6px;
+        }
+
+        /* ---------- 配置抽屉 ---------- */
+        .drawer-mask {
+            position: absolute;
+            inset: 0;
+            background: rgba(0, 0, 0, .45);
+            z-index: 40;
+            display: none;
+        }
+
+        .drawer {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 41;
+            background: #fff;
+            border-radius: 20px 20px 0 0;
+            padding: 18px 18px calc(20px + env(safe-area-inset-bottom));
+            transform: translateY(105%);
+            transition: transform .25s ease;
+        }
+
+        .drawer.open {
+            transform: translateY(0);
+        }
+
+        .drawer h3 {
+            font-size: 15px;
+            margin-bottom: 12px;
+        }
+
+        .drawer label {
+            display: block;
+            font-size: 12px;
+            color: var(--ink-3);
+            margin: 10px 0 6px;
+        }
+
+        .drawer input, .drawer textarea {
+            width: 100%;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 10px 12px;
+            font-size: 13px;
+            font-family: inherit;
+            outline: none;
+        }
+
+        .drawer input:focus, .drawer textarea:focus {
+            border-color: var(--blue);
+        }
+
+        .drawer textarea {
+            height: 84px;
+            resize: none;
+            font-family: ui-monospace, Menlo, monospace;
+        }
+
+        .drawer .tip {
+            font-size: 11px;
+            color: var(--ink-3);
+            margin-top: 6px;
+            line-height: 1.6;
+        }
+
+        /* toast */
+        #toast {
+            position: absolute;
+            left: 50%;
+            bottom: 96px;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, .78);
+            color: #fff;
+            font-size: 13px;
+            padding: 9px 16px;
+            border-radius: 18px;
+            z-index: 60;
+            display: none;
+            max-width: 86%;
+            text-align: center;
+        }
+
+        .sec-title {
+            font-size: 13px;
+            color: var(--ink-3);
+            margin: 18px 4px 8px;
+        }
+    
+        /* ---------- 适配新增：模式选择 / 上传 / 明细 ---------- */
+        .mode-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 10px;
+        }
+
+        @media (min-width: 560px) {
+            .mode-grid {
+                grid-template-columns: 1fr 1fr;
+            }
+        }
+
+        .mode-card {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            text-align: left;
+            padding: 14px 16px;
+            background: #fff;
+            border: 1.5px solid var(--line);
+            border-radius: 16px;
+            font-family: inherit;
+            cursor: pointer;
+            transition: border-color .15s, box-shadow .15s;
+        }
+
+        .mode-card svg {
+            width: 22px;
+            height: 22px;
+            color: var(--blue);
+        }
+
+        .mode-card b {
+            font-size: 14px;
+            color: var(--ink);
+        }
+
+        .mode-card small {
+            font-size: 12px;
+            color: var(--ink-3);
+            line-height: 1.5;
+        }
+
+        .mode-card.active {
+            border-color: var(--blue);
+            box-shadow: 0 0 0 3px rgba(22, 119, 255, .12);
+        }
+
+        .upload-box {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            min-height: 132px;
+            border: 1.5px dashed #c8d3e6;
+            border-radius: 14px;
+            padding: 16px;
+            cursor: pointer;
+            background: #fafcff;
+            transition: border-color .15s, background .15s;
+        }
+
+        .upload-box.dragover {
+            border-color: var(--blue);
+            background: #f0f7ff;
+        }
+
+        .upload-box img {
+            max-width: 100%;
+            max-height: 180px;
+            border-radius: 10px;
+            object-fit: contain;
+            display: block;
+        }
+
+        .upload-empty {
+            font-size: 13px;
+            color: var(--ink-3);
+            text-align: center;
+            line-height: 1.7;
+        }
+
+        .upload-empty svg {
+            width: 26px;
+            height: 26px;
+            color: #9fb6dd;
+            margin-bottom: 4px;
+        }
+
+        .camera-stage .foot {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .voice-btn {
+            position: absolute;
+            top: 16px;
+            right: 16px;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, .4);
+            background: rgba(255, 255, 255, .14);
+            color: #fff;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            backdrop-filter: blur(6px);
+            transition: opacity .15s;
+        }
+
+        .voice-btn.off {
+            opacity: .45;
+        }
+
+        .camera-stage .foot .btn:disabled {
+            opacity: .6;
+            background: rgba(255, 255, 255, .18);
+            border-color: rgba(255, 255, 255, .3);
+        }
+
+        .camera-stage .foot .btn.primary:disabled {
+            background: #4a7fd4;
+        }
+
+        .camera-stage .foot .btn {
+            height: 44px;
+            font-size: 15px;
+        }
+
+        .probe-row {
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            font-size: 13px;
+            padding: 7px 0;
+            border-bottom: 1px dashed var(--line);
+        }
+
+        .probe-row:last-child {
+            border-bottom: none;
+        }
+
+        .probe-row .sim {
+            font-variant-numeric: tabular-nums;
+            font-weight: 600;
+        }
+
+        .probe-row .sim.ok {
+            color: var(--green);
+        }
+
+        .probe-row .sim.bad {
+            color: var(--red);
+        }
+
+        .probe-row .sim.err {
+            color: var(--ink-3);
+            font-weight: 400;
+        }
+
+        .badge.warn {
+            background: linear-gradient(160deg, #ffc36b, #f59e0b);
+            box-shadow: 0 10px 28px rgba(245, 158, 11, .35);
+        }
+
+        .badge.bad path, .badge.warn path {
+            stroke: #fff;
+            stroke-width: 7;
+            fill: none;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
+
+        .type-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .type-pill {
+            height: 32px;
+            padding: 0 14px;
+            border-radius: 999px;
+            border: 1.5px solid var(--line);
+            background: #fff;
+            font-size: 13px;
+            font-family: inherit;
+            color: var(--ink-2);
+            cursor: pointer;
+        }
+
+        .type-pill.active {
+            border-color: var(--blue);
+            color: var(--blue);
+            background: #eef4ff;
+            font-weight: 600;
+        }
+
+        .text-input {
+            width: 100%;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 9px 12px;
+            font-size: 13px;
+            font-family: inherit;
+            outline: none;
+        }
+
+        .text-input:focus {
+            border-color: var(--blue);
+        }
+
+        .ocr-text {
+            white-space: pre-wrap;
+            word-break: break-word;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 12px;
+            line-height: 1.65;
+            background: #fafbfd;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 10px 12px;
+            max-height: 240px;
+            overflow: auto;
+            margin: 0;
+        }
+
+        .field-row {
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            font-size: 13px;
+            padding: 7px 0;
+            border-bottom: 1px dashed var(--line);
+        }
+
+        .field-row:last-child {
+            border-bottom: none;
+        }
+
+        .field-row .k {
+            color: var(--ink-3);
+            flex: none;
+            max-width: 46%;
+        }
+
+        .field-row .v {
+            text-align: right;
+            word-break: break-all;
+        }
+
+        .chip-ok, .chip-bad {
+            display: inline-block;
+            margin-left: 6px;
+            padding: 1px 7px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+
+        .chip-ok {
+            background: #e8f8ee;
+            color: #07934a;
+        }
+
+        .chip-bad {
+            background: #ffecec;
+            color: #d33;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+<div class="phone" id="app">
+    <header class="navbar">
+        <span class="back" id="btnBack" style="visibility:hidden" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </span>
+        <span class="title" id="navTitle">人脸核验与活体检测</span>
+        <span class="spacer"></span>
+        <span class="gear" id="btnGear" role="button" tabindex="0" aria-label="联调配置">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </span>
+    </header>
+
+    <div class="steps" id="steps">
+        <div class="step active" id="step1"><span class="dot">1</span><span>准备</span></div>
+        <div class="bar" id="bar1"></div>
+        <div class="step" id="step2"><span class="dot">2</span><span>采集</span></div>
+        <div class="bar" id="bar2"></div>
+        <div class="step" id="step3"><span class="dot">3</span><span>结果</span></div>
+    </div>
+
+    <main>
+        <!-- ① 首页 -->
+        <section class="view show" id="v-intro">
+            <div class="page">
+                <div class="card">
+                    <h3>本机人脸核验与活体检测</h3>
+                    <p>全部推理在本地完成，不调用云端服务：</p>
+                    <ul>
+                        <li><b>证件核验</b>：证件照人像与自拍帧做 1:1 比对，输出相似度</li>
+                        <li><b>活体检测</b>：多帧静默活体，识别照片 / 屏幕翻拍</li>
+                        <li>页面可联动 OCR 服务，先取字段再做身份核验</li>
+                    </ul>
+                </div>
+
+                <div class="sec-title">选择能力</div>
+                <div class="mode-grid">
+                    <button class="mode-card active" type="button" data-mode="full">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.5-4.8 2.5.9-5.4L4.2 7.7l5.4-.8z"/></svg>
+                        <b>完整核验</b>
+                        <small>证件识别 + 人脸比对 + 活体，一次给出综合结论</small>
+                    </button>
+                    <button class="mode-card" type="button" data-mode="ocr">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                        <b>证件识别（OCR）</b>
+                        <small>文本全文识别，或按 RG / CIN / CNH / 自定义字段抽取 JSON</small>
+                    </button>
+                    <button class="mode-card" type="button" data-mode="verify">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M15 8h3M15 12h3M7 16h10"/></svg>
+                        <b>人脸比对（1:1）</b>
+                        <small>上传证件照 + 采集自拍，输出余弦相似度与是否同一人</small>
+                    </button>
+                    <button class="mode-card" type="button" data-mode="liveness">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                        <b>仅活体检测</b>
+                        <small>采集 3 帧做静默活体投票，判断真人 / 翻拍</small>
+                    </button>
+                </div>
+
+                <div class="card" id="docCard" style="margin-top:12px">
+                    <h3>证件照</h3>
+                    <input type="file" id="docInput" accept="image/*" hidden>
+                    <label class="upload-box" id="docDrop" for="docInput">
+                        <span class="upload-empty" id="docEmpty">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                            <br>
+                            点击选择证件照，或把图片拖到这里
+                        </span>
+                        <img id="docPreview" class="hidden" alt="证件照预览">
+                    </label>
+                    <div class="kv" style="margin-top:10px">
+                        <span class="k">已选文件</span>
+                        <span class="v" id="docName">未选择</span>
+                    </div>
+                </div>
+
+                <div class="card hidden" id="docTypeCard" style="margin-top:12px">
+                    <h3>识别类型</h3>
+                    <div class="type-row" id="typeRow">
+                        <button class="type-pill" type="button" data-type="text">全文识别</button>
+                        <button class="type-pill active" type="button" data-type="br_cin">巴西 CIN</button>
+                        <button class="type-pill" type="button" data-type="br_rg">巴西 RG</button>
+                        <button class="type-pill" type="button" data-type="br_cnh">巴西 CNH</button>
+                        <button class="type-pill" type="button" data-type="custom">自定义字段</button>
+                    </div>
+                    <div class="hidden" id="customFieldsWrap" style="margin-top:10px">
+                        <input id="customFields" class="text-input" placeholder="字段名，逗号分隔，例如 name, cpf, birth_date">
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h3>采集说明</h3>
+                    <ul>
+                        <li>采集会依次要求：正对屏幕 → 向左转头 → 向右转头 → 张嘴，动作识别通过才进入下一步</li>
+                        <li>请正对摄像头，光线充足、不逆光，脸部完整落在取景框内；语音提示可点右上角喇叭关闭</li>
+                        <li>请勿使用照片或屏幕翻拍代替真人，活体会判为攻击</li>
+                        <li>帧仅用于本次请求，页面不做本地留存</li>
+                    </ul>
+                </div>
+
+                <div class="card">
+                    <div class="kv"><span class="k">服务地址</span><span class="v mono" id="cfgBaseText">同源</span></div>
+                    <div class="kv"><span class="k">相似度阈值</span><span class="v" id="cfgThresholdText">0.35</span></div>
+                    <div class="kv"><span class="k">模型版本</span><span class="v mono" id="cfgModelText">--</span></div>
+                </div>
+
+                <div class="card" style="margin-top:12px">
+                    <h3>语音语言</h3>
+                    <div class="type-row" id="langRow">
+                        <button class="type-pill active" type="button" data-lang="zh">中文</button>
+                        <button class="type-pill" type="button" data-lang="en">English</button>
+                        <button class="type-pill" type="button" data-lang="pt">Português</button>
+                    </div>
+                </div>
+
+                <div class="agree">
+                    <input id="agreeChk" type="checkbox">
+                    <label for="agreeChk">我已阅读并同意《人脸信息处理告知同意书》，同意本地服务仅为本次身份核验采集与处理我的人脸信息。</label>
+                </div>
+                <div class="btn-area">
+                    <button class="btn" id="btnStart" disabled>开始采集自拍</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- ② 相机采集 -->
+        <section class="view" id="v-camera">
+            <div class="camera-stage">
+                <video autoplay id="cam" muted playsinline></video>
+                <div class="mask-ring"></div>
+                <div class="scanline" id="scanline" style="display:none"></div>
+                <button class="voice-btn" id="btnVoice" type="button" aria-label="语音提示开关" title="语音提示：开">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                </button>
+                <div class="error-tip" id="camError"></div>
+                <div class="hint" id="camHint">请将脸移入取景框</div>
+                <div class="subhint" id="camSub">正在打开摄像头…</div>
+                <div class="foot">
+                    <button class="btn primary" id="btnCapture" disabled>开始动作采集</button>
+                    <button class="btn ghost" id="btnUseFile" type="button">使用图片文件代替</button>
+                </div>
+                <input type="file" id="frameInput" accept="image/*" multiple hidden>
+            </div>
+        </section>
+
+        <!-- ③ 处理中 -->
+        <section class="view" id="v-processing">
+            <div class="processing">
+                <div class="spinner"></div>
+                <div class="t1" id="procT1">正在处理</div>
+                <div class="t2" id="procT2">本地推理中，请稍候</div>
+            </div>
+        </section>
+
+        <!-- ④ 结果 -->
+        <section class="view" id="v-result">
+            <div class="page">
+                <div class="result-hero">
+                    <div class="badge ok" id="resBadge">
+                        <svg viewBox="0 0 52 52"><path id="resIcon" d="M14 27 L23 36 L39 17"/></svg>
+                    </div>
+                    <div class="t1" id="resTitle">--</div>
+                    <div class="t2" id="resDesc"></div>
+                </div>
+                <div class="score-wrap" id="scoreWrap">
+                    <div class="score-bar"><i id="scoreBar"></i></div>
+                    <div class="score-cap"><span>0</span><span id="scoreVal">--</span><span id="scoreMax">1.0</span></div>
+                </div>
+                <div class="card" id="resDetailCard">
+                    <div class="kv"><span class="k">检测模式</span><span class="v" id="resMode">--</span></div>
+                    <div class="kv"><span class="k">相似度</span><span class="v" id="resSim">--</span></div>
+                    <div class="kv"><span class="k">判定阈值</span><span class="v" id="resThreshold">--</span></div>
+                    <div class="kv"><span class="k">活体状态</span><span class="v" id="resLiveness">--</span></div>
+                    <div class="kv"><span class="k">动作人脸一致性</span><span class="v" id="resConsistency">--</span></div>
+                    <div class="kv"><span class="k" id="resFramesLabel">帧数</span><span class="v" id="resFrames">--</span></div>
+                    <div class="kv"><span class="k">模型版本</span><span class="v mono" id="resModel">--</span></div>
+                </div>
+                <div class="sec-title" id="fieldsTitle" style="display:none">抽取字段</div>
+                <div class="card hidden" id="fieldsCard"></div>
+                <div class="sec-title" id="ocrTextTitle" style="display:none">OCR 原文</div>
+                <div class="card hidden" id="ocrTextCard"><pre class="ocr-text" id="ocrText"></pre></div>
+                <div class="sec-title" id="probeTitle" style="display:none">逐帧明细</div>
+                <div class="card hidden" id="probeCard"></div>
+                <div class="btn-area">
+                    <button class="btn" id="btnAgain">再测一次</button>
+                    <button class="btn ghost" id="btnHome">返回首页</button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- 配置抽屉 -->
+    <div class="drawer-mask" id="drawerMask"></div>
+    <div class="drawer" id="drawer">
+        <h3>联调配置</h3>
+        <label>人脸服务地址（留空 = 当前页面同源）</label>
+        <input id="cfgBase" placeholder="http://127.0.0.1:8092" inputmode="url">
+        <label>相似度阈值（证件核验用）</label>
+        <input id="cfgThreshold" type="number" min="0.05" max="0.95" step="0.01" placeholder="0.35">
+        <div class="tip">所有推理在本机完成，图片仅用于本次请求，不做本地留存。活体阈值与 live 比例由服务端启动参数决定。</div>
+        <div class="btn-area" style="display:flex;gap:10px">
+            <button class="btn" id="btnSaveCfg" style="flex:1">保存</button>
+            <button class="btn ghost" id="btnCloseCfg" style="flex:1">关闭</button>
+        </div>
+    </div>
+
+    <div id="toast"></div>
+</div>
+
+<script>
+    "use strict";
+
+    const $ = (id) => document.getElementById(id);
+    const ERR_TEXT = {
+        NO_FACE: "未检测到人脸，请正对取景框后重试",
+        LOW_QUALITY: "画面质量不足，请补光或换一张更清晰的照片",
+        LIVENESS_FAILED: "活体检测未通过，请以真人状态重试",
+        NETWORK: "无法连接本地服务，请确认 8092 端口已启动",
+        BAD_REQUEST: "请求参数不完整，请重新采集",
+        OCR_UNAVAILABLE: "本地 OCR 服务未启动（18499），请先运行 ./scripts/start_server.sh",
+        OCR_ERROR: "OCR 服务返回异常，请稍后重试"
+    };
+    const DOC_TYPE_LABEL = {
+        text: "全文识别",
+        br_cin: "巴西 CIN",
+        br_rg: "巴西 RG",
+        br_cnh: "巴西 CNH",
+        custom: "自定义字段"
+    };
+    const state = {
+        mode: "full",
+        docFile: null,
+        docType: "br_cin",
+        customFields: "",
+        frames: [],
+        actionFrames: [],
+        actionsPassed: 0,
+        retryStep: 0,
+        refBlob: null,
+        baseline: 0,
+        consistency: [],
+        stream: null,
+        capturing: false,
+        voice: localStorage.getItem("mocr.face.voice") !== "off",
+        lang: localStorage.getItem("mocr.face.lang") || "zh",
+        voiceWarmed: false,
+        apiBase: localStorage.getItem("mocr.face.apiBase") || "",
+        threshold: parseFloat(localStorage.getItem("mocr.face.threshold") || "0.35")
+    };
+
+    function toast(msg, ms) {
+        const t = $("toast");
+        t.textContent = msg;
+        t.style.display = "block";
+        clearTimeout(toast._h);
+        toast._h = setTimeout(() => (t.style.display = "none"), ms || 2600);
+    }
+
+    function base() {
+        return state.apiBase ? state.apiBase.replace(/\/+$/, "") : location.origin;
+    }
+
+    function showView(name) {
+        ["intro", "camera", "processing", "result"].forEach((v) => {
+            $("v-" + v).classList.toggle("show", v === name);
+        });
+        $("btnBack").style.visibility = (name === "camera" || name === "result") ? "visible" : "hidden";
+    }
+
+    function setStep(n) {
+        [1, 2, 3].forEach((i) => {
+            const el = $("step" + i);
+            el.classList.toggle("active", i === n);
+            el.classList.toggle("done", i < n);
+            const dot = el.querySelector(".dot");
+            dot.textContent = i < n ? "✓" : String(i);
+        });
+        $("bar1").classList.toggle("done", n > 1);
+        $("bar2").classList.toggle("done", n > 2);
+    }
+
+    const START_TEXT = {
+        full: "开始完整核验",
+        ocr: "开始证件识别",
+        verify: "开始采集自拍",
+        liveness: "开始活体采集"
+    };
+
+    function updateIntro() {
+        const needsDoc = state.mode === "full" || state.mode === "verify" || state.mode === "ocr";
+        $("docCard").classList.toggle("hidden", !needsDoc);
+        $("docTypeCard").classList.toggle("hidden", !(state.mode === "full" || state.mode === "ocr"));
+        $("customFieldsWrap").classList.toggle("hidden", state.docType !== "custom");
+        $("btnStart").textContent = START_TEXT[state.mode] || "开始";
+        $("step2").children[1].textContent = state.mode === "ocr" ? "识别" : "采集";
+        const canStart = $("agreeChk").checked && (needsDoc ? !!state.docFile : true);
+        $("btnStart").disabled = !canStart;
+        $("cfgBaseText").textContent = state.apiBase || "同源";
+        $("cfgThresholdText").textContent = state.threshold.toFixed(2);
+    }
+
+    async function api(path, form) {
+        const target = base() + path;
+        let resp;
+        try {
+            resp = await fetch(target, {method: "POST", body: form});
+        } catch (e) {
+            throw {
+                code: "NETWORK",
+                message: "无法连接 " + target + "（请确认人脸服务已在 8092 端口启动）"
+            };
+        }
+        let data = null;
+        try {
+            data = await resp.json();
+        } catch (e) {
+        }
+        if (!resp.ok) {
+            const err = (data && data.error) || {};
+            throw {
+                code: err.code || "HTTP_" + resp.status,
+                message: err.message || ("请求失败（HTTP " + resp.status + "）")
+            };
+        }
+        return data || {};
+    }
+
+    /* ---------------- 证件照选择 ---------------- */
+    function acceptDoc(file) {
+        if (!file || !file.type.startsWith("image/")) {
+            toast("请选择图片文件");
+            return;
+        }
+        state.docFile = file;
+        $("docName").textContent = file.name;
+        const img = $("docPreview");
+        img.src = URL.createObjectURL(file);
+        img.classList.remove("hidden");
+        $("docEmpty").classList.add("hidden");
+        updateIntro();
+    }
+
+    $("docInput").addEventListener("change", (e) => {
+        if (e.target.files && e.target.files[0]) acceptDoc(e.target.files[0]);
+    });
+    ["dragenter", "dragover"].forEach((evt) => {
+        $("docDrop").addEventListener(evt, (e) => {
+            e.preventDefault();
+            $("docDrop").classList.add("dragover");
+        });
+    });
+    ["dragleave", "drop"].forEach((evt) => {
+        $("docDrop").addEventListener(evt, (e) => {
+            e.preventDefault();
+            $("docDrop").classList.remove("dragover");
+        });
+    });
+    $("docDrop").addEventListener("drop", (e) => {
+        if (e.dataTransfer && e.dataTransfer.files[0]) acceptDoc(e.dataTransfer.files[0]);
+    });
+
+    /* ---------------- 模式切换 ---------------- */
+    document.querySelectorAll(".mode-card").forEach((card) => {
+        card.addEventListener("click", () => {
+            document.querySelectorAll(".mode-card").forEach((c) => c.classList.remove("active"));
+            card.classList.add("active");
+            state.mode = card.dataset.mode;
+            updateIntro();
+        });
+    });
+    $("agreeChk").addEventListener("change", updateIntro);
+
+    $("typeRow").addEventListener("click", (e) => {
+        const pill = e.target.closest(".type-pill");
+        if (!pill) return;
+        document.querySelectorAll(".type-pill").forEach((p) => p.classList.remove("active"));
+        pill.classList.add("active");
+        state.docType = pill.dataset.type;
+        updateIntro();
+    });
+    $("customFields").addEventListener("input", () => {
+        state.customFields = $("customFields").value;
+    });
+
+    $("langRow").addEventListener("click", (e) => {
+        const pill = e.target.closest(".type-pill");
+        if (!pill) return;
+        state.lang = pill.dataset.lang;
+        localStorage.setItem("mocr.face.lang", state.lang);
+        updateLangRow();
+        preloadAudio();
+        playClip("align", fallbackText("align"));
+    });
+
+    /* ---------------- 摄像头 ---------------- */
+    async function openCamera() {
+        $("camError").style.display = "none";
+        $("camSub").textContent = "正在打开摄像头…";
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            cameraFailed("当前环境不支持摄像头，请使用图片文件代替");
+            return;
+        }
+        try {
+            state.stream = await navigator.mediaDevices.getUserMedia({
+                video: {facingMode: "user", width: {ideal: 1280}, height: {ideal: 960}},
+                audio: false
+            });
+            const video = $("cam");
+            video.srcObject = state.stream;
+            await video.play().catch(() => {
+            });
+            $("btnCapture").disabled = false;
+            $("camSub").textContent = state.mode === "verify"
+                ? "采集中会抓取 3 帧用于与证件照比对"
+                : "采集中会抓取 3 帧用于活体投票";
+        } catch (e) {
+            cameraFailed("摄像头不可用（" + (e.name || "权限被拒绝") + "），可直接用图片文件代替");
+        }
+    }
+
+    function cameraFailed(msg) {
+        $("camError").textContent = msg;
+        $("camError").style.display = "block";
+        $("camSub").textContent = "也可以点击下方按钮选择本地图片";
+        $("btnCapture").disabled = true;
+    }
+
+    function closeCamera() {
+        if (state.stream) {
+            state.stream.getTracks().forEach((t) => t.stop());
+            state.stream = null;
+        }
+        $("cam").srcObject = null;
+    }
+
+    function grabFrame() {
+        const v = $("cam");
+        const w = v.videoWidth || 640;
+        const h = v.videoHeight || 480;
+        const scale = Math.min(1, 960 / Math.max(w, h));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(w * scale);
+        canvas.height = Math.round(h * scale);
+        const ctx = canvas.getContext("2d");
+        // 预览是镜像的，抓帧时再翻回来，保证送模型的是非镜像画面
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+        return new Promise((resolve) => canvas.toBlob((b) => resolve(b), "image/jpeg", 0.86));
+    }
+
+    const ACTIONS = [
+        {id: "straight", clip: "align", text: "请正对屏幕，保持不动", speech: "请正对屏幕"},
+        {id: "turn_left", clip: "turn_left", text: "请把头转向你的左肩", speech: "请向左转头"},
+        {id: "turn_right", clip: "turn_right", text: "请把头转向你的右肩", speech: "请向右转头"},
+        {id: "mouth_open", clip: "mouth_open", text: "请把嘴张大一些", speech: "请张嘴"}
+    ];
+
+    // 动作最短保持时间：避免上一句语音还没播完就切到下一步
+    const MIN_ACTION_MS = 1200;
+    const PASS_STREAK = 3;
+
+    const VOICE_LANGS = {
+        zh: {label: "中文", speech: "zh-CN", sample: "请正对屏幕"},
+        en: {label: "English", speech: "en-US", sample: "Please face the screen"},
+        pt: {label: "Português", speech: "pt-BR", sample: "Por favor, olhe para a tela"}
+    };
+    const VOICE_KEYS = ["align", "turn_left", "turn_right", "mouth_open", "complete", "retry"];
+
+    function fallbackText(key) {
+        const texts = {
+            align: {zh: "请正对屏幕", en: "Please face the screen", pt: "Por favor, olhe para a tela"},
+            turn_left: {zh: "请向左转头", en: "Please turn your head to the left", pt: "Por favor, vire a cabeça para a esquerda"},
+            turn_right: {zh: "请向右转头", en: "Please turn your head to the right", pt: "Por favor, vire a cabeça para a direita"},
+            mouth_open: {zh: "请张开嘴", en: "Please open your mouth", pt: "Por favor, abra a boca"},
+            complete: {zh: "采集完成", en: "Capture complete", pt: "Captura concluída"},
+            retry: {zh: "请再试一次", en: "Please try again", pt: "Tente novamente"}
+        };
+        return (texts[key] && texts[key][state.lang]) || "";
+    }
+
+    function sleep(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    const audioCache = {};
+    let currentAudio = null;
+
+    function audioSrc(key) {
+        return "audio/" + state.lang + "/" + key + ".wav";
+    }
+
+    // 预加载三语片段，播放时不再等网络
+    function preloadAudio() {
+        VOICE_KEYS.forEach((key) => {
+            const src = audioSrc(key);
+            if (audioCache[src]) return;
+            const el = new Audio(src);
+            el.preload = "auto";
+            audioCache[src] = el;
+        });
+    }
+
+    function speechFallback(text) {
+        if (!text || !window.speechSynthesis) return;
+        try {
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = VOICE_LANGS[state.lang].speech;
+            window.speechSynthesis.speak(utterance);
+        } catch (e) {
+        }
+    }
+
+    // 播放预生成的 Qwen3-TTS 片段；失败时回退浏览器语音
+    function playClip(key, fallbackText) {
+        if (!state.voice) return;
+        const src = audioSrc(key);
+        let el = audioCache[src];
+        if (!el) {
+            el = new Audio(src);
+            el.preload = "auto";
+            audioCache[src] = el;
+        }
+        if (currentAudio && currentAudio !== el) {
+            try {
+                currentAudio.pause();
+                currentAudio.currentTime = 0;
+            } catch (e) {
+            }
+        }
+        currentAudio = el;
+        try {
+            el.currentTime = 0;
+        } catch (e) {
+        }
+        const promise = el.play();
+        if (promise && promise.catch) {
+            promise.catch(() => speechFallback(fallbackText));
+        }
+    }
+
+    function updateVoiceBtn() {
+        $("btnVoice").classList.toggle("off", !state.voice);
+        $("btnVoice").title = state.voice ? "语音提示：开" : "语音提示：关";
+    }
+
+    function updateLangRow() {
+        document.querySelectorAll("#langRow .type-pill").forEach((pill) => {
+            pill.classList.toggle("active", pill.dataset.lang === state.lang);
+        });
+    }
+
+    async function waitForAction(act, baseline, timeoutMs, idx) {
+        const started = Date.now();
+        const deadline = started + timeoutMs;
+        let streak = 0;
+        let lastBlob = null;
+        const mouthSamples = [];
+        while (Date.now() < deadline) {
+            if (!state.capturing) return {cancelled: true};
+            let blob;
+            try {
+                blob = await grabFrame();
+            } catch (e) {
+                break;
+            }
+            if (!blob) {
+                await sleep(220);
+                continue;
+            }
+            const fd = new FormData();
+            fd.append("image", blob, "frame.jpg");
+            fd.append("action", act.id);
+            if (baseline > 0) fd.append("baseline", String(baseline));
+            let res;
+            try {
+                res = await api("/action", fd);
+            } catch (err) {
+                if (err.code === "NETWORK") throw err;
+                await sleep(220);
+                continue;
+            }
+            if (res.pass) {
+                streak++;
+                lastBlob = blob;
+                if (act.id === "straight" && res.face_found) mouthSamples.push(res.mouth_ratio);
+                if (streak >= PASS_STREAK && Date.now() - started >= MIN_ACTION_MS) {
+                    const sum = mouthSamples.reduce((a, b) => a + b, 0);
+                    return {
+                        ok: true,
+                        blob: lastBlob,
+                        baseline: mouthSamples.length ? sum / mouthSamples.length : 0
+                    };
+                }
+                $("camSub").textContent = "动作 " + (idx + 1) + " / " + ACTIONS.length +
+                    " · 已识别 " + Math.min(streak, PASS_STREAK) + "/" + PASS_STREAK;
+            } else {
+                streak = 0;
+                $("camSub").textContent = "动作 " + (idx + 1) + " / " + ACTIONS.length + " · 请按提示动作";
+            }
+            await sleep(260);
+        }
+        return {ok: false};
+    }
+
+    async function waitForNeutral(timeoutMs) {
+        const started = Date.now();
+        const deadline = started + timeoutMs;
+        let streak = 0;
+        while (Date.now() < deadline) {
+            if (!state.capturing) return {cancelled: true};
+            let blob;
+            try {
+                blob = await grabFrame();
+            } catch (e) {
+                break;
+            }
+            if (!blob) {
+                await sleep(200);
+                continue;
+            }
+            const fd = new FormData();
+            fd.append("image", blob, "frame.jpg");
+            fd.append("action", "straight");
+            let res;
+            try {
+                res = await api("/action", fd);
+            } catch (err) {
+                if (err.code === "NETWORK") throw err;
+                await sleep(200);
+                continue;
+            }
+            if (res.pass) {
+                streak++;
+                if (streak >= 2 && Date.now() - started >= 500) return {ok: true, blob: blob};
+            } else {
+                streak = 0;
+            }
+            $("camSub").textContent = "回正后继续 · " + Math.min(streak, 2) + "/2";
+            await sleep(220);
+        }
+        return {ok: false};
+    }
+
+    async function compareFaces(a, b, threshold) {
+        const fd = new FormData();
+        fd.append("a", a, "a.jpg");
+        fd.append("b", b, "b.jpg");
+        fd.append("threshold", String(threshold));
+        return api("/compare", fd);
+    }
+
+    function failStep(index, message) {
+        state.capturing = false;
+        state.retryStep = index;
+        $("scanline").style.display = "none";
+        $("btnCapture").disabled = false;
+        $("btnCapture").textContent = index > 0 ? "从第 " + (index + 1) + " 步继续" : "开始动作采集";
+        $("camError").textContent = message;
+        $("camError").style.display = "block";
+        $("camHint").textContent = ACTIONS[index].text;
+        $("camSub").textContent = "已通过 " + index + " / " + ACTIONS.length + "，点击按钮继续";
+        playClip("retry", fallbackText("retry"));
+    }
+
+    async function runGuidedCapture() {
+        if (state.capturing) return;
+        const startIndex = state.retryStep || 0;
+        if (startIndex === 0) {
+            state.frames = [];
+            state.actionFrames = [];
+            state.actionsPassed = 0;
+            state.refBlob = null;
+            state.baseline = 0;
+            state.consistency = [];
+        } else {
+            // 断点续采：保留已通过步骤的帧、基线与一致性记录
+            state.actionFrames = state.actionFrames.slice(0, Math.max(0, startIndex - 1));
+            state.consistency = state.consistency.slice(0, Math.max(0, startIndex - 1));
+        }
+
+        state.capturing = true;
+        $("btnCapture").disabled = true;
+        $("btnCapture").textContent = "正在采集…";
+        $("camError").style.display = "none";
+        $("scanline").style.display = "block";
+        preloadAudio();
+
+        let currentIndex = startIndex;
+        try {
+            for (let i = startIndex; i < ACTIONS.length; i++) {
+                currentIndex = i;
+
+                // 回正闭环：转身动作完成后，进入下一步前要求回到正前方
+                if (i > 0 && (ACTIONS[i - 1].id === "turn_left" || ACTIONS[i - 1].id === "turn_right")) {
+                    $("camHint").textContent = "请回到正前方";
+                    $("camSub").textContent = "回正后继续 · 动作 " + (i + 1) + " / " + ACTIONS.length;
+                    playClip("align", fallbackText("align"));
+                    const neutral = await waitForNeutral(6000);
+                    if (neutral.cancelled) return;
+                    if (!neutral.ok) {
+                        failStep(i, "请先回到正前方");
+                        return;
+                    }
+                }
+
+                const act = ACTIONS[i];
+                $("camHint").textContent = act.text;
+                $("camSub").textContent = "动作 " + (i + 1) + " / " + ACTIONS.length;
+                playClip(act.clip, fallbackText(act.clip));
+                const res = await waitForAction(act, state.baseline, 15000, i);
+                if (res.cancelled) return;
+                if (!res.ok) {
+                    failStep(i, "动作未完成，请重试");
+                    return;
+                }
+
+                // 跨步骤一致性：所有动作帧必须与正对帧是同一张脸
+                if (i > 0 && state.refBlob && res.blob) {
+                    try {
+                        const cmp = await compareFaces(state.refBlob, res.blob, 0.25);
+                        state.consistency.push(cmp.similarity);
+                        if (!cmp.match) {
+                            failStep(i, "检测到人脸变化，请保持本人在框内");
+                            return;
+                        }
+                    } catch (err) {
+                        if (err.code === "NETWORK") throw err;
+                        // 比对异常不阻断采集，也不写入 0 以免污染一致性最小值
+                    }
+                }
+
+                state.actionsPassed = i + 1;
+                state.retryStep = i + 1;
+                if (act.id === "straight") {
+                    state.baseline = res.baseline;
+                    state.refBlob = res.blob;
+                    state.frames.push(res.blob);
+                    const second = await grabFrame();
+                    if (second) state.frames.push(second);
+                    const third = await grabFrame();
+                    if (third) state.frames.push(third);
+                } else if (res.blob) {
+                    state.actionFrames.push(res.blob);
+                }
+                $("camSub").textContent = "动作 " + (i + 1) + " / " + ACTIONS.length + " 已完成";
+            }
+        } catch (err) {
+            state.capturing = false;
+            state.retryStep = currentIndex;
+            $("scanline").style.display = "none";
+            $("btnCapture").disabled = false;
+            $("btnCapture").textContent = currentIndex > 0 ? "从第 " + (currentIndex + 1) + " 步继续" : "开始动作采集";
+            $("camError").textContent = err.code === "NETWORK" ? err.message : "采集过程中出错，请重试";
+            $("camError").style.display = "block";
+            return;
+        }
+
+        state.capturing = false;
+        state.retryStep = 0;
+        $("scanline").style.display = "none";
+        $("btnCapture").disabled = false;
+        $("btnCapture").textContent = "开始动作采集";
+        if (state.frames.length === 0) {
+            toast("没有采集到有效画面，请重试");
+            return;
+        }
+        playClip("complete", fallbackText("complete"));
+        closeCamera();
+        submit();
+    }
+
+    $("btnCapture").addEventListener("click", runGuidedCapture);
+
+    $("btnVoice").addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.voice = !state.voice;
+        localStorage.setItem("mocr.face.voice", state.voice ? "on" : "off");
+        updateVoiceBtn();
+        if (!state.voice && currentAudio) {
+            try {
+                currentAudio.pause();
+                currentAudio.currentTime = 0;
+            } catch (e) {
+            }
+        }
+    });
+
+    $("btnUseFile").addEventListener("click", () => $("frameInput").click());
+    $("frameInput").addEventListener("change", (e) => {
+        const files = Array.from(e.target.files || []).slice(0, 3);
+        if (!files.length) return;
+        state.frames = files;
+        closeCamera();
+        submit();
+    });
+
+    /* ---------------- 提交与结果 ---------------- */
+    function fillForm() {
+        const fd = new FormData();
+        // 活体投票同时使用正对帧与动作帧（参考实现口径）
+        state.frames.concat(state.actionFrames).forEach((b, i) => {
+            const name = b instanceof File ? b.name : "frame-" + (i + 1) + ".jpg";
+            fd.append("frame", b, name);
+        });
+        return fd;
+    }
+
+    async function submit() {
+        if (state.mode === "full") {
+            await submitFull();
+            return;
+        }
+        showView("processing");
+        setStep(3);
+        $("procT1").textContent = state.mode === "verify" ? "正在比对证件人像" : "正在判定活体";
+        $("procT2").textContent = state.mode === "verify"
+            ? "上传证件照与 " + state.frames.length + " 帧自拍，本地 ONNX 推理中"
+            : "上传 " + state.frames.length + " 帧，本地 ONNX 推理中";
+
+        try {
+            let data;
+            if (state.mode === "verify") {
+                if (!state.docFile) {
+                    toast("请先选择证件照");
+                    showView("intro");
+                    setStep(1);
+                    return;
+                }
+                const fd = new FormData();
+                fd.append("document", state.docFile, state.docFile.name || "document.jpg");
+                state.frames.forEach((b, i) => {
+                    const name = b instanceof File ? b.name : "selfie-" + (i + 1) + ".jpg";
+                    fd.append("probe", b, name);
+                });
+                fd.append("threshold", String(state.threshold));
+                data = await api("/verify", fd);
+                renderVerify(data);
+            } else {
+                data = await api("/liveness", fillForm());
+                renderLiveness(data);
+            }
+            showView("result");
+        } catch (err) {
+            const text = err.code === "NETWORK"
+                ? err.message
+                : (ERR_TEXT[err.code] || err.message || "请求失败");
+            renderFailure(err.code || "ERROR", text);
+            showView("result");
+        }
+    }
+
+    function ocrForm() {
+        const fd = new FormData();
+        fd.append("image", state.docFile, state.docFile.name || "document.jpg");
+        fd.append("mode", state.docType);
+        if (state.docType === "custom") fd.append("fields", state.customFields);
+        return fd;
+    }
+
+    function verifyForm() {
+        const fd = new FormData();
+        fd.append("document", state.docFile, state.docFile.name || "document.jpg");
+        state.frames.forEach((b, i) => {
+            const name = b instanceof File ? b.name : "selfie-" + (i + 1) + ".jpg";
+            fd.append("probe", b, name);
+        });
+        fd.append("threshold", String(state.threshold));
+        return fd;
+    }
+
+    async function submitOCR() {
+        if (!state.docFile) {
+            toast("请先选择证件照");
+            return;
+        }
+        showView("processing");
+        setStep(2);
+        $("procT1").textContent = "正在识别证件";
+        $("procT2").textContent = "MiniCPM-OCR 本地推理中（" + (DOC_TYPE_LABEL[state.docType] || state.docType) + "）";
+        try {
+            const data = await api("/ocr", ocrForm());
+            renderOCR(data);
+            showView("result");
+            setStep(3);
+        } catch (err) {
+            const text = err.code === "NETWORK"
+                ? err.message
+                : (ERR_TEXT[err.code] || err.message || "请求失败");
+            renderFailure(err.code || "ERROR", text);
+            showView("result");
+            setStep(3);
+        }
+    }
+
+    async function submitFull() {
+        if (!state.docFile) {
+            toast("请先选择证件照");
+            return;
+        }
+        showView("processing");
+        setStep(3);
+        $("procT1").textContent = "正在执行完整核验";
+        $("procT2").textContent = "并行执行证件识别、人脸比对与活体检测…";
+
+        try {
+            const results = await Promise.allSettled([
+                api("/ocr", ocrForm()),
+                api("/verify", verifyForm()),
+                api("/liveness", fillForm())
+            ]);
+            renderFull(results[0], results[1], results[2]);
+            showView("result");
+        } catch (err) {
+            const text = err.code === "NETWORK"
+                ? err.message
+                : (ERR_TEXT[err.code] || err.message || "请求失败");
+            renderFailure(err.code || "ERROR", text);
+            showView("result");
+        }
+    }
+
+    function setBadge(kind) {
+        const badge = $("resBadge");
+        badge.className = "badge " + kind;
+        $("resIcon").setAttribute("d", kind === "ok" ? "M14 27 L23 36 L39 17" : "M17 17 L35 35 M35 17 L17 35");
+    }
+
+    function resetCaptureState() {
+        state.frames = [];
+        state.actionFrames = [];
+        state.actionsPassed = 0;
+        state.retryStep = 0;
+        state.refBlob = null;
+        state.baseline = 0;
+        state.consistency = [];
+    }
+
+    function showConsistency() {
+        if (!state.actionsPassed || !state.consistency.length) return;
+        const min = Math.min.apply(null, state.consistency);
+        $("resConsistency").parentElement.classList.remove("hidden");
+        $("resConsistency").textContent = min.toFixed(3) + "（阈值 0.25）";
+    }
+
+    function actionSuffix() {
+        if (!state.actionsPassed) return "";
+        return " · 动作 " + state.actionsPassed + "/" + ACTIONS.length;
+    }
+
+    function resetRows() {
+        ["resSim", "resThreshold", "resLiveness", "resFrames", "resModel"].forEach((id) => {
+            $(id).parentElement.classList.remove("hidden");
+            $(id).textContent = "--";
+        });
+        $("probeCard").classList.add("hidden");
+        $("probeTitle").style.display = "none";
+        $("probeCard").innerHTML = "";
+        $("fieldsCard").classList.add("hidden");
+        $("fieldsCard").innerHTML = "";
+        $("fieldsTitle").style.display = "none";
+        $("ocrTextCard").classList.add("hidden");
+        $("ocrTextTitle").style.display = "none";
+        $("ocrText").textContent = "";
+        $("resFramesLabel").textContent = "帧数";
+        $("resConsistency").parentElement.classList.add("hidden");
+        $("scoreWrap").classList.remove("hidden");
+    }
+
+    function renderVerify(data) {
+        resetRows();
+        const sim = Number(data.similarity) || 0;
+        const threshold = Number(data.threshold) || state.threshold;
+        const match = !!data.match;
+
+        setBadge(match ? "ok" : "bad");
+        $("resTitle").textContent = match ? "核验通过" : "不是同一人";
+        $("resDesc").textContent = match
+            ? "证件人像与自拍属于同一人的置信度高于阈值"
+            : "相似度低于阈值，建议换一张清晰自拍或人工复核";
+
+        $("scoreWrap").classList.remove("hidden");
+        $("scoreBar").style.width = Math.max(0, Math.min(1, sim)) * 100 + "%";
+        $("scoreVal").textContent = sim.toFixed(3);
+        $("scoreMax").textContent = "阈值 " + threshold.toFixed(2);
+
+        $("resMode").textContent = "证件核验（1:1）";
+        $("resSim").textContent = sim.toFixed(4);
+        $("resThreshold").textContent = threshold.toFixed(2) + (match ? "（通过）" : "（未通过）");
+        $("resLiveness").parentElement.classList.add("hidden");
+        $("resFrames").textContent = String((data.probes || []).length) + actionSuffix();
+        showConsistency();
+        $("resModel").textContent = data.model_version || "--";
+
+        const probes = data.probes || [];
+        if (probes.length) {
+            $("probeTitle").style.display = "block";
+            $("probeCard").classList.remove("hidden");
+            probes.forEach((p) => {
+                const row = document.createElement("div");
+                row.className = "probe-row";
+                const label = document.createElement("span");
+                label.textContent = "第 " + (p.index + 1) + " 帧";
+                const value = document.createElement("span");
+                if (p.error) {
+                    value.className = "sim err";
+                    value.textContent = ERR_TEXT[p.error.code] || p.error.code;
+                } else {
+                    const s = Number(p.similarity) || 0;
+                    value.className = "sim " + (s >= threshold ? "ok" : "bad");
+                    value.textContent = s.toFixed(4);
+                }
+                row.appendChild(label);
+                row.appendChild(value);
+                $("probeCard").appendChild(row);
+            });
+        }
+    }
+
+    function renderLiveness(data) {
+        resetRows();
+        const status = data.status || "fuzzy";
+        const ratio = Number(data.live_ratio) || 0;
+
+        if (status === "real") {
+            setBadge("ok");
+            $("resTitle").textContent = "活体通过";
+            $("resDesc").textContent = "多帧投票未发现翻拍迹象";
+        } else if (status === "spoof") {
+            setBadge("bad");
+            $("resTitle").textContent = "检测到翻拍 / 攻击";
+            $("resDesc").textContent = "存在被判为攻击的帧，请以真人状态重新采集";
+        } else {
+            setBadge("warn");
+            $("resTitle").textContent = "需要人工复核";
+            $("resDesc").textContent = "未发现明确攻击帧，但真人帧占比不足";
+        }
+
+        $("scoreBar").style.width = Math.max(0, Math.min(1, ratio)) * 100 + "%";
+        $("scoreVal").textContent = ratio.toFixed(3);
+        $("scoreMax").textContent = "live 帧占比";
+
+        $("resMode").textContent = "活体检测";
+        $("resSim").parentElement.classList.add("hidden");
+        $("resThreshold").parentElement.classList.add("hidden");
+        $("resLiveness").textContent = status;
+        $("resFrames").textContent = String(data.frames || (data.frame_scores || []).length) +
+            "（live " + (data.live_frames || 0) + " / 攻击 " + (data.attack_frames || 0) + "）";
+        $("resModel").textContent = data.model_version || "--";
+
+        const scores = data.frame_scores || [];
+        if (scores.length) {
+            $("probeTitle").style.display = "block";
+            $("probeCard").classList.remove("hidden");
+            scores.forEach((s, i) => {
+                const row = document.createElement("div");
+                row.className = "probe-row";
+                const label = document.createElement("span");
+                label.textContent = "第 " + (i + 1) + " 帧 live 概率";
+                const value = document.createElement("span");
+                value.className = "sim " + (s >= 0.85 ? "ok" : "bad");
+                value.textContent = Number(s).toFixed(4);
+                row.appendChild(label);
+                row.appendChild(value);
+                $("probeCard").appendChild(row);
+            });
+        }
+    }
+
+    function renderFields(fields, cpfValid) {
+        $("fieldsTitle").style.display = "block";
+        $("fieldsCard").classList.remove("hidden");
+        $("fieldsCard").innerHTML = "";
+        Object.keys(fields).forEach((name) => {
+            const row = document.createElement("div");
+            row.className = "field-row";
+            const key = document.createElement("span");
+            key.className = "k";
+            key.textContent = name;
+            const value = document.createElement("span");
+            value.className = "v";
+            value.textContent = fields[name] === null ? "###" : String(fields[name]);
+            if (name === "cpf" && typeof cpfValid === "boolean") {
+                const chip = document.createElement("span");
+                chip.className = cpfValid ? "chip-ok" : "chip-bad";
+                chip.textContent = cpfValid ? "校验通过" : "校验失败";
+                value.appendChild(chip);
+            }
+            row.appendChild(key);
+            row.appendChild(value);
+            $("fieldsCard").appendChild(row);
+        });
+    }
+
+    function renderOCR(data) {
+        resetRows();
+        setBadge("ok");
+        $("resTitle").textContent = "识别完成";
+        $("resDesc").textContent = (DOC_TYPE_LABEL[data.mode] || data.mode) +
+            " · 耗时 " + (data.elapsed_ms || 0) + " ms";
+
+        $("scoreWrap").classList.add("hidden");
+        $("resMode").textContent = "证件识别";
+        $("resSim").parentElement.classList.add("hidden");
+        $("resThreshold").parentElement.classList.add("hidden");
+        $("resLiveness").parentElement.classList.add("hidden");
+        $("resFrames").textContent = (data.text || "").length + " 字符";
+        $("resFramesLabel").textContent = "文本长度";
+        $("resModel").textContent = data.model || "--";
+
+        if (data.fields) renderFields(data.fields, data.cpf_valid);
+        if (data.text) {
+            $("ocrTextTitle").style.display = "block";
+            $("ocrTextCard").classList.remove("hidden");
+            $("ocrText").textContent = data.text;
+        }
+        if (data.truncated) toast("输出达到 token 上限，结果可能被截断", 3600);
+    }
+
+    function renderFull(ocrResult, verifyResult, liveResult) {
+        resetRows();
+        const ocr = ocrResult.status === "fulfilled" ? ocrResult.value : null;
+        const ver = verifyResult.status === "fulfilled" ? verifyResult.value : null;
+        const live = liveResult.status === "fulfilled" ? liveResult.value : null;
+
+        const passed = !!(ver && ver.match && live && live.status === "real");
+        const failed = !!((ver && !ver.match) || (live && live.status === "spoof"));
+        setBadge(passed ? "ok" : (failed ? "bad" : "warn"));
+        $("resTitle").textContent = passed ? "完整核验通过" : (failed ? "完整核验未通过" : "部分能力未完成");
+
+        const reasons = [];
+        if (ver) reasons.push(ver.match ? "人脸一致" : "人脸不一致");
+        if (live) {
+            reasons.push(live.status === "real" ? "活体通过" : (live.status === "spoof" ? "检测到翻拍" : "活体待复核"));
+        }
+        if (ocr && ocr.fields && ocr.fields.name && ocr.fields.name !== "###") {
+            reasons.push("证件：" + ocr.fields.name);
+        }
+        $("resDesc").textContent = reasons.join(" · ") || "至少一项能力未返回结果";
+
+        if (ver) {
+            const sim = Number(ver.similarity) || 0;
+            const threshold = Number(ver.threshold) || state.threshold;
+            $("scoreWrap").classList.remove("hidden");
+            $("scoreBar").style.width = Math.max(0, Math.min(1, sim)) * 100 + "%";
+            $("scoreVal").textContent = sim.toFixed(3);
+            $("scoreMax").textContent = "阈值 " + threshold.toFixed(2);
+            $("resSim").textContent = sim.toFixed(4);
+            $("resThreshold").textContent = threshold.toFixed(2);
+        } else {
+            $("scoreWrap").classList.add("hidden");
+            $("resSim").parentElement.classList.add("hidden");
+            $("resThreshold").parentElement.classList.add("hidden");
+        }
+
+        $("resMode").textContent = "完整核验";
+        $("resLiveness").textContent = live ? live.status : "不可用";
+        $("resFrames").textContent = String(state.frames.length) + actionSuffix();
+        showConsistency();
+        $("resModel").textContent = (ver && ver.model_version) || (ocr && ocr.model) || "--";
+
+        if (ocr && ocr.fields) renderFields(ocr.fields, ocr.cpf_valid);
+        if (ocr && ocr.text) {
+            $("ocrTextTitle").style.display = "block";
+            $("ocrTextCard").classList.remove("hidden");
+            $("ocrText").textContent = ocr.text;
+        }
+
+        const probes = (ver && ver.probes) || [];
+        if (probes.length) {
+            const threshold = Number(ver.threshold) || state.threshold;
+            $("probeTitle").style.display = "block";
+            $("probeCard").classList.remove("hidden");
+            probes.forEach((p) => {
+                const row = document.createElement("div");
+                row.className = "probe-row";
+                const label = document.createElement("span");
+                label.textContent = "第 " + (p.index + 1) + " 帧";
+                const value = document.createElement("span");
+                if (p.error) {
+                    value.className = "sim err";
+                    value.textContent = ERR_TEXT[p.error.code] || p.error.code;
+                } else {
+                    const s = Number(p.similarity) || 0;
+                    value.className = "sim " + (s >= threshold ? "ok" : "bad");
+                    value.textContent = s.toFixed(4);
+                }
+                row.appendChild(label);
+                row.appendChild(value);
+                $("probeCard").appendChild(row);
+            });
+        }
+    }
+
+    function renderFailure(code, message) {
+        resetRows();
+        setBadge("bad");
+        $("resTitle").textContent = "本次未能完成";
+        $("resDesc").textContent = message;
+        $("scoreWrap").classList.add("hidden");
+        $("resMode").textContent = state.mode === "verify" ? "人脸比对（1:1）"
+            : state.mode === "ocr" ? "证件识别"
+            : state.mode === "full" ? "完整核验" : "活体检测";
+        $("resSim").parentElement.classList.add("hidden");
+        $("resThreshold").parentElement.classList.add("hidden");
+        $("resLiveness").parentElement.classList.add("hidden");
+        $("resFrames").textContent = state.mode === "ocr" ? "--" : String(state.frames.length);
+        $("resModel").textContent = "--";
+    }
+
+    /* ---------------- 页面流转 ---------------- */
+    $("btnStart").addEventListener("click", () => {
+        if (state.mode === "ocr") {
+            submitOCR();
+            return;
+        }
+        state.frames = [];
+        showView("camera");
+        setStep(2);
+        $("btnCapture").disabled = true;
+        $("camSub").textContent = "正在打开摄像头…";
+        openCamera();
+    });
+
+    $("btnAgain").addEventListener("click", () => {
+        resetCaptureState();
+        if (state.mode === "ocr") {
+            showView("intro");
+            setStep(1);
+            updateIntro();
+            return;
+        }
+        showView("camera");
+        setStep(2);
+        $("btnCapture").disabled = true;
+        openCamera();
+    });
+
+    function goHome() {
+        closeCamera();
+        resetCaptureState();
+        showView("intro");
+        setStep(1);
+        updateIntro();
+    }
+
+    $("btnHome").addEventListener("click", goHome);
+    $("btnBack").addEventListener("click", goHome);
+
+    /* ---------------- 配置抽屉 ---------------- */
+    function openDrawer() {
+        $("cfgBase").value = state.apiBase;
+        $("cfgThreshold").value = String(state.threshold);
+        $("drawer").classList.add("open");
+        $("drawerMask").style.display = "block";
+    }
+
+    function closeDrawer() {
+        $("drawer").classList.remove("open");
+        $("drawerMask").style.display = "none";
+    }
+
+    $("btnGear").addEventListener("click", openDrawer);
+    $("btnGear").addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") openDrawer();
+    });
+    $("btnCloseCfg").addEventListener("click", closeDrawer);
+    $("drawerMask").addEventListener("click", closeDrawer);
+    $("btnSaveCfg").addEventListener("click", () => {
+        state.apiBase = $("cfgBase").value.trim();
+        const parsed = parseFloat($("cfgThreshold").value);
+        if (!isNaN(parsed) && parsed > 0 && parsed < 1) state.threshold = parsed;
+        localStorage.setItem("mocr.face.apiBase", state.apiBase);
+        localStorage.setItem("mocr.face.threshold", String(state.threshold));
+        closeDrawer();
+        updateIntro();
+        toast("配置已保存");
+    });
+
+    /* ---------------- 初始化 ---------------- */
+    (async function init() {
+        setStep(1);
+        updateIntro();
+        updateVoiceBtn();
+        if (!VOICE_LANGS[state.lang]) state.lang = "zh";
+        updateLangRow();
+        preloadAudio();
+        try {
+            const resp = await fetch(base() + "/health");
+            const health = await resp.json();
+            if (health.model_version) $("cfgModelText").textContent = health.model_version;
+        } catch (e) {
+            $("cfgModelText").textContent = "服务未连接";
+        }
+    })();
+</script>
+</body>
+</html>

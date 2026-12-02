@@ -1,0 +1,296 @@
+# MiniCPM-OCR-1.0 本地部署 + Go ADK + A2A
+
+本地运行 `MiniCPM-OCR-1.0 Q4_K_M`（GGUF，llama.cpp），并用 Go 提供三种接入方式：
+
+1. **Go + Google ADK v2 批量 Demo**（`cmd/demo`）
+2. **A2A 智能体服务**（`cmd/a2a-server`）：Agent Card + JSON-RPC + HTTP+JSON
+3. **A2A 客户端**（`cmd/a2a-client`）
+
+外加一个中文 Web 工作台（`webui/index.html`），由 `llama-server --path` 托管。
+
+---
+
+## 1. 启动本地 OCR 服务
+
+```bash
+# 首次：下载模型（约 1.4 GB）
+curl -L -o models/MiniCPM-OCR-1_0-Q4_K_M.gguf \
+  https://huggingface.co/openbmb/MiniCPM-OCR-1.0-gguf/resolve/main/MiniCPM-OCR-1_0-Q4_K_M.gguf
+curl -L -o models/mmproj-model-f16-4x.gguf \
+  https://huggingface.co/openbmb/MiniCPM-OCR-1.0-gguf/resolve/main/mmproj-model-f16-4x.gguf
+
+# 启动（Metal GPU 加速，端口 18499）
+./scripts/start_server.sh
+```
+
+- 健康检查：`curl http://127.0.0.1:18499/health`
+- 中文工作台：<http://127.0.0.1:18499/>
+- OpenAI 兼容接口：`http://127.0.0.1:18499/v1`
+
+## 2. 支持的提示词
+
+| 模式 | 提示词 |
+| --- | --- |
+| 文本 / 证件 | `Text Recognition:` |
+| 表格 | `Table Recognition:` |
+| 公式 | `Formula Recognition:` |
+| 印章 | `Seal Recognition:` |
+| 图表转表 | `Chart to Table:` |
+| 字段抽取 | `Extract the "field1", "field2". Format the output as a JSON object with keys: "field1", "field2". If an item is not in the image, use "###".` |
+
+A2A 服务额外接受中文别名（`文本识别`、`表格识别`、`公式识别`、`印章识别`、`图表转表`），会在调用模型前规范化为上面的官方指令。
+
+### 重复输出保护
+
+1.3B 小模型在温度 0 下遇到分布外提示词时可能陷入 token 重复退化。两层防护：
+
+- 服务端：`llama-server` 启动参数 `--repeat-penalty 1.1 --repeat-last-n 256`
+- 前端：Web 工作台检测到同一行连续重复 5 次（或相同片段连续 3 次）会自动中止流式请求并截断输出
+- 建议优先使用内置模式，自定义提示词越贴近官方指令越稳定
+
+## 3. Go + ADK 批量 Demo
+
+```bash
+go build -o bin/ocr-demo ./cmd/demo
+./bin/ocr-demo -dir ./docs -mode ocr -out ./results_ocr.json
+```
+
+## 4. A2A 智能体
+
+```bash
+./scripts/start_a2a.sh          # 默认监听 127.0.0.1:8090
+```
+
+标准端点：
+
+| 端点 | 说明 |
+| --- | --- |
+| `GET /.well-known/agent-card.json` | Agent Card（含 6 个 skill） |
+| `POST /a2a` | A2A JSON-RPC 1.0（`SendMessage` / `SendStreamingMessage` / `GetTask` / `CancelTask`） |
+| `POST /rest/message:send` | HTTP+JSON 绑定，非流式 |
+| `POST /rest/message:stream` | HTTP+JSON 绑定，SSE 流式 |
+| `GET /health` | 健康检查 |
+| `GET /` | 端点索引（JSON） |
+
+> A2A 1.0 需要请求头 `A2A-Version: 1.0`，JSON-RPC 方法名是 `SendMessage`（0.3 版本的 `message/send` 会被拒绝）。
+
+### JSON-RPC 调用示例
+
+```bash
+IMG_B64=$(base64 -i "docs/巴西证件/CIN/1/正面.png" | tr -d '\n')
+
+curl -s http://127.0.0.1:8090/a2a \
+  -H 'Content-Type: application/json' \
+  -H 'A2A-Version: 1.0' \
+  -d "{
+    \"jsonrpc\": \"2.0\",
+    \"id\": \"1\",
+    \"method\": \"SendMessage\",
+    \"params\": {
+      \"message\": {
+        \"messageId\": \"msg-1\",
+        \"role\": \"ROLE_USER\",
+        \"parts\": [
+          {\"text\": \"文本识别\"},
+          {\"raw\": \"${IMG_B64}\", \"mediaType\": \"image/png\", \"filename\": \"cin.png\"}
+        ]
+      }
+    }
+  }"
+```
+
+### REST 调用示例
+
+```bash
+curl -s http://127.0.0.1:8090/rest/message:send \
+  -H 'Content-Type: application/json' \
+  -H 'A2A-Version: 1.0' \
+  -d "{
+    \"message\": {
+      \"messageId\": \"msg-2\",
+      \"role\": \"ROLE_USER\",
+      \"parts\": [
+        {\"text\": \"表格识别\"},
+        {\"raw\": \"${IMG_B64}\", \"mediaType\": \"image/png\"}
+      ]
+    }
+  }"
+```
+
+### Go 客户端
+
+```bash
+go build -o bin/a2a-client ./cmd/a2a-client
+
+# 非流式
+./bin/a2a-client -image "docs/巴西证件/CIN/3/正面.png" -prompt "文本识别"
+
+# 流式 + KIE
+./bin/a2a-client -stream \
+  -image "docs/巴西证件/CIN/4/正面.jpg" \
+  -prompt 'Extract the "name", "cpf", "birth_date", "valid_until". Format the output as a JSON object with keys: "name", "cpf", "birth_date", "valid_until". If an item is not in the image, use "###".'
+```
+
+### 被其他 ADK Agent 调用
+
+ADK Go 自带 `agent/remoteagent`，可直接把本服务当成远程子智能体：
+
+```go
+remoteAgent, err := remoteagent.NewA2A(remoteagent.A2AConfig{
+    Name:              "minicpm-ocr",
+    AgentCardProvider: remoteagent.NewAgentCardProvider("http://127.0.0.1:8090"),
+})
+```
+
+---
+
+## 5. 人脸核验 + 静默活体服务
+
+纯 Go + 微软 ONNX Runtime（CGO），复用 YuNet 检测、SFace 128 维特征、MiniFASNetV2 活体，
+预处理（letterbox、anchor 解码、NMS、5 点对齐 112×112、CHW、L2 归一化）与参考实现一致。
+
+```bash
+./scripts/start_face.sh          # 默认 127.0.0.1:8092
+```
+
+环境要求：
+
+- `CGO_ENABLED=1`，C 编译器
+- `ORT_LIB_PATH` 指向 ONNX Runtime 1.32.0 动态库目录（默认 `~/Library/Application Support/onnxruntime`，54 MB）
+- 模型在 `models/face/`，启动时校验 SHA-256
+
+### 体验页
+
+浏览器打开 <http://127.0.0.1:8092/face/>（根路径 `/` 会自动跳转）。页面视觉与交互借鉴
+`facial-liveness-verification-go` 的 H5 联调页与租户端 Demo 的多模式设计，流程按本项目接口重写。
+
+四种能力：
+
+| 模式 | 流程 | 后端 |
+| --- | --- | --- |
+| **完整核验** | 上传证件照 + 采集 3 帧，并行执行三项能力 | `/ocr` + `/verify` + `/liveness` |
+| **证件识别（OCR）** | 上传证件照，可选全文 / CIN / RG / CNH / 自定义字段 | 代理到 MiniCPM-OCR `18499` |
+| **人脸比对（1:1）** | 上传证件照 + 采集 3 帧 | `/verify` |
+| **仅活体检测** | 动作引导采集（或选择本地图片） | `/liveness` |
+
+采集采用**动作挑战**：正对屏幕 → 向左转头 → 向右转头 → 张嘴。每一步由 `/action` 实时判定
+（人脸 5 点几何），连续三帧通过且保持 1.2 秒才进入下一步，随后要求**回到正前方**（`|yaw| ≤ 0.15`）
+才进入下一步；每个动作帧还会与正对帧做 SFace 一致性校验（阈值 0.25），不一致立即中止。
+任一步失败会保留已完成进度，按钮变为「从第 N 步继续」，无需重做前面步骤。文件模式跳过动作校验。
+
+语音使用参考项目 Qwen3-TTS 0.6B 离线预生成的三语 WAV（中文 / English / Português），
+随页面分发（`webui/face/audio/`，共 1.7 MB），播放时直接读本地文件，没有浏览器 TTS 的引擎
+启动延迟；首页可切换语言，右上角喇叭可静音，音频缺失时自动回退浏览器语音。
+
+结果页会展示相似度、阈值、活体状态、动作人脸一致性、抽取字段（CPF 附 mod-11 校验标记）、OCR 原文与逐帧明细。活体投票使用正对帧与动作帧（参考实现口径）。
+右上角齿轮可改服务地址与相似度阈值（localStorage 持久化）；单文件、无外部依赖。
+
+### 证件识别（OCR）
+
+`POST /ocr`，multipart 字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `image` | 证件图片（必填） |
+| `mode` | `text`（默认）、`br_cin`、`br_rg`、`br_cnh`、`table`、`formula`、`seal`、`chart`、`custom` |
+| `fields` | `mode=custom` 时的字段名，逗号分隔 |
+
+```bash
+curl -s -X POST http://127.0.0.1:8092/ocr \
+  -F "image=@docs/巴西证件/CIN/4/正面.jpg" -F "mode=br_cin" | python3 -m json.tool
+```
+
+返回 `text`（模型原文）、`fields`（可解析时的 JSON）、`cpf_valid`（CPF 校验位）、`elapsed_ms`。
+OCR 未启动时返回 `502 OCR_UNAVAILABLE`。
+
+### 语音片段
+
+6 个提示 × 3 种语言（`align` / `turn_left` / `turn_right` / `mouth_open` / `complete` / `retry`），
+由参考项目 `internal/audio/qwentts`（Qwen3-TTS 12Hz 0.6B，Apache-2.0）合成：
+中文与葡语用 `serena`，英文用 `aiden`，24kHz 单声道 WAV。文件位于：
+
+```
+webui/face/audio/zh/*.wav
+webui/face/audio/en/*.wav
+webui/face/audio/pt/*.wav
+```
+
+### 动作检测
+
+`POST /action`，multipart 字段：`image`、`action`（`straight` / `turn_left` / `turn_right` / `mouth_open`），
+`mouth_open` 需要额外传 `baseline`（正对帧的嘴部比例）。
+
+返回 `face_found`、`yaw_ratio`、`mouth_ratio`、`pass`。阈值与参考实现一致：
+正对 `|yaw| ≤ 0.15`，左转 `yaw ≤ -0.20`，右转 `yaw ≥ 0.20`，张嘴 `mouth ≥ baseline × 1.08`。
+
+### 人脸一致性
+
+`POST /compare`，multipart 字段：`a`、`b` 两张图，可选 `threshold`（默认 0.30）。
+
+返回 `similarity`、`match` 与两侧人脸框。引导采集用它校验每个动作帧与正对帧是否同一人，
+阈值取 0.25（动作帧有姿态变化，比静态比对更宽松）。
+
+### 1:1 核验
+
+```bash
+curl -s -X POST http://127.0.0.1:8092/verify \
+  -F "document=@docs/巴西证件/CIN/4/正面.jpg" \
+  -F "probe=@docs/巴西证件/驾照/1/正面.jpeg" \
+  -F "probe=@docs/巴西证件/CIN/1/正面.png" | python3 -m json.tool
+```
+
+返回：`match`、最高 `similarity`、`threshold`、证件人脸框与每个 probe 的相似度/人脸框。
+无人脸返回 `422 {"error":{"code":"NO_FACE"}}`。
+
+### 静默活体（多帧投票）
+
+```bash
+curl -s -X POST http://127.0.0.1:8092/liveness \
+  -F "frame=@frame1.jpg" -F "frame=@frame2.jpg" -F "frame=@frame3.jpg"
+```
+
+返回 `status`（real / spoof / fuzzy）、`live_ratio`、逐帧分数。
+规则：任一帧判攻击即 `spoof`；否则 live 占比低于阈值判 `fuzzy`；无脸帧计为攻击证据。
+
+### 本机实测（巴西证件数据集）
+
+| 场景 | 相似度 |
+| --- | --- |
+| 同一人（CIN 正面 vs 驾照正面） | **0.780** |
+| 同一人（CIN 正面 vs 驾照全照） | **0.825** |
+| 异人 9 组（CIN/RG 其他持证人） | 0.053 – 0.287 |
+
+阈值 0.35 在这批样本上完全分开。打印证件照送活体接口，逐帧 live 概率约 0.005，正确判为 `spoof`。
+
+### 已知限制
+
+- 样本量小（1 组同人、9 组异人），且都是证件照之间比对，**尚无「证件照 vs 真实自拍」样本**，阈值必须用真实业务数据重新校准
+- SFace 为 128 维，区分度弱于 ArcFace 512 维；`alignCrop` 已按 ArcFace 112×112 标准模板实现，后续可平滑换模型
+- 证件照人像通常只有 100–250 px，过大角度、强反光、低分辨率会掉点，建议低质量直接返回不可判定
+- 人脸属生物特征数据，巴西场景受 LGPD 约束，采集/存储/删除链路需一并设计
+
+---
+
+## 目录结构
+
+```
+cmd/demo/          Go + ADK 批量识别 CLI
+cmd/a2a-server/    A2A 智能体服务
+cmd/a2a-client/    A2A 客户端（自动发现 Agent Card）
+cmd/face-server/   人脸核验 + 活体 HTTP 服务（CGO）
+internal/ocragent/ ADK LLMAgent 封装
+internal/face/     ONNX 人脸引擎（YuNet / SFace / MiniFASNetV2）
+third_party/       微软 ONNX Runtime Go 绑定（本地 replace）
+webui/index.html   中文识别工作台
+webui/face/        人脸核验与活体体验页
+webui/face/audio/  三语语音片段（预生成）
+scripts/           启动脚本
+models/            OCR GGUF 权重与人脸 ONNX 模型
+docs/              测试图片（巴西证件）
+```
+
+## 实测数据
+
+- 单张证件照（1815 输入 tokens / ~174 输出 tokens）：**约 3–4 秒**，解码 ~180 tok/s（M4 Pro，Metal）。
+- 22 张巴西证件全量 OCR：**78 秒**，平均 3.55 秒/张。
+- 字段级核对（姓名、CPF、RG、父母姓名、出生日期）：**100% 命中**。
