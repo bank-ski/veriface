@@ -1388,6 +1388,15 @@
     });
 
     /* ---------------- 摄像头 ---------------- */
+    function prepareCameraView() {
+        $("camHint").textContent = "请将脸移入取景框";
+        $("camSub").textContent = "正在打开摄像头…";
+        $("camError").style.display = "none";
+        $("scanline").style.display = "none";
+        $("btnCapture").textContent = "开始动作采集";
+        $("btnCapture").disabled = true;
+    }
+
     async function openCamera() {
         $("camError").style.display = "none";
         $("camSub").textContent = "正在打开摄像头…";
@@ -1405,9 +1414,9 @@
             await video.play().catch(() => {
             });
             $("btnCapture").disabled = false;
-            $("camSub").textContent = state.mode === "verify"
-                ? "采集中会抓取 3 帧用于与证件照比对"
-                : "采集中会抓取 3 帧用于活体投票";
+            $("camSub").textContent = state.mode === "liveness"
+                ? "准备好后点击按钮，依次完成：正对 → 左转 → 右转 → 张嘴"
+                : "准备好后点击按钮，动作通过后会与证件照比对";
         } catch (e) {
             cameraFailed("摄像头不可用（" + (e.name || "权限被拒绝") + "），可直接用图片文件代替");
         }
@@ -2210,11 +2219,9 @@
             submitOCR();
             return;
         }
-        state.frames = [];
+        prepareCameraView();
         showView("camera");
         setStep(2);
-        $("btnCapture").disabled = true;
-        $("camSub").textContent = "正在打开摄像头…";
         openCamera();
     });
 
@@ -2226,9 +2233,9 @@
             updateIntro();
             return;
         }
+        prepareCameraView();
         showView("camera");
         setStep(2);
-        $("btnCapture").disabled = true;
         openCamera();
     });
 
