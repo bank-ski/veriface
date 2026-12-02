@@ -47,7 +47,7 @@ gofmt -w cmd internal
 ./scripts/start_server.sh   # 18499
 ./scripts/start_face.sh     # 8092
 ./scripts/start_a2a.sh      # 8090
-./scripts/start_udpay.sh    # 8088
+./scripts/start_udpay.sh    # 8095
 ```
 
 集成测试需要独立 Postgres：

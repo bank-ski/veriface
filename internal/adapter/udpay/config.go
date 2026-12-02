@@ -50,7 +50,7 @@ type Config struct {
 	RateLimitPerMinute int // 120
 	AutoMigrate        bool
 	StaticDir          string // UDPay_STATIC_DIR：托管 /identity/face 采集页构建产物
-	ListenAddr         string // UDPAY_ADDR，默认 :8088
+	ListenAddr         string // UDPAY_ADDR，默认 :8095
 }
 
 func envStr(key, fallback string) string {
@@ -93,7 +93,7 @@ func LoadConfig() Config {
 		RateLimitPerMinute:         envInt("RATE_LIMIT_PERMIT_PER_MINUTE", 120),
 		AutoMigrate:                os.Getenv("UDPAY_AUTO_MIGRATE") != "0",
 		StaticDir:                  os.Getenv("UDPAY_STATIC_DIR"),
-		ListenAddr:                 envStr("UDPAY_ADDR", ":8088"),
+		ListenAddr:                 envStr("UDPAY_ADDR", "127.0.0.1:8095"),
 	}
 	if cfg.PlatformKeySecret == "" {
 		cfg.PlatformKeySecret = os.Getenv("SECURITY_MASTER_KEY")

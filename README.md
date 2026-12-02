@@ -301,7 +301,7 @@ curl -s -X POST http://127.0.0.1:8092/liveness \
 cp deploy/udpay.env.example deploy/udpay.env   # 填 DATABASE_URL / 密钥
 ./scripts/start_server.sh                      # OCR 后端（18499）
 ./scripts/start_face.sh                        # 人脸引擎（8092）
-./scripts/start_udpay.sh                       # 适配层，默认 127.0.0.1:8088
+./scripts/start_udpay.sh                       # 适配层，默认 127.0.0.1:8095
 ```
 
 首次启动会创建 `udpay` schema 并 AutoMigrate（`UDPAY_AUTO_MIGRATE=1`）。
