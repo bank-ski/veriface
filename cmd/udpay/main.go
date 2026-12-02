@@ -13,9 +13,9 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
-	"minicpm-ocr-demo/internal/face"
-	"minicpm-ocr-demo/internal/ocr"
-	"minicpm-ocr-demo/internal/udpay"
+	"minicpm-ocr-demo/internal/adapter/udpay"
+	"minicpm-ocr-demo/internal/core/face"
+	"minicpm-ocr-demo/internal/core/ocr"
 )
 
 func main() {

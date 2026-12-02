@@ -14,7 +14,7 @@ llama-server、face-server `/ocr` 代理、A2A/CLI 调用。
 | --- | --- |
 | 调用方 | 浏览器、face-server、A2A server、CLI |
 | OCR 后端 | llama-server（18499），加载 MiniCPM-OCR Q4_K_M + mmproj |
-| 核心库 | `internal/ocr`：提示词、调用、解析 |
+| 核心库 | `internal/core/ocr`：提示词、调用、解析 |
 
 前置：18499 健康、模型已加载；提示词必须使用官方指令或 KIE 模板。
 
@@ -48,7 +48,7 @@ sequenceDiagram
     autonumber
     participant C as 调用方
     participant F as face-server /ocr
-    participant O as internal/ocr
+    participant O as internal/core/ocr
     participant L as llama-server
 
     C->>F: multipart image + mode(+fields)
@@ -80,9 +80,9 @@ sequenceDiagram
 
 | 事实 | 位置 |
 | --- | --- |
-| 官方提示词 / 别名 / 预设 | `internal/ocr/prompts.go` |
-| 请求与响应解析 | `internal/ocr/client.go` |
-| JSON / CPF 解析 | `internal/ocr/fields.go` |
+| 官方提示词 / 别名 / 预设 | `internal/core/ocr/prompts.go` |
+| 请求与响应解析 | `internal/core/ocr/client.go` |
+| JSON / CPF 解析 | `internal/core/ocr/fields.go` |
 | `/ocr` 处理器 | `cmd/face-server/main.go` `handleOCR` |
 | 页面模式与重复熔断 | `web/index.html` |
 | 上游接口 | llama.cpp OpenAI 兼容 `/v1/chat/completions` |

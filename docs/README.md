@@ -53,12 +53,14 @@
 6. [功能/04-运行与验证](功能/04-运行与验证.md)：环境、配置、测试命令与实测基线；
 7. [功能/05-Go编码规范](功能/05-Go编码规范.md)：结构约束、强制/推荐条文与 lint 门禁。
 
+布局约定见 [功能/01-项目架构](功能/01-项目架构.md#适配器-vs-服务布局决策)：DDD 四层仅用于第一方业务服务，外部系统适配器保持自包含。
+
 ## 质量状态
 
 | 检查 | 状态 |
 | --- | --- |
 | `go build ./...` | 已执行，通过 |
-| `go test ./internal/ocr ./internal/udpay` | 已执行，通过 |
+| `go test ./internal/core/ocr ./internal/adapter/udpay` | 已执行，通过 |
 | UDPay 集成测试（真实 Postgres） | 已执行，通过 |
 | Mermaid 渲染 | 已执行，17/17 通过（mermaid-cli 11 + 系统 Chrome） |
 | 文档命名/链接检查 | 使用 skill 的 `check-docs.mjs` 检查，见交付说明 |

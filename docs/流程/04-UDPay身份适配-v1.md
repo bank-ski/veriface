@@ -7,14 +7,14 @@
 
 为 UD Pay 业务系统提供身份核验适配层：证件建档、抓拍认证、档案/历史/照片查询、解绑与删除，
 并通过双向回调把结果推给业务方。业务语义与参考项目 `facial-liveness-verification-go` 的
-`internal/udpay` 保持一致，引擎改为可注入端口。
+`internal/adapter/udpay` 保持一致，引擎改为可注入端口。
 
 ## 角色与前置
 
 | 角色 | 说明 |
 | --- | --- |
 | UD Pay 后端 | 调用 `/api/v2/identities/*`，携带 `X-API-Key` |
-| 适配层 | `cmd/udpay` + `internal/udpay`，独立部署 |
+| 适配层 | `cmd/udpay` + `internal/adapter/udpay`，独立部署 |
 | 引擎 | 默认 `CoreEngine`（进程内 face + ocr）；可选 `EngineClient` |
 | 存储 | PostgreSQL `udpay` schema |
 | 回调目标 | 业务方 HTTPS 端点【外部】 |
@@ -97,8 +97,8 @@ flowchart LR
     S["udpay.Service"] --> I{"Engine 接口"}
     I --> C["CoreEngine<br/>face + ocr（默认）"]
     I --> H["EngineClient<br/>HTTP 兼容引擎（可选）"]
-    C --> F["internal/face"]
-    C --> O["internal/ocr"]
+    C --> F["internal/core/face"]
+    C --> O["internal/core/ocr"]
 ```
 
 UDPay 专属映射留在适配器内：`document_type` → OCR 字段、证件号选择、过期解析、阈值比较。
@@ -122,20 +122,20 @@ UDPay 专属映射留在适配器内：`document_type` → OCR 字段、证件�
 | 回调主机非法 | `IDENTITY_CALLBACK_HOST_INVALID` | 400 |
 | 引擎不可用 | `FACE_DEMO_UNAVAILABLE` | 映射自引擎错误 |
 
-完整错误文案见 `internal/udpay/errors.go`。
+完整错误文案见 `internal/adapter/udpay/errors.go`。
 
 ## 证据索引
 
 | 事实 | 位置 |
 | --- | --- |
-| 路由与鉴权 | `internal/udpay/server.go` |
-| 建档/认证业务 | `internal/udpay/service.go`、`capture.go` |
-| 引擎端口 | `internal/udpay/engine.go` |
-| CoreEngine 映射 | `internal/udpay/engine_core.go` |
-| 数据模型 | `internal/udpay/model.go` |
-| 加密与规范化 | `internal/udpay/crypto.go` |
-| 回调投递 | `internal/udpay/webhook.go` |
-| 集成测试 | `internal/udpay/integration_test.go`（`UDPAY_TEST_URL` 启用） |
+| 路由与鉴权 | `internal/adapter/udpay/server.go` |
+| 建档/认证业务 | `internal/adapter/udpay/service.go`、`capture.go` |
+| 引擎端口 | `internal/adapter/udpay/engine.go` |
+| CoreEngine 映射 | `internal/adapter/udpay/engine_core.go` |
+| 数据模型 | `internal/adapter/udpay/model.go` |
+| 加密与规范化 | `internal/adapter/udpay/crypto.go` |
+| 回调投递 | `internal/adapter/udpay/webhook.go` |
+| 集成测试 | `internal/adapter/udpay/integration_test.go`（`UDPAY_TEST_URL` 启用） |
 
 ## 实现风险
 

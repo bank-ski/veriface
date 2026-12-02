@@ -30,5 +30,5 @@
 
 ## 更换模型
 
-文件名固定，替换后需同步更新摘要与 `internal/face/engine.go` 中的 `modelVersion`；
+文件名固定，替换后需同步更新摘要与 `internal/core/face/engine.go` 中的 `modelVersion`；
 特征分布改变后，旧档案的相似度阈值需要重新校准。

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"minicpm-ocr-demo/internal/face"
-	"minicpm-ocr-demo/internal/ocr"
+	"minicpm-ocr-demo/internal/core/face"
+	"minicpm-ocr-demo/internal/core/ocr"
 )
 
 // CoreEngine implements the identity extraction port in-process: MiniCPM-OCR

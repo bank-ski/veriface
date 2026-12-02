@@ -26,10 +26,10 @@ cmd/a2a-server    A2A v1.0（JSON-RPC + HTTP+JSON）
 cmd/udpay         UDPay 适配层入口（CGO + Postgres）
 cmd/demo          批量 OCR CLI
 cmd/a2a-client    A2A 客户端
-internal/face     ONNX 人脸核心
-internal/ocr      OCR 核心（提示词/调用/解析）
-internal/ocragent ADK LLMAgent 封装
-internal/udpay    UDPay 适配层（Engine 端口 + CoreEngine/EngineClient）
+internal/core/face     ONNX 人脸核心
+internal/core/ocr      OCR 核心（提示词/调用/解析）
+internal/agent/ocragent ADK LLMAgent 封装
+internal/adapter/udpay    UDPay 适配层（Engine 端口 + CoreEngine/EngineClient）
 web/            OCR 工作台；web/face/ 体验页与三语语音
 models/           模型（不入库）；testdata/ 测试证件（含 PII，不入库）
 deploy/           环境变量模板
@@ -41,7 +41,7 @@ docs/             文档体系
 
 ```bash
 CGO_ENABLED=1 go build ./...
-CGO_ENABLED=1 go test ./internal/ocr ./internal/udpay
+CGO_ENABLED=1 go test ./internal/core/ocr ./internal/adapter/udpay
 gofmt -w cmd internal
 
 ./scripts/start_server.sh   # 18499
@@ -54,15 +54,17 @@ gofmt -w cmd internal
 
 ```bash
 UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmode=disable" \
-  CGO_ENABLED=1 go test ./internal/udpay -run TestUdpayIntegrationFlow -v
+  CGO_ENABLED=1 go test ./internal/adapter/udpay -run TestUdpayIntegrationFlow -v
 ```
 
 ## 架构规则
 
-- 核心库（`internal/face`、`internal/ocr`）不得引入 HTTP、鉴权、协议格式；
-- 官方提示词、中文别名、文档预设只在 `internal/ocr` 维护；
+- 核心库（`internal/core/face`、`internal/core/ocr`）不得引入 HTTP、鉴权、协议格式；
+- 官方提示词、中文别名、文档预设只在 `internal/core/ocr` 维护；
 - API 层只做解析/校验/序列化；
 - 新业务接入新建自包含 adapter，通过端口注入核心；**不要为适配器在 face-server 加专用端点**；
+- 适配器（如 `internal/adapter/udpay`）是外部系统防腐层，保持自包含单包，不套 DDD 四层；
+  只有出现有自有业务规则的第一方服务时，才使用 `api/app/domain/infra/bootstrap` 布局；
 - 需要替换引擎时实现 `udpay.Engine`，不要改业务层。
 
 ## 编码规范
@@ -77,15 +79,15 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 
 ## 测试与验证
 
-- 改核心库：至少跑 `go test ./internal/ocr`（新增用例覆盖提示词/解析）；
-- 改适配层：跑 `go test ./internal/udpay`，涉及状态/存档时跑集成测试；
+- 改核心库：至少跑 `go test ./internal/core/ocr`（新增用例覆盖提示词/解析）；
+- 改适配层：跑 `go test ./internal/adapter/udpay`，涉及状态/存档时跑集成测试；
 - 改 HTTP：用真实 curl 验证 `/verify`、`/liveness`、`/action`、`/ocr`；
 - 改体验页：用浏览器实测采集流程，不接受只改代码不验证；
 - 不能声称"全部通过"，除非实际执行并记录输出。
 
 ## 数据库
 
-- 只允许通过 `internal/udpay` 的 GORM 模型访问 `udpay` schema；
+- 只允许通过 `internal/adapter/udpay` 的 GORM 模型访问 `udpay` schema；
 - 迁移由 `UDPAY_AUTO_MIGRATE` 控制，新增字段需考虑旧数据默认值；
 - 加密字段不可在查询/日志中解密输出。
 

@@ -15,7 +15,7 @@ import (
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/genai"
 
-	"minicpm-ocr-demo/internal/ocr"
+	"minicpm-ocr-demo/internal/core/ocr"
 )
 
 // Config configures the ADK-based MiniCPM-OCR agent.

@@ -50,7 +50,7 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 
 A2A 服务额外接受中文别名（`文本识别`、`表格识别`、`公式识别`、`印章识别`、`图表转表`），会在调用模型前规范化为上面的官方指令。
 
-提示词常量、中文别名、KIE 模板、文档预设（CIN/RG/CNH）与 CPF 校验统一由 `internal/ocr` 维护；
+提示词常量、中文别名、KIE 模板、文档预设（CIN/RG/CNH）与 CPF 校验统一由 `internal/core/ocr` 维护；
 face-server、A2A、批量 CLI、udpay 的 `CoreEngine` 共用同一份实现，不再各自复制。
 
 ### 重复输出保护
@@ -286,7 +286,7 @@ curl -s -X POST http://127.0.0.1:8092/liveness \
 
 ## 6. UDPay 身份认证适配层
 
-移植自 `facial-liveness-verification-go` 的 `internal/udpay` + `cmd/udpay`（原 C# `FaceService.Adapter.Udpay`
+移植自 `facial-liveness-verification-go` 的 `internal/adapter/udpay` + `cmd/udpay`（原 C# `FaceService.Adapter.Udpay`
 的 Go 复刻），业务契约保持不变：
 
 - 12 个 `/api/v2/identities/*` 端点、抓拍会话、face-kyc 双向回调
@@ -314,7 +314,7 @@ cp deploy/udpay.env.example deploy/udpay.env   # 填 DATABASE_URL / 密钥
 
 | 实现 | 何时使用 | 说明 |
 | --- | --- | --- |
-| `CoreEngine`（默认） | 单机/一体化部署 | 进程内调用 `internal/face` + `internal/ocr`，不依赖 face-server |
+| `CoreEngine`（默认） | 单机/一体化部署 | 进程内调用 `internal/core/face` + `internal/core/ocr`，不依赖 face-server |
 | `EngineClient` | 需要复用远端兼容引擎 | 设置 `ENGINE_BASE_URL` 后走 HTTP |
 
 `CoreEngine` 自己负责 udpay 专属映射：`document_type` → OCR 字段、证件号选择、过期判断
@@ -324,9 +324,9 @@ cp deploy/udpay.env.example deploy/udpay.env   # 填 DATABASE_URL / 密钥
 ### 测试
 
 ```bash
-go test ./internal/udpay                                   # 单元测试，无需数据库
+go test ./internal/adapter/udpay                                   # 单元测试，无需数据库
 UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... dbname=... sslmode=disable" \
-  go test ./internal/udpay -run TestUdpayIntegrationFlow -v # 全链集成测试
+  go test ./internal/adapter/udpay -run TestUdpayIntegrationFlow -v # 全链集成测试
 ```
 
 本机验证（Docker Postgres 16）：
@@ -341,20 +341,20 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... dbname=... sslmode=disable" \
 ## 架构：核心库 / 薄 API / 自包含适配器
 
 ```
-internal/face     ONNX 人脸核心（检测/比对/活体/动作指标）
-internal/ocr      MiniCPM-OCR 核心（提示词、chat 调用、字段解析、CPF 校验）
+internal/core/face     ONNX 人脸核心（检测/比对/活体/动作指标）
+internal/core/ocr      MiniCPM-OCR 核心（提示词、chat 调用、字段解析、CPF 校验）
         ▲
         ├── cmd/face-server     HTTP 薄封装：/verify /liveness /action /compare /ocr
         ├── cmd/a2a-server      A2A 协议薄封装（ADK）
         ├── cmd/demo            批量 CLI
-        └── internal/udpay      自包含适配器：Engine 端口
-                                 ├─ CoreEngine   进程内调 internal/face + internal/ocr
+        └── internal/adapter/udpay      自包含适配器：Engine 端口
+                                 ├─ CoreEngine   进程内调 internal/core/face + internal/core/ocr
                                  └─ EngineClient 远端兼容引擎（ENGINE_BASE_URL）
 ```
 
 约束：
 
-- 核心库不感知 HTTP、鉴权、协议格式；官方提示词/别名/文档预设只在 `internal/ocr` 维护；
+- 核心库不感知 HTTP、鉴权、协议格式；官方提示词/别名/文档预设只在 `internal/core/ocr` 维护；
 - API 层只做解析/校验/序列化，不实现业务算法；
 - 适配器自带自己的协议映射（如 udpay 的 document_type、字段名、过期规则），
   通过端口注入核心，**不需要修改 face-server 增加专用端点**。
@@ -367,9 +367,9 @@ cmd/a2a-server/    A2A 智能体服务
 cmd/a2a-client/    A2A 客户端（自动发现 Agent Card）
 cmd/face-server/   人脸核验 + 活体 + udpay 引擎接口（CGO）
 cmd/udpay/         UDPay 身份认证适配层
-internal/ocragent/ ADK LLMAgent 封装
-internal/face/     ONNX 人脸引擎（YuNet / SFace / MiniFASNetV2）
-internal/udpay/    UDPay 适配层（鉴权/加密/会话/回调）
+internal/agent/ocragent/ ADK LLMAgent 封装
+internal/core/face/     ONNX 人脸引擎（YuNet / SFace / MiniFASNetV2）
+internal/adapter/udpay/    UDPay 适配层（鉴权/加密/会话/回调）
 third_party/       微软 ONNX Runtime Go 绑定（本地 replace）
 web/index.html   中文识别工作台
 web/face/        人脸核验与活体体验页
