@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MODEL="${ROOT_DIR}/models/MiniCPM-OCR-1_0-Q4_K_M.gguf"
 MMPROJ="${ROOT_DIR}/models/mmproj-model-f16-4x.gguf"
-WEBUI_DIR="${ROOT_DIR}/webui"
+WEBUI_DIR="${ROOT_DIR}/web"
 PORT="${PORT:-18499}"
 
 exec llama-server \

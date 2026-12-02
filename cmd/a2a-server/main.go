@@ -26,6 +26,8 @@ import (
 	adka2av2 "google.golang.org/adk/v2/server/adka2a/v2"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
+
+	"minicpm-ocr-demo/internal/ocr"
 )
 
 const (
@@ -35,46 +37,6 @@ const (
 	jsonRPCPath = "/a2a"
 	restPrefix  = "/rest/"
 )
-
-// promptAliases maps human-friendly mode names (Chinese and English) to the
-// fixed instruction strings MiniCPM-OCR-1.0 was fine-tuned on.
-var promptAliases = map[string]string{
-	"ocr":                 "Text Recognition:",
-	"text":                "Text Recognition:",
-	"text recognition":    "Text Recognition:",
-	"文本识别":                "Text Recognition:",
-	"文字识别":                "Text Recognition:",
-	"识别":                  "Text Recognition:",
-	"证件识别":                "Text Recognition:",
-	"table":               "Table Recognition:",
-	"table recognition":   "Table Recognition:",
-	"表格识别":                "Table Recognition:",
-	"表格":                  "Table Recognition:",
-	"formula":             "Formula Recognition:",
-	"formula recognition": "Formula Recognition:",
-	"公式识别":                "Formula Recognition:",
-	"公式":                  "Formula Recognition:",
-	"seal":                "Seal Recognition:",
-	"seal recognition":    "Seal Recognition:",
-	"印章识别":                "Seal Recognition:",
-	"印章":                  "Seal Recognition:",
-	"chart":               "Chart to Table:",
-	"chart to table":      "Chart to Table:",
-	"图表转表":                "Chart to Table:",
-	"图表识别":                "Chart to Table:",
-}
-
-func canonicalPrompt(text string) string {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return "Text Recognition:"
-	}
-	key := strings.ToLower(strings.TrimRight(trimmed, "：:"))
-	if canonical, ok := promptAliases[key]; ok {
-		return canonical
-	}
-	return trimmed
-}
 
 // normalizeRequest drops conversation history (OCR is stateless) and rewrites
 // the prompt to the canonical instruction when a short alias was sent.
@@ -93,7 +55,7 @@ func normalizeRequest(_ agent.Context, req *model.LLMRequest) (*model.LLMRespons
 		if part == nil || part.Text == "" {
 			continue
 		}
-		part.Text = canonicalPrompt(part.Text)
+		part.Text = ocr.CanonicalPrompt(part.Text)
 		break
 	}
 	return nil, nil

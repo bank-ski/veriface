@@ -3,9 +3,7 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,6 +22,7 @@ import (
 	"time"
 
 	"minicpm-ocr-demo/internal/face"
+	"minicpm-ocr-demo/internal/ocr"
 )
 
 // Expected model digests published with the reference engine.
@@ -41,15 +40,13 @@ type server struct {
 	livenessThreshold float64
 	liveRatio         float64
 	modelVersion      string
-	ocrURL            string
-	ocrModel          string
-	ocrClient         *http.Client
+	ocr               *ocr.Client
 }
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8092", "HTTP listen address")
 	modelDir := flag.String("model-dir", "models/face", "Directory containing the three ONNX models")
-	webuiDir := flag.String("webui-dir", "webui/face", "Directory served at /face/ (experience page)")
+	webDir := flag.String("web-dir", "web/face", "Directory served at /face/ (experience page)")
 	matchThreshold := flag.Float64("match-threshold", 0.35, "Cosine similarity threshold for the same person")
 	livenessThreshold := flag.Float64("liveness-threshold", 0.85, "Per-frame live probability threshold")
 	liveRatio := flag.Float64("live-ratio", 0.5, "Minimum live frame ratio when no attack frame is present")
@@ -76,9 +73,7 @@ func main() {
 		livenessThreshold: *livenessThreshold,
 		liveRatio:         *liveRatio,
 		modelVersion:      engine.ModelVersion(),
-		ocrURL:            strings.TrimRight(*ocrURL, "/"),
-		ocrModel:          *ocrModel,
-		ocrClient:         &http.Client{Timeout: 3 * time.Minute},
+		ocr:               ocr.New(ocr.Config{BaseURL: *ocrURL, Model: *ocrModel, Timeout: 3 * time.Minute}),
 	}
 
 	mux := http.NewServeMux()
@@ -89,7 +84,7 @@ func main() {
 	mux.HandleFunc("/verify", s.handleVerify)
 	mux.HandleFunc("/liveness", s.handleLiveness)
 	mux.HandleFunc("/api", s.handleIndex)
-	mux.Handle("/face/", http.StripPrefix("/face/", http.FileServer(http.Dir(*webuiDir))))
+	mux.Handle("/face/", http.StripPrefix("/face/", http.FileServer(http.Dir(*webDir))))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -436,201 +431,42 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "text"
 	}
-	prompt, isKIE := buildOCRPrompt(mode, r.FormValue("fields"))
+	prompt, isKIE := ocr.PromptFor(mode, r.FormValue("fields"))
 
 	raw, err := readUpload(images[0])
 	if err != nil {
 		writeFaceError(w, err)
 		return
 	}
-	dataURL := "data:" + http.DetectContentType(raw) + ";base64," + base64.StdEncoding.EncodeToString(raw)
-	payload := map[string]any{
-		"model":       s.ocrModel,
-		"temperature": 0,
-		"max_tokens":  4096,
-		"messages": []any{map[string]any{
-			"role": "user",
-			"content": []any{
-				map[string]any{"type": "image_url", "image_url": map[string]string{"url": dataURL}},
-				map[string]any{"type": "text", "text": prompt},
-			},
-		}},
-	}
-	body, err := json.Marshal(payload)
+	result, err := s.ocr.Chat(r.Context(), raw, prompt, 4096)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "构造 OCR 请求失败")
-		return
-	}
-
-	start := time.Now()
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.ocrURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "构造 OCR 请求失败")
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.ocrClient.Do(req)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "OCR_UNAVAILABLE", "无法连接本地 OCR 服务（18499），请先运行 ./scripts/start_server.sh")
-		return
-	}
-	defer resp.Body.Close()
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "OCR_ERROR", "读取 OCR 响应失败")
-		return
-	}
-	if resp.StatusCode != http.StatusOK {
-		writeError(w, http.StatusBadGateway, "OCR_ERROR", fmt.Sprintf("OCR 服务返回 HTTP %d: %s", resp.StatusCode, snippet(rawResp, 200)))
-		return
-	}
-
-	var completion struct {
-		Model   string `json:"model"`
-		Choices []struct {
-			FinishReason string `json:"finish_reason"`
-			Message      struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(rawResp, &completion); err != nil {
-		writeError(w, http.StatusBadGateway, "OCR_ERROR", "OCR 响应不是合法 JSON")
-		return
-	}
-	if len(completion.Choices) == 0 {
-		writeError(w, http.StatusBadGateway, "OCR_ERROR", "OCR 响应没有候选结果")
+		code := "OCR_ERROR"
+		if strings.Contains(err.Error(), "unavailable") {
+			code = "OCR_UNAVAILABLE"
+		}
+		writeError(w, http.StatusBadGateway, code, err.Error())
 		return
 	}
 
 	out := ocrResponse{
 		Mode:      mode,
 		Prompt:    prompt,
-		Text:      strings.TrimSpace(completion.Choices[0].Message.Content),
-		Model:     completion.Model,
-		ElapsedMs: time.Since(start).Milliseconds(),
-		Truncated: completion.Choices[0].FinishReason == "length",
+		Text:      result.Text,
+		Model:     result.Model,
+		ElapsedMs: result.Elapsed.Milliseconds(),
+		Truncated: result.Truncated(),
 	}
 	if isKIE {
-		if fields := extractJSONObject(out.Text); fields != nil {
+		if fields := ocr.ParseJSONObject(out.Text); fields != nil {
 			out.Fields = fields
 			if cpf, ok := fields["cpf"].(string); ok && cpf != "" && cpf != "###" {
-				valid := validateCPF(cpf)
+				valid := ocr.ValidateCPF(cpf)
 				out.CPFValid = &valid
 			}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
-
-func buildOCRPrompt(mode, custom string) (string, bool) {
-	switch mode {
-	case "", "text":
-		return "Text Recognition:", false
-	case "table":
-		return "Table Recognition:", false
-	case "formula":
-		return "Formula Recognition:", false
-	case "seal":
-		return "Seal Recognition:", false
-	case "chart":
-		return "Chart to Table:", false
-	case "custom":
-		if fields := splitFields(custom); len(fields) > 0 {
-			return kiePrompt(fields), true
-		}
-		return "Text Recognition:", false
-	}
-	if fields, ok := ocrPresets[mode]; ok {
-		return kiePrompt(fields), true
-	}
-	return "Text Recognition:", false
-}
-
-func kiePrompt(fields []string) string {
-	quoted := make([]string, len(fields))
-	for i, f := range fields {
-		quoted[i] = strconv.Quote(f)
-	}
-	list := strings.Join(quoted, ", ")
-	return "Extract the " + list + ". Format the output as a JSON object with keys: " + list +
-		`. If an item is not in the image, use "###".`
-}
-
-func splitFields(raw string) []string {
-	parts := strings.FieldsFunc(raw, func(r rune) bool {
-		return r == ',' || r == '，' || r == ';' || r == '；'
-	})
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if f := strings.TrimSpace(p); f != "" {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// extractJSONObject pulls the first complete JSON object out of the model
-// output, tolerating markdown fences or leading prose.
-func extractJSONObject(text string) map[string]any {
-	start := strings.Index(text, "{")
-	end := strings.LastIndex(text, "}")
-	if start < 0 || end <= start {
-		return nil
-	}
-	var out map[string]any
-	if err := json.Unmarshal([]byte(text[start:end+1]), &out); err != nil {
-		return nil
-	}
-	return out
-}
-
-func snippet(raw []byte, limit int) string {
-	s := strings.TrimSpace(string(raw))
-	if len(s) > limit {
-		return s[:limit] + "…"
-	}
-	return s
-}
-
-// validateCPF checks the two mod-11 digits of a Brazilian CPF.
-func validateCPF(raw string) bool {
-	digits := make([]int, 0, 11)
-	for _, r := range raw {
-		if r >= '0' && r <= '9' {
-			digits = append(digits, int(r-'0'))
-		}
-	}
-	if len(digits) != 11 {
-		return false
-	}
-	allSame := true
-	for _, d := range digits[1:] {
-		if d != digits[0] {
-			allSame = false
-			break
-		}
-	}
-	if allSame {
-		return false
-	}
-	for _, pos := range []int{9, 10} {
-		sum := 0
-		for i := 0; i < pos; i++ {
-			sum += digits[i] * (pos + 1 - i)
-		}
-		check := (sum * 10) % 11
-		if check == 10 {
-			check = 0
-		}
-		if digits[pos] != check {
-			return false
-		}
-	}
-	return true
-}
-
-// ------------------------------------------------------------- action check
 
 type actionResponse struct {
 	FaceFound  bool    `json:"face_found"`
@@ -639,8 +475,6 @@ type actionResponse struct {
 	Pass       bool    `json:"pass"`
 }
 
-// handleAction evaluates one frame against a requested action using face
-// landmark geometry. Thresholds mirror the reference engine defaults.
 func (s *server) handleAction(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "仅支持 POST")

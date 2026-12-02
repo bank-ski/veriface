@@ -6,9 +6,19 @@
 2. **A2A 智能体服务**（`cmd/a2a-server`）：Agent Card + JSON-RPC + HTTP+JSON
 3. **A2A 客户端**（`cmd/a2a-client`）
 
-外加一个中文 Web 工作台（`webui/index.html`），由 `llama-server --path` 托管。
+外加一个中文 Web 工作台（`web/index.html`），由 `llama-server --path` 托管。
 
 ---
+
+## 文档
+
+- [文档索引](docs/README.md)
+- [架构全景图](docs/架构全景图.md)
+- [功能清单](docs/功能/02-功能清单.md)
+- [领域术语表](docs/功能/03-领域术语表.md)
+- [运行与验证](docs/功能/04-运行与验证.md)
+- [Go 编码规范](docs/功能/05-Go编码规范.md)
+- [AGENTS.md](AGENTS.md)（Agent 协作规范）
 
 ## 1. 启动本地 OCR 服务
 
@@ -40,6 +50,9 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 
 A2A 服务额外接受中文别名（`文本识别`、`表格识别`、`公式识别`、`印章识别`、`图表转表`），会在调用模型前规范化为上面的官方指令。
 
+提示词常量、中文别名、KIE 模板、文档预设（CIN/RG/CNH）与 CPF 校验统一由 `internal/ocr` 维护；
+face-server、A2A、批量 CLI、udpay 的 `CoreEngine` 共用同一份实现，不再各自复制。
+
 ### 重复输出保护
 
 1.3B 小模型在温度 0 下遇到分布外提示词时可能陷入 token 重复退化。两层防护：
@@ -52,7 +65,7 @@ A2A 服务额外接受中文别名（`文本识别`、`表格识别`、`公式�
 
 ```bash
 go build -o bin/ocr-demo ./cmd/demo
-./bin/ocr-demo -dir ./docs -mode ocr -out ./results_ocr.json
+./bin/ocr-demo -dir ./testdata -mode ocr -out ./results_ocr.json
 ```
 
 ## 4. A2A 智能体
@@ -77,7 +90,7 @@ go build -o bin/ocr-demo ./cmd/demo
 ### JSON-RPC 调用示例
 
 ```bash
-IMG_B64=$(base64 -i "docs/巴西证件/CIN/1/正面.png" | tr -d '\n')
+IMG_B64=$(base64 -i "testdata/巴西证件/CIN/1/正面.png" | tr -d '\n')
 
 curl -s http://127.0.0.1:8090/a2a \
   -H 'Content-Type: application/json' \
@@ -123,11 +136,11 @@ curl -s http://127.0.0.1:8090/rest/message:send \
 go build -o bin/a2a-client ./cmd/a2a-client
 
 # 非流式
-./bin/a2a-client -image "docs/巴西证件/CIN/3/正面.png" -prompt "文本识别"
+./bin/a2a-client -image "testdata/巴西证件/CIN/3/正面.png" -prompt "文本识别"
 
 # 流式 + KIE
 ./bin/a2a-client -stream \
-  -image "docs/巴西证件/CIN/4/正面.jpg" \
+  -image "testdata/巴西证件/CIN/4/正面.jpg" \
   -prompt 'Extract the "name", "cpf", "birth_date", "valid_until". Format the output as a JSON object with keys: "name", "cpf", "birth_date", "valid_until". If an item is not in the image, use "###".'
 ```
 
@@ -179,7 +192,7 @@ remoteAgent, err := remoteagent.NewA2A(remoteagent.A2AConfig{
 任一步失败会保留已完成进度，按钮变为「从第 N 步继续」，无需重做前面步骤。文件模式跳过动作校验。
 
 语音使用参考项目 Qwen3-TTS 0.6B 离线预生成的三语 WAV（中文 / English / Português），
-随页面分发（`webui/face/audio/`，共 1.7 MB），播放时直接读本地文件，没有浏览器 TTS 的引擎
+随页面分发（`web/face/audio/`，共 1.7 MB），播放时直接读本地文件，没有浏览器 TTS 的引擎
 启动延迟；首页可切换语言，右上角喇叭可静音，音频缺失时自动回退浏览器语音。
 
 结果页会展示相似度、阈值、活体状态、动作人脸一致性、抽取字段（CPF 附 mod-11 校验标记）、OCR 原文与逐帧明细。活体投票使用正对帧与动作帧（参考实现口径）。
@@ -197,7 +210,7 @@ remoteAgent, err := remoteagent.NewA2A(remoteagent.A2AConfig{
 
 ```bash
 curl -s -X POST http://127.0.0.1:8092/ocr \
-  -F "image=@docs/巴西证件/CIN/4/正面.jpg" -F "mode=br_cin" | python3 -m json.tool
+  -F "image=@testdata/巴西证件/CIN/4/正面.jpg" -F "mode=br_cin" | python3 -m json.tool
 ```
 
 返回 `text`（模型原文）、`fields`（可解析时的 JSON）、`cpf_valid`（CPF 校验位）、`elapsed_ms`。
@@ -210,9 +223,9 @@ OCR 未启动时返回 `502 OCR_UNAVAILABLE`。
 中文与葡语用 `serena`，英文用 `aiden`，24kHz 单声道 WAV。文件位于：
 
 ```
-webui/face/audio/zh/*.wav
-webui/face/audio/en/*.wav
-webui/face/audio/pt/*.wav
+web/face/audio/zh/*.wav
+web/face/audio/en/*.wav
+web/face/audio/pt/*.wav
 ```
 
 ### 动作检测
@@ -234,9 +247,9 @@ webui/face/audio/pt/*.wav
 
 ```bash
 curl -s -X POST http://127.0.0.1:8092/verify \
-  -F "document=@docs/巴西证件/CIN/4/正面.jpg" \
-  -F "probe=@docs/巴西证件/驾照/1/正面.jpeg" \
-  -F "probe=@docs/巴西证件/CIN/1/正面.png" | python3 -m json.tool
+  -F "document=@testdata/巴西证件/CIN/4/正面.jpg" \
+  -F "probe=@testdata/巴西证件/驾照/1/正面.jpeg" \
+  -F "probe=@testdata/巴西证件/CIN/1/正面.png" | python3 -m json.tool
 ```
 
 返回：`match`、最高 `similarity`、`threshold`、证件人脸框与每个 probe 的相似度/人脸框。
@@ -271,22 +284,102 @@ curl -s -X POST http://127.0.0.1:8092/liveness \
 
 ---
 
+## 6. UDPay 身份认证适配层
+
+移植自 `facial-liveness-verification-go` 的 `internal/udpay` + `cmd/udpay`（原 C# `FaceService.Adapter.Udpay`
+的 Go 复刻），业务契约保持不变：
+
+- 12 个 `/api/v2/identities/*` 端点、抓拍会话、face-kyc 双向回调
+- 独立 `udpay` schema：身份档案、操作、抓拍会话、历史、回调事件
+- X-API-Key 鉴权（`platform` / `static` / `hybrid`），证件号租户内唯一
+- AES-256-GCM 加密证件字段、人脸嵌入与照片；租户密钥 HMAC 派生
+- 引擎经 HTTP 复用：比对与活体由本项目 face-server 提供
+
+### 依赖与启动
+
+```bash
+cp deploy/udpay.env.example deploy/udpay.env   # 填 DATABASE_URL / 密钥
+./scripts/start_server.sh                      # OCR 后端（18499）
+./scripts/start_face.sh                        # 人脸引擎（8092）
+./scripts/start_udpay.sh                       # 适配层，默认 127.0.0.1:8088
+```
+
+首次启动会创建 `udpay` schema 并 AutoMigrate（`UDPAY_AUTO_MIGRATE=1`）。
+开发建议用 `UDPAY_API_KEY_AUTH_MODE=static` + `DEFAULT_API_KEY` / `DEFAULT_TENANT_ID`。
+默认使用进程内 `CoreEngine`，只需保证 OCR 后端（18499）在跑；如需远端引擎再设 `ENGINE_BASE_URL`。
+
+### 身份引擎
+
+适配器通过 `udpay.Engine` 端口取证件字段、人脸嵌入与活体结论，两种实现：
+
+| 实现 | 何时使用 | 说明 |
+| --- | --- | --- |
+| `CoreEngine`（默认） | 单机/一体化部署 | 进程内调用 `internal/face` + `internal/ocr`，不依赖 face-server |
+| `EngineClient` | 需要复用远端兼容引擎 | 设置 `ENGINE_BASE_URL` 后走 HTTP |
+
+`CoreEngine` 自己负责 udpay 专属映射：`document_type` → OCR 字段、证件号选择、过期判断
+（`valid_until` / `expiry_date`），核心库不包含任何 udpay 概念。
+支持的 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`。
+
+### 测试
+
+```bash
+go test ./internal/udpay                                   # 单元测试，无需数据库
+UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... dbname=... sslmode=disable" \
+  go test ./internal/udpay -run TestUdpayIntegrationFlow -v # 全链集成测试
+```
+
+本机验证（Docker Postgres 16）：
+
+- `TestUdpayIntegrationFlow` 通过（建档/幂等/HMAC/会话/回调/状态机/删除全链）
+- `br_cin` 证件：`ALISSON RODRIGUES DE SOUZA` / `126.341.446-01`，embedding 128 维
+- 打印证件照送活体：score 0.0048 → `liveness_passed=false`
+
+> 上线前必须用真实业务样本重新校准 `SIMILARITY_THRESHOLD`（默认 0.65）与
+> `LIVENESS_THRESHOLD`（默认 0.50），并替换示例密钥。
+
+## 架构：核心库 / 薄 API / 自包含适配器
+
+```
+internal/face     ONNX 人脸核心（检测/比对/活体/动作指标）
+internal/ocr      MiniCPM-OCR 核心（提示词、chat 调用、字段解析、CPF 校验）
+        ▲
+        ├── cmd/face-server     HTTP 薄封装：/verify /liveness /action /compare /ocr
+        ├── cmd/a2a-server      A2A 协议薄封装（ADK）
+        ├── cmd/demo            批量 CLI
+        └── internal/udpay      自包含适配器：Engine 端口
+                                 ├─ CoreEngine   进程内调 internal/face + internal/ocr
+                                 └─ EngineClient 远端兼容引擎（ENGINE_BASE_URL）
+```
+
+约束：
+
+- 核心库不感知 HTTP、鉴权、协议格式；官方提示词/别名/文档预设只在 `internal/ocr` 维护；
+- API 层只做解析/校验/序列化，不实现业务算法；
+- 适配器自带自己的协议映射（如 udpay 的 document_type、字段名、过期规则），
+  通过端口注入核心，**不需要修改 face-server 增加专用端点**。
+
 ## 目录结构
 
 ```
 cmd/demo/          Go + ADK 批量识别 CLI
 cmd/a2a-server/    A2A 智能体服务
 cmd/a2a-client/    A2A 客户端（自动发现 Agent Card）
-cmd/face-server/   人脸核验 + 活体 HTTP 服务（CGO）
+cmd/face-server/   人脸核验 + 活体 + udpay 引擎接口（CGO）
+cmd/udpay/         UDPay 身份认证适配层
 internal/ocragent/ ADK LLMAgent 封装
 internal/face/     ONNX 人脸引擎（YuNet / SFace / MiniFASNetV2）
+internal/udpay/    UDPay 适配层（鉴权/加密/会话/回调）
 third_party/       微软 ONNX Runtime Go 绑定（本地 replace）
-webui/index.html   中文识别工作台
-webui/face/        人脸核验与活体体验页
-webui/face/audio/  三语语音片段（预生成）
+web/index.html   中文识别工作台
+web/face/        人脸核验与活体体验页
+web/face/audio/  三语语音片段（预生成）
 scripts/           启动脚本
+deploy/            部署配置模板
 models/            OCR GGUF 权重与人脸 ONNX 模型
-docs/              测试图片（巴西证件）
+testdata/          测试图片（含真实证件，禁止入库）
+docs/              文档体系
+AGENTS.md          Agent 协作规范
 ```
 
 ## 实测数据

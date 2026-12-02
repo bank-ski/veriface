@@ -7,7 +7,7 @@
 /models/face/*.onnx
 
 # 测试图片含真实个人证件信息，禁止入库
-/docs/
+/testdata/
 
 # 派生结果
 /results_*.json
@@ -17,3 +17,5 @@
 .idea/
 .openidea/
 .mimosa/
+deploy/*.env
+!deploy/*.env.example

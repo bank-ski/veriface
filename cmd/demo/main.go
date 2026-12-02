@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"minicpm-ocr-demo/internal/ocr"
 	"minicpm-ocr-demo/internal/ocragent"
 )
 
@@ -36,7 +37,7 @@ type fileTestOutcome struct {
 func main() {
 	baseURL := flag.String("base-url", "http://127.0.0.1:18499/v1", "OpenAI-compatible base URL of local MiniCPM-OCR server")
 	modelName := flag.String("model", "minicpm-ocr", "Model alias exposed by the local server")
-	dir := flag.String("dir", "./docs", "Directory containing ID images to test")
+	dir := flag.String("dir", "./testdata", "Directory containing ID images to test")
 	mode := flag.String("mode", "ocr", "Recognition mode: ocr, kie, or both")
 	outPath := flag.String("out", "", "Optional JSON file path to save full test results")
 	limit := flag.Int("limit", 0, "Optional max number of images to process (0 = all)")
@@ -87,7 +88,7 @@ func main() {
 		fmt.Printf("\n[%d/%d] %s (%s)\n", i+1, len(files), rel, docType)
 
 		if *mode == "ocr" || *mode == "both" {
-			r := client.RecognizeFile(ctx, path, ocragent.DefaultPrompt)
+			r := client.RecognizeFile(ctx, path, ocr.TextPrompt())
 			r.File = rel
 			outcome.OCR = &r
 			if r.Error != "" {
@@ -103,7 +104,7 @@ func main() {
 		}
 
 		if *mode == "kie" || *mode == "both" {
-			prompt := ocragent.KIEPrompt(fieldsForDocType(docType))
+			prompt := ocr.KIEPrompt(fieldsForDocType(docType))
 			r := client.RecognizeFile(ctx, path, prompt)
 			r.File = rel
 			outcome.KIE = &r

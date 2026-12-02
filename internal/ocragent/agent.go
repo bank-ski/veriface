@@ -14,10 +14,9 @@ import (
 	"google.golang.org/adk/v2/model/openaimodel"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/genai"
-)
 
-// DefaultPrompt is the official MiniCPM-OCR-1.0 text recognition prompt.
-const DefaultPrompt = "Text Recognition:"
+	"minicpm-ocr-demo/internal/ocr"
+)
 
 // Config configures the ADK-based MiniCPM-OCR agent.
 type Config struct {
@@ -102,7 +101,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 // RecognizeFile reads an image file and invokes the ADK agent with the given prompt.
 func (c *Client) RecognizeFile(ctx context.Context, imagePath, prompt string) Result {
 	if prompt == "" {
-		prompt = DefaultPrompt
+		prompt = ocr.TextPrompt()
 	}
 
 	res := Result{
@@ -160,19 +159,6 @@ func (c *Client) RecognizeFile(ctx context.Context, imagePath, prompt string) Re
 	res.DurationMs = time.Since(start).Milliseconds()
 	res.Text = strings.TrimSpace(strings.Join(textParts, ""))
 	return res
-}
-
-// KIEPrompt builds an official MiniCPM-OCR key information extraction prompt for the given fields.
-func KIEPrompt(fields []string) string {
-	quoted := make([]string, len(fields))
-	for i, f := range fields {
-		quoted[i] = fmt.Sprintf("%q", f)
-	}
-	list := strings.Join(quoted, ", ")
-	return fmt.Sprintf(
-		`Extract the %s. Format the output as a JSON object with keys: %s. If an item is not in the image, use "###".`,
-		list, list,
-	)
 }
 
 func detectMIMEType(path string, data []byte) string {

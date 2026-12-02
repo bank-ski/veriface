@@ -1,0 +1,95 @@
+# Go 编码规范门禁 · golangci-lint v2 配置
+#
+# 基线来自 uber-go/guide 的 .golangci.yml（errcheck / goimports / revive / govet / staticcheck），
+# 并按 golangci-lint v2 迁移。上游那份文件在 v2 下会直接报错：
+#   Error: can't load config: unsupported version of the configuration: ""
+# 迁移要点（本文件已实测，golangci-lint 2.15.0 + go 1.27）：
+#   - 顶层必须写 version: "2"
+#   - golint 已删除 → 用 revive（上游配置里还写着 golint）
+#   - gofmt/goimports/gci 从 linters 移到 formatters 段（写在 linters 会报 "gci is a formatter"）
+#   - issues.exclude-use-default → linters.exclusions.presets
+#   - linters.default: minimal 不是合法取值，用 standard
+#
+# 用法：golangci-lint run -c .golangci.yml ./...
+#   （或 `node <skill>/scripts/check.mjs --fix` 一条命令跑完格式化 + 门禁）
+
+version: "2"
+
+run:
+  # 语言版本基线：本技能按 Go 1.27 组织规则（golangci-lint config verify 实测接受该键）
+  go: "1.27"
+  timeout: 5m
+  modules-download-mode: readonly
+
+linters:
+  # standard = errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
+  enable:
+    # —— 正确性 ——
+    - nilerr        # err != nil 却返回 nil
+    - copyloopvar   # 循环变量拷贝（Go 1.22 语义）
+    - errcheck      # error 未处理
+    # —— Uber 规范条文对应的风格类 ——
+    - errname       # 哨兵错误 Err 前缀、错误类型 Error 后缀〔UG:error-naming〕
+    - predeclared   # 遮蔽 len/new/error 等内置标识符〔UG:avoid-using-built-in-names〕
+    - perfsprint    # 用 strconv 取代 fmt.Sprintf〔UG:prefer-strconv-over-fmt〕
+    - unparam       # 恒定的参数/返回值〔UG:avoid-naked-parameters 的近邻〕
+    - usestdlibvars # 标准库常量替代字面量
+    - whitespace    # 函数/块首尾多余空行
+    - godot         # 注释以句号结尾〔EG:commentary〕
+    - importas      # 固定 import 别名〔UG:import-aliasing〕
+    - misspell      # 注释里的英文错字
+    - revive
+  settings:
+    errcheck:
+      check-type-assertions: true   # 未校验的类型断言也要报〔UG:handle-type-assertion-failures〕
+      check-blank: true             # `_ = f()` 吞掉 error 也要报
+    govet:
+      enable-all: true              # 含 copylocks / atomic / stringintconv 等
+    staticcheck:
+      checks:
+        - all
+    revive:
+      # 只启用能明确对应 Effective Go / Uber 条文的规则，避免把主观风格判成错误
+      rules:
+        - name: exported                    # 导出符号必须有 doc comment〔EG:commentary〕
+        - name: package-comments
+        - name: var-naming                  # MixedCaps，不用下划线〔EG:mixedcaps〕
+        - name: package-naming              # 包名全小写、单个词、目录名即包名〔UG:package-names〕
+        - name: receiver-naming             # 同一类型接收者名字一致〔UG:receivers-and-interfaces〕
+        - name: indent-error-flow           # else 不应出现在 return 之后〔UG:unnecessary-else〕
+        - name: error-naming                # errors.New 命名前缀〔UG:error-naming〕
+        - name: error-return                # error 放最后一个返回值
+        - name: error-strings               # 错误串不大写开头、不以句号结尾〔UG:error-naming〕
+        - name: errorf                      # 用 fmt.Errorf 而非 errors.New(fmt.Sprintf)
+        - name: use-errors-new              # errors.New 优先于 fmt.Errorf（无格式化时）
+        - name: context-as-argument         # ctx 作为第一个参数〔EG/社区共识〕
+        - name: dot-imports                 # 禁 `. import`〔EG:unused-imports-and-variables〕
+        - name: blank-imports               # 只为副作用导包要显式 `_`〔EG:import-for-side-effect〕
+        - name: redundant-import-alias      # 与包名相同的多余别名〔UG:import-aliasing〕
+        - name: unexported-return           # 返回未导出类型要给理由〔EG:generality〕
+        - name: range-val-address
+        - name: unhandled-error
+
+  # 上游要求"关掉默认排除"（v1 的 issues.exclude-use-default: false），v2 里空 presets 是等价表达。
+  # exclusions 只能挂在 linters 下；挂到 issues 下会被 `golangci-lint config verify` 判为非法。
+  exclusions:
+    presets: []
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+    - gci
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        # 想让本仓库/本模块的包单独成第三组，追加一行（Uber《Import Group Ordering》只要求两组，
+        # 三组是本地惯例，按需开启）：
+        # - prefix(example.com/team/project)
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
