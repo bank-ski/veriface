@@ -61,10 +61,23 @@ func (w *WebhookClient) client() *http.Client {
 	}
 }
 
+// callbackPhotos 只保留 CPay 回调契约要求的三张动作帧（turn_start/turn_peak/turn_return）。
+// 内部历史仍保存 reference 自拍；回调多带一张会被 CPay 的 decodeFaceCaptures 以数量不符拒绝。
+func callbackPhotos(photos []FacePhoto) []FacePhoto {
+	kept := make([]FacePhoto, 0, 3)
+	for _, photo := range photos {
+		switch photo.Type {
+		case "turn_start", "turn_peak", "turn_return":
+			kept = append(kept, photo)
+		}
+	}
+	return kept
+}
+
 // SendApproved 投递 approved 回调（enrollmentPhase 为 prepare/saved/空）。
 func (w *WebhookClient) SendApproved(ctx context.Context, callbackHost, userID string,
 	photos []FacePhoto, enrollmentPhase string) WebhookDeliveryResult {
-	payload := map[string]any{"user_id": userID, "photos": photos}
+	payload := map[string]any{"user_id": userID, "photos": callbackPhotos(photos)}
 	if enrollmentPhase != "" {
 		payload["enrollment_phase"] = enrollmentPhase
 	}
@@ -76,7 +89,7 @@ func (w *WebhookClient) SendFailed(ctx context.Context, callbackHost, userID, ev
 	occurredAt, failureCode string, photos []FacePhoto) WebhookDeliveryResult {
 	payload := map[string]any{
 		"user_id": userID, "event_id": eventID, "occurred_at": occurredAt,
-		"failure_code": failureCode, "photos": photos,
+		"failure_code": failureCode, "photos": callbackPhotos(photos),
 	}
 	return w.sendCore(ctx, callbackHost, "/w/v1/webhooks/face-kyc/failed", payload)
 }

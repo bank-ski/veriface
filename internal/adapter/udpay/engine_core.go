@@ -3,6 +3,7 @@ package udpay
 import (
 	"context"
 	"encoding/base64"
+	"math"
 	"strings"
 	"time"
 
@@ -21,48 +22,77 @@ type CoreEngine struct {
 	LiveRatio         float64
 }
 
-var coreDocumentFields = map[string][]string{
-	"passport":       {"full_name", "passport_number", "expiry_date"},
-	"br_cin":         {"name", "cpf", "valid_until"},
-	"br_rg":          {"name", "rg_number"},
-	"br_cnh":         {"name", "register_number", "valid_until"},
-	"national_id":    {"name", "document_number", "expiry_date"},
-	"cn_resident_id": {"name", "document_number", "expiry_date"},
+// coreKIEMaxTokens 只覆盖证件字段 JSON 的输出长度（通常 <300 tokens），
+// 同时限制小模型偶发重复退化时的生成量。
+const coreKIEMaxTokens = 1024
+
+// coreExtraction 是 CoreEngine 内部共用的字段读取结果。
+type coreExtraction struct {
+	fullName  string
+	docNumber string
+	cpf       string
+	isExpired bool
+	truncated bool // finish_reason=length：JSON 可能不完整，按不可读处理
+}
+
+// readFields 以 MiniCPM-OCR 原生的 KIE 提示词交互：一张图 + 官方字段抽取指令，
+// 不分国家/版式路由（模型直接读图）。字段集统一由 internal/core/ocr 维护。
+func (e *CoreEngine) readFields(ctx context.Context, documentType string, front []byte) (*coreExtraction, error) {
+	fields := ocr.DocumentPreset(documentType)
+	// 请求时用 response_format(json_schema) 约束输出：键集固定、必须是合法 JSON，
+	// 缺失项仍按提示词要求填 "###"。
+	result, err := e.OCR.ChatJSON(ctx, front, ocr.KIEPrompt(fields), coreKIEMaxTokens, fields)
+	if err != nil {
+		return nil, err
+	}
+	return parseExtraction(result.Text, result.Truncated(), documentType), nil
+}
+
+// parseExtraction 解析模型输出。输出被截断时丢弃整段 JSON——半截 JSON 即使
+// 能解析出部分字段也不可信，交给上层按“不可读”打回或留空手填。
+func parseExtraction(text string, truncated bool, documentType string) *coreExtraction {
+	out := &coreExtraction{truncated: truncated}
+	if truncated {
+		return out
+	}
+	parsed := ocr.ParseJSONObject(text)
+	if parsed == nil {
+		return out
+	}
+	out.fullName = coreField(parsed, "name", "full_name")
+	switch documentType {
+	case "passport":
+		out.docNumber = coreField(parsed, "passport_number")
+	case "br_cin":
+		out.docNumber = coreField(parsed, "cpf")
+	case "br_rg":
+		out.docNumber = coreField(parsed, "rg_number")
+	case "br_cnh":
+		out.docNumber = coreField(parsed, "register_number")
+	default:
+		out.docNumber = coreField(parsed, "document_number")
+	}
+	if out.docNumber == "" {
+		out.docNumber = coreField(parsed, "cpf", "rg_number", "register_number", "passport_number", "document_number")
+	}
+	out.cpf = coreCPF(parsed)
+	out.isExpired = coreExpired(coreField(parsed, "valid_until", "expiry_date", "expiry"))
+	return out
 }
 
 // ExtractDocument reads the document fields and the portrait embedding.
 func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType string,
-	front []byte, _ string, _ []byte, _ string) (*DocumentExtractionOutcome, error) {
-	fields, ok := coreDocumentFields[documentType]
-	if !ok {
-		fields = []string{"name", "document_number", "expiry_date"}
-	}
-	result, err := e.OCR.Chat(ctx, front, ocr.KIEPrompt(fields), 4096)
+	front []byte, _ string, back []byte, _ string) (*DocumentExtractionOutcome, error) {
+	read, err := e.readFields(ctx, documentType, front)
 	if err != nil {
 		return nil, err
 	}
-
-	fullName, docNumber := "", ""
-	isExpired := false
-	if parsed := ocr.ParseJSONObject(result.Text); parsed != nil {
-		fullName = coreField(parsed, "name", "full_name")
-		switch documentType {
-		case "passport":
-			docNumber = coreField(parsed, "passport_number")
-		case "br_cin":
-			docNumber = coreField(parsed, "cpf")
-		case "br_rg":
-			docNumber = coreField(parsed, "rg_number")
-		case "br_cnh":
-			docNumber = coreField(parsed, "register_number")
-		default:
-			docNumber = coreField(parsed, "document_number")
-		}
-		if docNumber == "" {
-			docNumber = coreField(parsed, "cpf", "rg_number", "register_number", "passport_number", "document_number")
-		}
-		isExpired = coreExpired(coreField(parsed, "valid_until", "expiry_date", "expiry"))
+	if read.truncated {
+		return &DocumentExtractionOutcome{Success: false,
+			ErrorCode: "IDENTITY_DOCUMENT_FIELDS_UNREADABLE"}, nil
 	}
+	e.mergeBackFields(ctx, documentType, back, read)
+	fullName, docNumber, cpf, isExpired := read.fullName, read.docNumber, read.cpf, read.isExpired
 
 	embedding, _, faceErr := e.Face.Extract(front)
 	if faceErr != nil || len(embedding) == 0 {
@@ -71,18 +101,196 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType string,
 			code = "IDENTITY_PASSPORT_INVALID"
 		}
 		return &DocumentExtractionOutcome{
-			Success: false, ErrorCode: code,
-			FullName: fullName, DocumentNumber: docNumber, IsExpired: isExpired,
+			Success: false, ErrorCode: code, FullName: fullName,
+			DocumentNumber: docNumber, CPF: cpf, IsExpired: isExpired,
 		}, nil
 	}
 	return &DocumentExtractionOutcome{
-		Success: true, FullName: fullName, DocumentNumber: docNumber,
+		Success: true, FullName: fullName, DocumentNumber: docNumber, CPF: cpf,
 		IsExpired: isExpired, FaceEmbedding: embedding,
 	}, nil
 }
 
+// ExtractPreview 只读取字段，不要求证件人像，也不因过期/不可读返回错误；
+// 由 service 层决定是否降级为空字段。
+func (e *CoreEngine) ExtractPreview(ctx context.Context, documentType string,
+	front []byte, _ string, back []byte, _ string) (*DocumentPreviewOutcome, error) {
+	read, err := e.readFields(ctx, documentType, front)
+	if err != nil {
+		return nil, err
+	}
+	if read.truncated {
+		return &DocumentPreviewOutcome{}, nil
+	}
+	e.mergeBackFields(ctx, documentType, back, read)
+	return &DocumentPreviewOutcome{FullName: read.fullName, DocumentNumber: read.docNumber,
+		CPF: read.cpf, IsExpired: read.isExpired}, nil
+}
+
+// mergeBackFields 用背面 KIE 补齐正面缺失的字段。部分版式（老 RG/CIN）的号码与
+// 印刷 CPF 只印在背面，且 'CPF' 标签常被 OCR 磨坏；MiniCPM 直接读图可恢复。
+// 正面字段齐全时不多打一次模型调用；模型可能互换两个号码的键名，
+// CPF 一律以校验位消歧（br_cin 的证件号即 CPF，同规则兜底）。
+func (e *CoreEngine) mergeBackFields(ctx context.Context, documentType string, back []byte, read *coreExtraction) {
+	if len(back) == 0 {
+		return
+	}
+	brIdentity := documentType == "br_cin" || documentType == "br_rg"
+	complete := read.fullName != "" && read.docNumber != "" && (!brIdentity || read.cpf != "")
+	if !brIdentity || complete {
+		return
+	}
+	backRead, err := e.readFields(ctx, documentType, back)
+	if err != nil || backRead.truncated {
+		return
+	}
+	if read.fullName == "" {
+		read.fullName = backRead.fullName
+	}
+	if read.docNumber == "" {
+		read.docNumber = backRead.docNumber
+	}
+	if read.cpf == "" {
+		read.cpf = backRead.cpf
+	}
+	if read.cpf == "" && validCPFValue(read.docNumber) != "" {
+		read.cpf = validCPFValue(read.docNumber)
+	}
+}
+
+// 动作挑战阈值与 face-server /action 保持一致（yaw_ratio 为关键点归一化比值）。
+const (
+	actionStraightYaw = 0.15
+	actionTurnYaw     = 0.20
+	// 元数据时间戳按契约是毫秒（performance.now()）；同时容忍秒级客户端。
+	// 本采集流程比 idswyft 短，下限取 2s。
+	minChallengeSeconds = 2.0
+	maxChallengeSeconds = 90.0
+	maxBBoxCV           = 0.35
+)
+
+// challengeFrame 是动作复核的输入：客户端上报的相位/时间戳 + 服务端实测指标。
+type challengeFrame struct {
+	Phase     string
+	Timestamp float64
+	Metric    face.FrameMetric
+}
+
+// evaluateHeadTurn 在服务端复核 head_turn 动作，不信任客户端上报的结论。
+// 需要 turn_start / turn_peak / turn_return 齐全、峰值方向与幅度正确、
+// 回到中立位、时间戳递增且时长合理；多帧人脸框面积离散度过大同样拒绝。
+func evaluateHeadTurn(direction string, start, end float64, frames []challengeFrame) (bool, string) {
+	if len(frames) < 3 || (direction != "left" && direction != "right") {
+		return false, "metadata"
+	}
+	duration := end - start
+	inRange := func(value float64) bool {
+		return value >= minChallengeSeconds && value <= maxChallengeSeconds
+	}
+	// 毫秒或秒都接受，避免采集页单位不一致导致全量误拒。
+	if !inRange(duration) && !inRange(duration/1000) {
+		return false, "duration"
+	}
+
+	var startYaw, startTs, returnYaw, returnTs float64
+	var hasStart, hasReturn bool
+	peaks := make([]challengeFrame, 0, 2)
+	areas := make([]float64, 0, len(frames))
+	lastTs := math.Inf(-1)
+	for _, frame := range frames {
+		if !frame.Metric.FaceFound {
+			return false, "no_face"
+		}
+		if frame.Timestamp < lastTs {
+			return false, "temporal"
+		}
+		lastTs = frame.Timestamp
+		if frame.Metric.Area > 0 {
+			areas = append(areas, frame.Metric.Area)
+		}
+		switch {
+		case strings.Contains(frame.Phase, "start"):
+			startYaw, startTs, hasStart = frame.Metric.YawRatio, frame.Timestamp, true
+		case strings.Contains(frame.Phase, "return"):
+			returnYaw, returnTs, hasReturn = frame.Metric.YawRatio, frame.Timestamp, true
+		case strings.Contains(frame.Phase, "peak"):
+			peaks = append(peaks, frame)
+		}
+	}
+	if !hasStart || !hasReturn || len(peaks) == 0 || startTs >= returnTs {
+		return false, "phases"
+	}
+
+	// 多帧 peak 取相对 start 位移最大的一帧（不按方向挑，避免把反向动作择掉）。
+	peakYaw, gotPeak := 0.0, false
+	for _, peak := range peaks {
+		if peak.Timestamp <= startTs || peak.Timestamp >= returnTs {
+			continue
+		}
+		if !gotPeak || math.Abs(peak.Metric.YawRatio-startYaw) > math.Abs(peakYaw-startYaw) {
+			peakYaw, gotPeak = peak.Metric.YawRatio, true
+		}
+	}
+	if !gotPeak {
+		return false, "phases"
+	}
+
+	delta := peakYaw - startYaw
+	if math.Abs(delta) < actionTurnYaw {
+		return false, "turn"
+	}
+	if (direction == "left" && delta > -actionTurnYaw) || (direction == "right" && delta < actionTurnYaw) {
+		return false, "direction"
+	}
+	if math.Abs(returnYaw-startYaw) > actionStraightYaw {
+		return false, "return"
+	}
+	if len(areas) >= 2 {
+		mean := 0.0
+		for _, area := range areas {
+			mean += area
+		}
+		mean /= float64(len(areas))
+		if mean > 0 {
+			variance := 0.0
+			for _, area := range areas {
+				variance += (area - mean) * (area - mean)
+			}
+			if math.Sqrt(variance/float64(len(areas)))/mean >= maxBBoxCV {
+				return false, "bbox"
+			}
+		}
+	}
+	return true, ""
+}
+
+// verifyHeadTurn 解码元数据帧并做服务端动作复核。
+func (e *CoreEngine) verifyHeadTurn(metadata *LivenessMetadata) (bool, string) {
+	if metadata == nil || len(metadata.Frames) == 0 {
+		return false, "metadata"
+	}
+	images := make([][]byte, 0, len(metadata.Frames))
+	frames := make([]challengeFrame, 0, len(metadata.Frames))
+	for _, frame := range metadata.Frames {
+		decoded := coreDecodeBase64(frame.FrameBase64)
+		if len(decoded) == 0 {
+			return false, "decode"
+		}
+		images = append(images, decoded)
+		frames = append(frames, challengeFrame{Phase: frame.Phase, Timestamp: frame.Timestamp})
+	}
+	metrics, err := e.Face.Analyze(images)
+	if err != nil || len(metrics) != len(frames) {
+		return false, "engine"
+	}
+	for i := range frames {
+		frames[i].Metric = metrics[i]
+	}
+	return evaluateHeadTurn(metadata.ChallengeDirection, metadata.StartTimestamp, metadata.EndTimestamp, frames)
+}
+
 // AnalyzeLiveCapture votes liveness across the captured frames and returns the
-// best embedding.
+// best embedding. 动作挑战在服务端复核，不依赖客户端结论。
 func (e *CoreEngine) AnalyzeLiveCapture(_ context.Context, selfie []byte,
 	_ string, metadata *LivenessMetadata) (*LiveCaptureOutcome, error) {
 	frames := [][]byte{selfie}
@@ -103,11 +311,14 @@ func (e *CoreEngine) AnalyzeLiveCapture(_ context.Context, selfie []byte,
 		ratio = 0.5
 	}
 
+	// 动作挑战与静默活体同时通过才算活体通过；元数据形状已由 service 校验。
+	challengePassed, _ := e.verifyHeadTurn(metadata)
+
 	score := 0.0
 	passed := false
 	if vote, err := e.Face.CheckLiveness(frames, threshold, ratio); err == nil {
 		score = vote.MinScore
-		passed = vote.Status == face.LivenessReal
+		passed = vote.Status == face.LivenessReal && challengePassed
 	}
 
 	embedding, err := e.Face.ExtractLargest(frames)
@@ -121,6 +332,29 @@ func (e *CoreEngine) AnalyzeLiveCapture(_ context.Context, selfie []byte,
 		Success: true, LivenessPassed: passed, LivenessScore: score,
 		FaceEmbedding: embedding,
 	}, nil
+}
+
+// coreCPF 只回传校验位有效的 11 位 CPF：CPay 会拿它与用户输入严格比对，
+// OCR 误读一位若直接回传会造成误打回，宁可留空走人工兜底。
+func coreCPF(fields map[string]any) string {
+	return validCPFValue(coreField(fields, "cpf"))
+}
+
+// validCPFValue 是 coreCPF 的纯值版本：校验位通过返回 11 位纯数字，否则空串。
+func validCPFValue(raw string) string {
+	if raw == "" || !ocr.ValidateCPF(raw) {
+		return ""
+	}
+	digits := make([]byte, 0, 11)
+	for i := 0; i < len(raw); i++ {
+		if raw[i] >= '0' && raw[i] <= '9' {
+			digits = append(digits, raw[i])
+		}
+	}
+	if len(digits) != 11 {
+		return ""
+	}
+	return string(digits)
 }
 
 func coreField(fields map[string]any, keys ...string) string {

@@ -47,6 +47,30 @@ func TestCanonicalPrompt(t *testing.T) {
 	}
 }
 
+func TestDocumentPreset(t *testing.T) {
+	for documentType, want := range map[string]string{
+		"br_cin": "cpf", "br_rg": "rg_number", "br_cnh": "register_number",
+		"passport": "passport_number", "national_id": "document_number",
+	} {
+		fields := DocumentPreset(documentType)
+		found := false
+		for _, field := range fields {
+			if field == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s preset missing %s: %v", documentType, want, fields)
+		}
+	}
+	// 返回副本，调用方修改不影响共享预设。
+	fields := DocumentPreset("br_cin")
+	fields[0] = "mutated"
+	if DocumentPreset("br_cin")[0] == "mutated" {
+		t.Fatal("DocumentPreset 必须返回副本")
+	}
+}
+
 func TestKIEPrompt(t *testing.T) {
 	got := KIEPrompt([]string{"name", "cpf"})
 	for _, want := range []string{`"name"`, `"cpf"`, "JSON object", `"###"`} {

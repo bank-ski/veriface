@@ -3,6 +3,7 @@ package udpay
 import (
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"os"
 )
 
@@ -12,12 +13,11 @@ type multipartFile struct {
 }
 
 // readImage 复刻 C# ReadImageFileAsync：存在、≤10MB、jpeg/jpg/png（jpg 归一 jpeg）。
+// 文件部位的 Content-Type 不可作为唯一依据：Go multipart.CreateFormFile 以及部分
+// 客户端会固定声明 application/octet-stream。头部不可识别时按字节签名判定，
+// 与 idswyft 的 validateFileType、CPay 的 ValidImage 保持一致。
 func readImage(file *multipartFile) ([]byte, string, *APIError) {
 	if file == nil || file.header == nil || file.header.Size <= 0 || file.header.Size > MaxImageBytes {
-		return nil, "", NewError("IDENTITY_INVALID")
-	}
-	contentType, ok := normalizeContentType(file.header.Header.Get("Content-Type"))
-	if !ok {
 		return nil, "", NewError("IDENTITY_INVALID")
 	}
 	opened, err := file.header.Open()
@@ -27,6 +27,13 @@ func readImage(file *multipartFile) ([]byte, string, *APIError) {
 	defer opened.Close()
 	data := make([]byte, file.header.Size)
 	if _, err := readFull(opened, data); err != nil {
+		return nil, "", NewError("IDENTITY_INVALID")
+	}
+	contentType, ok := normalizeContentType(file.header.Header.Get("Content-Type"))
+	if !ok {
+		contentType, ok = normalizeContentType(http.DetectContentType(data))
+	}
+	if !ok {
 		return nil, "", NewError("IDENTITY_INVALID")
 	}
 	return data, contentType, nil

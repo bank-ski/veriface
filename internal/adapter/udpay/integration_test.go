@@ -5,6 +5,7 @@ package udpay
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,9 +32,9 @@ type integration struct {
 	webhook *webhookStub
 }
 
-// engineStub 复刻引擎 /extract/front、/extract/live 契约。
+// engineStub 是进程内 Engine 假实现：适配器只允许使用项目内 CoreEngine，
+// 集成测试不再通过 HTTP 兼容引擎桩验证外部契约。
 type engineStub struct {
-	server *httptest.Server
 	// documentEmbedding 是证件人像嵌入；liveEmbedding 是抓拍嵌入（可切换匹配/不匹配）。
 	documentEmbedding []float32
 	liveEmbedding     []float32
@@ -45,38 +46,33 @@ type engineStub struct {
 	noFace            bool
 }
 
-func (e *engineStub) start() {
-	e.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]any
-		switch r.URL.Path {
-		case "/extract/front":
-			if e.noFace {
-				_ = json.NewEncoder(w).Encode(map[string]any{"full_name": e.fullName, "document_number": e.docNumber})
-				return
-			}
-			embedding := make([]any, len(e.documentEmbedding))
-			for i, v := range e.documentEmbedding {
-				embedding[i] = v
-			}
-			payload = map[string]any{
-				"full_name": e.fullName, "document_number": e.docNumber,
-				"is_expired": e.expired, "embedding": embedding,
-			}
-		case "/extract/live":
-			embedding := make([]any, len(e.liveEmbedding))
-			for i, v := range e.liveEmbedding {
-				embedding[i] = v
-			}
-			payload = map[string]any{
-				"liveness_score": e.livenessScore, "liveness_passed": e.livenessPassed,
-				"embedding": embedding,
-			}
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			return
+func (e *engineStub) ExtractDocument(_ context.Context, documentType string,
+	_ []byte, _ string, _ []byte, _ string) (*DocumentExtractionOutcome, error) {
+	out := &DocumentExtractionOutcome{FullName: e.fullName, DocumentNumber: e.docNumber, IsExpired: e.expired}
+	if e.noFace {
+		out.ErrorCode = "IDENTITY_DOCUMENT_NO_FACE"
+		if documentType == "passport" {
+			out.ErrorCode = "IDENTITY_PASSPORT_INVALID"
 		}
-		_ = json.NewEncoder(w).Encode(payload)
-	}))
+		return out, nil
+	}
+	out.Success = true
+	out.FaceEmbedding = e.documentEmbedding
+	return out, nil
+}
+
+func (e *engineStub) ExtractPreview(_ context.Context, _ string,
+	_ []byte, _ string, _ []byte, _ string) (*DocumentPreviewOutcome, error) {
+	return &DocumentPreviewOutcome{FullName: e.fullName, DocumentNumber: e.docNumber, IsExpired: e.expired}, nil
+}
+
+func (e *engineStub) AnalyzeLiveCapture(_ context.Context, _ []byte, _ string,
+	_ *LivenessMetadata) (*LiveCaptureOutcome, error) {
+	if len(e.liveEmbedding) == 0 {
+		return &LiveCaptureOutcome{Success: false, ErrorCode: "FACE_DEMO_NO_FACE"}, nil
+	}
+	return &LiveCaptureOutcome{Success: true, LivenessPassed: e.livenessPassed,
+		LivenessScore: e.livenessScore, FaceEmbedding: e.liveEmbedding}, nil
 }
 
 // webhookStub 复刻 UDPay face-kyc 回调端点。
@@ -154,9 +150,6 @@ func newIntegration(t *testing.T) *integration {
 		livenessScore:     0.9, livenessPassed: true,
 		fullName: "MARIA SOUZA", docNumber: "123.456.789-0",
 	}
-	engine.start()
-	t.Cleanup(engine.server.Close)
-
 	webhook := &webhookStub{approveCode: 200}
 	webhook.start()
 	t.Cleanup(webhook.server.Close)
@@ -168,7 +161,6 @@ func newIntegration(t *testing.T) *integration {
 		FaceWebhookKey:             "test-webhook-key",
 		EncryptionKey:              "test-encryption-key",
 		FrontendURL:                "https://pay.example.com",
-		EngineBaseURL:              engine.server.URL,
 		EmbedSessionTTL:            180 * time.Second,
 		CallbackLease:              65 * time.Second,
 		CallbackTimeout:            10 * time.Second,
@@ -182,7 +174,7 @@ func newIntegration(t *testing.T) *integration {
 		Config: cfg,
 		Auth:   &Authenticator{Config: cfg},
 		Service: &Service{DB: db, Crypto: NewCrypto(cfg.EncryptionKey),
-			Engine:  &EngineClient{BaseURL: engine.server.URL},
+			Engine:  engine,
 			Webhook: &WebhookClient{Config: cfg}, Config: cfg},
 	}
 	ts := httptest.NewServer(server.Handler())
@@ -322,6 +314,21 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	profileID, _ := body["profile_id"].(string)
 	if profileID == "" {
 		t.Fatalf("missing profile_id: %v", body)
+	}
+	// CPay 的补偿链要求首次建档 profile_id == operation_id，否则本地失败时无法删除远端档案。
+	if profileID != opID {
+		t.Fatalf("profile_id 应等于 operation_id: %s != %s", profileID, opID)
+	}
+
+	// 预识别：只识别不建档，不带 user_id，返回三项固定字段。
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents/preview",
+		buildForm(t, map[string]string{"document_type": "br_rg", "issuing_country": "BR"},
+			map[string][]byte{"front": pngBytes(), "back": append(pngBytes(), 1)}), nil)
+	if status != 200 || body["full_name"] != "MARIA SOUZA" || body["document_number"] != "1234567890" {
+		t.Fatalf("preview: %d %v", status, body)
+	}
+	if _, has := body["cpf"]; !has {
+		t.Fatalf("preview 必须包含 cpf 键: %v", body)
 	}
 
 	// 4. 幂等重放：同操作 ID 无 HMAC → 命中快照并剥离字段（同号不触发去重）。
@@ -484,6 +491,10 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	}
 	if _, has := g.webhook.approved[0]["enrollment_phase"]; has {
 		t.Fatalf("verify 回调不应带 enrollment_phase: %v", g.webhook.approved[0])
+	}
+	// CPay 的 decodeFaceCaptures 要求恰好三张动作帧，reference 不能混入回调。
+	if photos, _ := g.webhook.approved[0]["photos"].([]any); len(photos) != 3 {
+		t.Fatalf("approved 回调应带三张动作帧: %v", g.webhook.approved[0]["photos"])
 	}
 	if g.webhook.lastAPIKey != g.server.Config.FaceWebhookKey {
 		t.Fatalf("回调 X-API-Key 不符: %q", g.webhook.lastAPIKey)

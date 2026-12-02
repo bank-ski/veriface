@@ -63,6 +63,40 @@ func (r Result) Truncated() bool { return r.FinishReason == "length" }
 
 // Chat sends one image plus prompt and returns the model output.
 func (c *Client) Chat(ctx context.Context, image []byte, prompt string, maxTokens int) (Result, error) {
+	return c.chat(ctx, image, prompt, maxTokens, nil)
+}
+
+// ChatJSON is Chat with a JSON-schema constrained response: the model can only
+// emit an object with exactly these string fields. Missing items stay "###",
+// matching the KIE prompt. llama-server supports response_format json_schema.
+func (c *Client) ChatJSON(ctx context.Context, image []byte, prompt string, maxTokens int, fields []string) (Result, error) {
+	format := map[string]any{
+		"type": "json_schema",
+		"json_schema": map[string]any{
+			"name":   "document_fields",
+			"schema": FieldSchema(fields),
+		},
+	}
+	return c.chat(ctx, image, prompt, maxTokens, format)
+}
+
+// FieldSchema builds the object schema used for constrained KIE output.
+func FieldSchema(fields []string) map[string]any {
+	properties := make(map[string]any, len(fields))
+	required := make([]string, 0, len(fields))
+	for _, field := range fields {
+		properties[field] = map[string]any{"type": "string"}
+		required = append(required, field)
+	}
+	return map[string]any{
+		"type":                 "object",
+		"properties":           properties,
+		"required":             required,
+		"additionalProperties": false,
+	}
+}
+
+func (c *Client) chat(ctx context.Context, image []byte, prompt string, maxTokens int, responseFormat any) (Result, error) {
 	if maxTokens <= 0 {
 		maxTokens = 4096
 	}
@@ -78,6 +112,9 @@ func (c *Client) Chat(ctx context.Context, image []byte, prompt string, maxToken
 				map[string]any{"type": "text", "text": prompt},
 			},
 		}},
+	}
+	if responseFormat != nil {
+		payload["response_format"] = responseFormat
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

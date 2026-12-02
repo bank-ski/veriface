@@ -29,6 +29,7 @@ var errorCatalog = map[string]struct {
 	"FACE_EMBED_BUSY":                     {409, "正在处理一次人脸采集，请等待完成。"},
 	"IDENTITY_CHANGED":                    {412, "处理期间身份档案发生变化，请重新创建会话。"},
 	"IDENTITY_DOCUMENT_MISMATCH":          {422, "证件两面或机读信息不一致，请上传同一张身份证的两面。"},
+	"IDENTITY_DOCUMENT_DUPLICATE_SIDES":   {422, "证件正反面图片相同，请分别上传证件正面和反面。"},
 	"IDENTITY_DOCUMENT_NO_FACE":           {422, "第一张图片必须是身份证人像面，请确保人像清晰、完整且可识别。"},
 	"IDENTITY_DOCUMENT_EXPIRED":           {422, "该身份证已过期。"},
 	"IDENTITY_DOCUMENT_NUMBER_REQUIRED":   {422, "无法识别证件号码，请上传号码清晰可见的证件照片。"},

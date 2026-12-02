@@ -29,8 +29,8 @@ cmd/a2a-client    A2A 客户端
 internal/core/face     ONNX 人脸核心
 internal/core/ocr      OCR 核心（提示词/调用/解析）
 internal/agent/ocragent ADK LLMAgent 封装
-internal/adapter/udpay    UDPay 适配层（Engine 端口 + CoreEngine/EngineClient）
-web/            OCR 工作台；web/face/ 体验页与三语语音
+internal/adapter/udpay    UDPay 适配层（Engine 端口 + CoreEngine）
+web/            OCR 工作台；web/face/ 体验页与三语语音；web/identity-face/ 人脸采集页前端源码（构建产物由 udpay 托管）
 models/           模型（不入库）；testdata/ 测试证件（含 PII，不入库）
 deploy/           环境变量模板
 scripts/          启动脚本

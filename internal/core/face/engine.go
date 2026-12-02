@@ -396,6 +396,7 @@ func metricsOf(box FaceBox) FrameMetric {
 		FaceFound:  true,
 		YawRatio:   (noseX - eyeMidX) / eyeDist,
 		MouthRatio: math.Hypot(noseX-mouthMidX, noseY-mouthMidY) / eyeDist,
+		Area:       box.Area(),
 	}
 }
 

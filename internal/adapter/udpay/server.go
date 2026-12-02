@@ -3,6 +3,7 @@ package udpay
 import (
 	"encoding/json"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -68,6 +69,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSONStatus(w, http.StatusOK, map[string]any{"status": "live"})
 	})
 	mux.HandleFunc("POST /api/v2/identities/documents", s.withError(s.handleDocuments))
+	mux.HandleFunc("POST /api/v2/identities/documents/preview", s.withError(s.handleDocumentsPreview))
 	mux.HandleFunc("POST /api/v2/identities/passport", s.withError(s.handlePassport))
 	mux.HandleFunc("POST /api/v2/identities/profile", s.withError(s.authJSON(s.handleProfile)))
 	mux.HandleFunc("POST /api/v2/identities/photos", s.withError(s.authJSON(s.handlePhotos)))
@@ -77,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v2/identities/face/unlink", s.withError(s.authJSON(s.handleFaceUnlink)))
 	mux.HandleFunc("GET /api/v2/identities/sessions/{id}/callback", s.withError(s.authGet(s.handleSessionCallback)))
 	mux.HandleFunc("POST /api/v2/identities/sessions", s.withError(s.authJSON(s.handleCreateSession)))
+	mux.HandleFunc("POST /api/v2/identities/session-info", s.withError(s.handleSessionInfo))
 	mux.HandleFunc("POST /api/v2/identities/capture", s.withError(s.handleCapture))
 	mux.HandleFunc("POST /api/v2/identities/profile/delete", s.withError(s.authJSON(s.handleProfileDelete)))
 	// 根模式兜底 JSON 404（复刻 C# MapFallback → NOT_FOUND），且经 mux.ServeHTTP 派发
@@ -85,7 +88,7 @@ func (s *Server) Handler() http.Handler {
 		writeError(w, newRequestID(), NewError("NOT_FOUND"))
 	})
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.withAccessLog(s.withCors(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := newRequestID()
 		w.Header().Set("Cache-Control", "no-store")
 		peer, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -104,6 +107,52 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		mux.ServeHTTP(&requestIDWriter{ResponseWriter: w, id: requestID}, r)
+	})))
+}
+
+// withAccessLog 记录每次请求的方法、路径与状态码，用于联调定位与观测。
+func (s *Server) withAccessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(recorder, r)
+		log.Printf("INFO access %s %s -> %d", r.Method, r.URL.Path, recorder.status)
+	})
+}
+
+// statusRecorder 捕获 WriteHeader 的状态码供访问日志使用。
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+// withCors 为 Web 端直连提供跨域支持：仅放行 UDPAY_CORS_ALLOW_ORIGINS 白名单来源，
+// 预检 OPTIONS 直接 204；未配置白名单时不注入任何跨域头（纯服务端调用保持原行为）。
+// 放行头覆盖 CPay 出站契约（X-API-Key / X-Identity-Operation-ID / Include-Fields / If-Match）。
+func (s *Server) withCors(next http.Handler) http.Handler {
+	allowed := s.Config.CorsAllowOrigins
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" {
+			for _, allowedOrigin := range allowed {
+				if allowedOrigin == origin {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Add("Vary", "Origin")
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+					w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-API-Key, X-Identity-Operation-ID, X-Identity-Include-Document-Fields, If-Match")
+					w.Header().Set("Access-Control-Max-Age", "600")
+					break
+				}
+			}
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -185,15 +234,34 @@ func writeJSONStatus(w http.ResponseWriter, status int, body any) {
 }
 
 // serveStatic 提供静态文件与 SPA 目录回退；未命中返回 false 走 JSON 404。
+// /identity/face 是采集页 SPA 入口：页面与其相对资源（audio 提示音等）按该前缀映射到 StaticRoot，
+// 使采集页与适配器同源部署，无需独立前端服务。
 func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead || s.StaticRoot == "" {
 		return false
 	}
-	clean := filepath.Clean("/" + r.URL.Path)
+	const capturePrefix = "/identity/face"
+	if r.URL.Path == capturePrefix {
+		if info, err := statFile(filepath.Join(s.StaticRoot, "index.html")); err == nil && !info.IsDir() {
+			http.ServeFile(w, r, filepath.Join(s.StaticRoot, "index.html"))
+			return true
+		}
+		return false
+	}
+	trimmed := r.URL.Path
+	prefixScoped := false
+	if strings.HasPrefix(trimmed, capturePrefix+"/") {
+		trimmed = strings.TrimPrefix(trimmed, capturePrefix)
+		prefixScoped = true
+	}
+	clean := filepath.Clean("/" + trimmed)
 	target := filepath.Join(s.StaticRoot, clean)
 	if info, err := statFile(target); err == nil && !info.IsDir() {
 		http.ServeFile(w, r, target)
 		return true
+	}
+	if prefixScoped {
+		return false // 采集页前缀下的未知文件不回退到通用静态目录
 	}
 	if !strings.Contains(filepath.Base(clean), ".") {
 		for _, candidate := range []string{
@@ -268,6 +336,42 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) *APIErr
 		", multipart;dur="+strconv.FormatFloat(multipartDur, 'f', 1, 64)+
 		", processing;dur="+strconv.FormatFloat(msSince(processingStart), 'f', 1, 64))
 	writeJSONStatus(w, http.StatusCreated, response)
+	return nil
+}
+
+// handleDocumentsPreview 对应 idswyft POST /api/v2/identities/documents/preview：
+// 只识别不建档，请求不带 user_id，响应始终是 {full_name, document_number, cpf}。
+func (s *Server) handleDocumentsPreview(w http.ResponseWriter, r *http.Request) *APIError {
+	if _, apiErr := s.authenticate(w, r); apiErr != nil {
+		return apiErr
+	}
+	form, files, apiErr := parseMultipart(w, r)
+	if apiErr != nil {
+		return apiErr
+	}
+	documentType := strings.TrimSpace(formValue(form, "document_type"))
+	if !allowedDocumentTypes[documentType] {
+		return NewError("IDENTITY_INVALID")
+	}
+	front, frontType, apiErr := readImage(files["front"])
+	if apiErr != nil {
+		return apiErr
+	}
+	var back []byte
+	var backType string
+	if files["back"] != nil {
+		back, backType, apiErr = readImage(files["back"])
+		if apiErr != nil {
+			return apiErr
+		}
+	}
+	// issuing_country 仍可能出现在请求里（CPay 2428 契约），但 MiniCPM-OCR
+	// 直接读图，不需要国家上下文，适配器忽略该字段。
+	response, apiErr := s.Service.PreviewDocument(r.Context(), documentType, front, frontType, back, backType)
+	if apiErr != nil {
+		return apiErr
+	}
+	writeJSONStatus(w, http.StatusOK, response)
 	return nil
 }
 
@@ -397,6 +501,16 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request, cal
 	return nil
 }
 
+// handleSessionInfo 采集页启动查询：X-Face-Embed-Token 鉴权，无 multipart 体。
+func (s *Server) handleSessionInfo(w http.ResponseWriter, r *http.Request) *APIError {
+	response, apiErr := s.Service.SessionInfo(r.Context(), r.Header.Get("X-Face-Embed-Token"))
+	if apiErr != nil {
+		return apiErr
+	}
+	writeJSONStatus(w, http.StatusOK, response)
+	return nil
+}
+
 func (s *Server) handleCapture(w http.ResponseWriter, r *http.Request) *APIError {
 	form, files, apiErr := parseMultipart(w, r)
 	if apiErr != nil {
@@ -449,7 +563,8 @@ func parseMultipart(w http.ResponseWriter, r *http.Request) (map[string][]string
 	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
 		return nil, nil, NewError("IDENTITY_INVALID")
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, MaxImageBytes+1<<20)
+	// 正反面各 10MB，另留 1MB 表单余量。
+	r.Body = http.MaxBytesReader(w, r.Body, 2*MaxImageBytes+1<<20)
 	if err := r.ParseMultipartForm(MaxImageBytes); err != nil {
 		return nil, nil, NewError("IDENTITY_INVALID")
 	}

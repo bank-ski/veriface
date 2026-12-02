@@ -1,6 +1,7 @@
 package udpay
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -19,10 +20,12 @@ type Service struct {
 	Config  Config
 }
 
-// DocumentFields 复刻 C# DocumentFieldsDto。
+// DocumentFields 复刻 C# DocumentFieldsDto，并补 CPay 需求的卡面 CPF。
+// cpf 为 omitempty：仅巴西证件识别出校验位有效的印刷 CPF 时回传。
 type DocumentFields struct {
 	FullName       string `json:"full_name"`
 	DocumentNumber string `json:"document_number"`
+	CPF            string `json:"cpf,omitempty"`
 }
 
 // SaveDocument 复刻 SaveDocumentAsync：HMAC 字段回执校验 → 幂等重放 → 引擎提取 →
@@ -70,6 +73,16 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		}
 	}
 
+	// 正反面同一张图：idswyft 对 br_cnh 保留兼容（老客户端会把正面传两次），
+	// 其余类型一律 422；CPay 以 _DUPLICATE_SIDES 后缀映射为“证件异常”。
+	if len(back) > 0 && bytes.Equal(front, back) {
+		if documentType == "br_cnh" {
+			back, backContentType = nil, ""
+		} else {
+			return nil, NewError("IDENTITY_DOCUMENT_DUPLICATE_SIDES")
+		}
+	}
+
 	extracted, engineErr := s.Engine.ExtractDocument(ctx, documentType, front, frontContentType, back, backContentType)
 	if engineErr != nil {
 		return nil, NewError("FACE_DEMO_UNAVAILABLE")
@@ -96,9 +109,10 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 
 	docNumberHash := SHA256HexString(caller.TenantID.String() + ":" + normalizedDocNumber)
 	var duplicate int64
+	// 证件号在租户内全局唯一：CPay 依赖跨账号重复返回 409 IDENTITY_DOCUMENT_ALREADY_RECORDED
+	// （映射 1033）。idswyft 更进一步是全平台唯一；这里收敛到租户内，避免影响其他业务方。
 	if err := s.DB.WithContext(ctx).Model(&IdentityProfile{}).
-		Where("tenant_id = ? AND user_id = ? AND document_number_hash = ?",
-			caller.TenantID, userID, docNumberHash).
+		Where("tenant_id = ? AND document_number_hash = ?", caller.TenantID, docNumberHash).
 		Count(&duplicate).Error; err != nil || duplicate > 0 {
 		if err != nil {
 			return nil, NewError("IDENTITY_UNAVAILABLE")
@@ -118,7 +132,8 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 
-	docFields := DocumentFields{FullName: strings.TrimSpace(extracted.FullName), DocumentNumber: normalizedDocNumber}
+	docFields := DocumentFields{FullName: strings.TrimSpace(extracted.FullName),
+		DocumentNumber: normalizedDocNumber, CPF: strings.TrimSpace(extracted.CPF)}
 	fieldsEnc, encErr := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(docFields)))
 	if encErr != nil {
 		return nil, NewError("IDENTITY_UNAVAILABLE")
@@ -137,8 +152,14 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 
 	createProfile := isDBNotFound(err)
 	if createProfile {
+		// CPay 的补偿链要求首次建档的 profile_id 等于 operation_id，否则本地提交失败时
+		// 只能把回滚任务置为 blocked（service/identity_sync.go 的 profile_id != operation_id 分支）。
+		profileID := uuid.New()
+		if operationID != nil {
+			profileID = *operationID
+		}
 		profile = IdentityProfile{
-			ID: uuid.New(), TenantID: caller.TenantID, UserID: userID,
+			ID: profileID, TenantID: caller.TenantID, UserID: userID,
 			Status: savedStatus, DocumentType: &documentType, DocumentBound: true,
 			DocumentNumberHash: &docNumberHash, DocumentFieldsEnc: &fieldsEnc,
 			DocumentFaceEmbeddingEnc: &embEnc, LifecycleRevision: 1,
@@ -205,6 +226,49 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		}
 	}
 	return fullResponse, nil
+}
+
+// PreviewDocument 是仅识别不建档的预识别：不写 profile、历史、失败计数。
+// 与 idswyft 一致，422 类读取失败（过期、正反面相同、不可读）降级为空字段，
+// 由用户手填；只有请求本身非法才返回非 2xx。
+func (s *Service) PreviewDocument(ctx context.Context, documentType string,
+	front []byte, frontContentType string, back []byte, backContentType string) (map[string]any, *APIError) {
+	if !allowedDocumentTypes[documentType] {
+		return nil, NewError("IDENTITY_INVALID")
+	}
+	if documentType == "passport" && len(back) > 0 {
+		return nil, NewError("IDENTITY_INVALID")
+	}
+	if len(back) == 0 && !backOptionalDocumentTypes[documentType] {
+		return nil, NewError("IDENTITY_DOCUMENT_BACK_REQUIRED")
+	}
+	if len(back) > 0 && bytes.Equal(front, back) {
+		if documentType != "br_cnh" {
+			return emptyPreview(), nil
+		}
+		back, backContentType = nil, ""
+	}
+
+	out, err := s.Engine.ExtractPreview(ctx, documentType, front, frontContentType, back, backContentType)
+	if err != nil {
+		return nil, NewError("FACE_DEMO_UNAVAILABLE")
+	}
+	if out.IsExpired {
+		return emptyPreview(), nil
+	}
+	number := ""
+	if normalized, ok := NormalizeDocumentNumber(out.DocumentNumber); ok {
+		number = normalized
+	}
+	return map[string]any{
+		"full_name":       strings.TrimSpace(out.FullName),
+		"document_number": number,
+		"cpf":             strings.TrimSpace(out.CPF),
+	}, nil
+}
+
+func emptyPreview() map[string]any {
+	return map[string]any{"full_name": "", "document_number": "", "cpf": ""}
 }
 
 // GetProfile 复刻 GetProfileAsync：内联全部人脸照片。

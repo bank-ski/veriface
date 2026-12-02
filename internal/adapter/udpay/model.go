@@ -108,6 +108,11 @@ func AllModels() []any {
 		&IdentityHistory{}, &CallbackEvent{}}
 }
 
+// 证件号去重：服务层已按 tenant_id 做全局检查（对齐 CPay 的跨账号重复 409），
+// 但下面这个部分唯一索引仍是 (tenant_id, user_id, document_number_hash)。
+// 要把并发窗口也关死，需要单独迁移一个 (tenant_id, document_number_hash) 的唯一索引；
+// 存量数据存在跨用户同号时该迁移会失败，故未放进 AutoMigrate 自动执行。
+//
 // partialIndexes 是需显式 SQL 的部分唯一索引（复刻 C# HasFilter）。
 // PartialIndexes 返回需显式 SQL 的部分唯一索引（复刻 C# HasFilter）。
 var PartialIndexes = []string{

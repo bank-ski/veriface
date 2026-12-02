@@ -21,6 +21,28 @@ var PresetFields = map[string][]string{
 	"br_cnh": {"name", "cpf", "birth_date", "doc_identity", "register_number", "valid_until", "category", "filiation"},
 }
 
+// documentPresets 是各业务证件类型的 KIE 字段集，作为 face-server、A2A 与
+// udpay CoreEngine 的唯一来源；适配器只做字段取值映射，不再各自维护提示词。
+var documentPresets = map[string][]string{
+	"passport":       {"full_name", "passport_number", "expiry_date"},
+	"br_cin":         PresetFields["br_cin"],
+	"br_rg":          PresetFields["br_rg"],
+	"br_cnh":         PresetFields["br_cnh"],
+	"national_id":    {"name", "document_number", "expiry_date"},
+	"cn_resident_id": {"name", "document_number", "expiry_date"},
+}
+
+// DocumentPreset returns a copy of the KIE field list for a document type.
+// MiniCPM-OCR is a visual model: it reads the image directly, so there is no
+// country/format routing like the legacy ONNX pipeline.
+func DocumentPreset(documentType string) []string {
+	fields, ok := documentPresets[strings.ToLower(strings.TrimSpace(documentType))]
+	if !ok {
+		fields = []string{"name", "document_number", "expiry_date"}
+	}
+	return append([]string(nil), fields...)
+}
+
 // PromptFor maps a UI/API mode to the trained prompt. The second return value
 // reports whether the prompt is a structured KIE extraction.
 func PromptFor(mode, custom string) (string, bool) {

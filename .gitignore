@@ -1,6 +1,10 @@
 # 构建产物
 /bin/
 *.log
+# 人脸采集页前端（源码入库；依赖与构建产物不入库）
+/web/identity-face/node_modules/
+/web/identity-face/dist/
+/web/shared/node_modules/
 
 # 大模型权重：按 models/face/README.md 与 README 中的地址单独下载
 /models/*.gguf

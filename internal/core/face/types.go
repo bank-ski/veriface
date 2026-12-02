@@ -59,10 +59,12 @@ func (b FaceBox) Area() float64 {
 }
 
 // FrameMetric is the per-frame face geometry used by action checks.
+// Area is the detected face box area; 0 when no face was found.
 type FrameMetric struct {
 	FaceFound  bool
 	YawRatio   float64
 	MouthRatio float64
+	Area       float64
 }
 
 // LivenessStatus is the aggregated silent-liveness verdict.

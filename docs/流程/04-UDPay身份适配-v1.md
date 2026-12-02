@@ -15,7 +15,7 @@
 | --- | --- |
 | UD Pay 后端 | 调用 `/api/v2/identities/*`，携带 `X-API-Key` |
 | 适配层 | `cmd/udpay` + `internal/adapter/udpay`，独立部署 |
-| 引擎 | 默认 `CoreEngine`（进程内 face + ocr）；可选 `EngineClient` |
+| 引擎 | `CoreEngine`（进程内 face + ocr），无远端引擎模式 |
 | 存储 | PostgreSQL `udpay` schema |
 | 回调目标 | 业务方 HTTPS 端点【外部】 |
 
@@ -43,6 +43,38 @@ flowchart TD
     P --> Q["201 document_saved"]
 ```
 
+## 预识别流程
+
+```mermaid
+flowchart TD
+    A["POST /documents/preview<br/>X-API-Key + document_type + front/back"] --> B["鉴权 → 租户"]
+    B --> C["校验类型 / 正反面规则"]
+    C --> D{"正反面同一张图?"}
+    D -->|是（非 CNH）| E["返回空字段"]
+    D -->|否| F["Engine.ExtractPreview（不要求人像）"]
+    F --> G{"过期或读取失败?"}
+    G -->|是| E
+    G -->|否| H["返回 full_name / document_number / cpf"]
+```
+
+要点：
+
+- 与 idswyft 一致，422 类读取失败降级为空字段（HTTP 200），由用户手填；只有请求非法才 4xx。
+- 不写 profile、历史、失败计数，不带 `user_id`。
+- `cpf` 仅在巴西证件识别出校验位有效的印刷 CPF 时非空。
+- `issuing_country` 是旧 ONNX 版式路由的遗留字段；MiniCPM-OCR 直接读图，适配器接受但忽略，不传给引擎。
+
+### 与 MiniCPM-OCR 的交互方式
+
+- 交互面是 MiniCPM-OCR 原生的 KIE：一张图 + `Extract the "field"... Format the output as a JSON object...` 官方指令，`temperature=0`。
+- 请求同时带 `response_format: json_schema`（`type=object`、字段全为 string、`required` 覆盖全部字段、`additionalProperties=false`），由 llama-server 语法约束解码，直接产出所需 JSON；缺失项仍按提示词填 `###`。普通文本/表格识别不走该约束。
+- 该能力依赖 llama-server 的 `response_format` 支持；本机 1.1.0（build 12774）实测通过，7 字段 schema 返回 200 且键集完整。
+- 字段集统一由 `internal/core/ocr.DocumentPreset` 维护（`br_cin`/`br_rg`/`br_cnh`/`passport`/`national_id`/`cn_resident_id`），适配器只做取值映射，不再复制提示词。
+- `max_tokens` 取 1024，足够覆盖证件字段 JSON；`finish_reason=length` 视为不可读，整段 JSON 丢弃——建档返回 `IDENTITY_DOCUMENT_FIELDS_UNREADABLE`，预识别返回空字段。
+- 不做国家/版式路由，也不做方向矫正：模型直接读原图，识别质量由模型负责。
+- 解析容错：容忍 markdown 代码块与前后说明文字，`###` 视为缺失；CPF 仅在 mod-11 校验通过时回传。
+- 反面图片当前不参与 KIE；`br_rg` 反面 CPF 等字段不会自动提取，需要时再加一次背面调用。
+
 ## 抓拍认证流程
 
 ```mermaid
@@ -59,7 +91,9 @@ sequenceDiagram
     U->>A: POST /capture（session token + image + liveness_metadata）
     A->>A: 校验 metadata（head_turn，5–12 帧）
     A->>E: AnalyzeLiveCapture
-    E-->>A: liveness_passed / 嵌入
+    E->>E: 服务端动作复核（start/peak/return、方向、回正、时间、人脸框）
+    E->>E: 多帧静默活体投票
+    E-->>A: liveness_passed（动作 ∧ 活体）/ 嵌入
     alt 活体失败
         A-->>U: 失败结果 + failed 回调
     else 活体通过
@@ -95,8 +129,7 @@ stateDiagram-v2
 ```mermaid
 flowchart LR
     S["udpay.Service"] --> I{"Engine 接口"}
-    I --> C["CoreEngine<br/>face + ocr（默认）"]
-    I --> H["EngineClient<br/>HTTP 兼容引擎（可选）"]
+    I --> C["CoreEngine<br/>face + ocr（唯一生产实现）"]
     C --> F["internal/core/face"]
     C --> O["internal/core/ocr"]
 ```
@@ -142,4 +175,10 @@ UDPay 专属映射留在适配器内：`document_type` → OCR 字段、证件�
 - 真实引擎只验证了建档；capture/authenticate 仍需真实活体数据联调；
 - 相似度/欧氏距离双阈值需按真实人群校准；
 - 回调依赖业务方网络与 TLS，重试与租约需观察；
-- 证件号唯一性按租户内哈希，跨租户不共享。
+- 证件号唯一性：服务层已按租户内全局去重，但 DB 级部分唯一索引仍按
+  `(tenant_id, user_id, document_number_hash)`；并发跨账号同号存在窄窗口，需单独迁移收紧；
+- 模型直接读图，不做国家注册表/MRZ/方向矫正；非巴西证件的识别质量由模型承担，
+  需按首批国家用真实证件验收；
+- capture 的 `head_turn` 在 `CoreEngine` 内做服务端复核（相位齐全、峰值方向与幅度、
+  回正、时间戳单调、时长、人脸框面积离散度）；验收口径见 cpay-api
+  `docs/需求/2428/2428-身份服务udpay适配器替换-方案验收.md`。

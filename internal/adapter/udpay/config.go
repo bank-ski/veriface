@@ -1,11 +1,12 @@
 // Package udpay 是 UDPay 身份认证适配层（复刻 C# FaceService.Adapter.Udpay，设计稿 0006）：
-// 12 个 /api/v2/identities/* 端点 + face-kyc 双向回调，独立部署、独立 udpay schema，
-// 引擎经 HTTP 复用（ENGINE_BASE_URL 的 /extract/front、/extract/live）。
+// 13 个 /api/v2/identities/* 端点 + face-kyc 双向回调，独立部署、独立 udpay schema；
+// 引擎固定使用项目内的 CoreEngine（进程内 ONNX 人脸 + MiniCPM-OCR）。
 package udpay
 
 import (
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -31,10 +32,8 @@ type Config struct {
 	FaceWebhookKey    string // IDENTITY_FACE_WEBHOOK_API_KEY
 	EncryptionKey     string // ENCRYPTION_KEY
 	FrontendURL       string // FRONTEND_URL
-	EngineBaseURL     string // ENGINE_BASE_URL（留空则用内置 CoreEngine）
 	FaceModelDir      string // FACE_MODEL_DIR，默认 models/face
 	OCRBaseURL        string // OCR_BASE_URL，默认 http://127.0.0.1:18499/v1
-	OCRModel          string // OCR_MODEL，默认 minicpm-ocr
 	DatabaseURL       string // DATABASE_URL
 	PlatformKeySecret string // SECURITY_API_KEY_SECRET（回退 SECURITY_MASTER_KEY）：平台 Key 哈希口径
 
@@ -49,8 +48,21 @@ type Config struct {
 
 	RateLimitPerMinute int // 120
 	AutoMigrate        bool
-	StaticDir          string // UDPay_STATIC_DIR：托管 /identity/face 采集页构建产物
-	ListenAddr         string // UDPAY_ADDR，默认 :8095
+	StaticDir          string   // UDPay_STATIC_DIR：托管 /identity/face 采集页构建产物
+	ListenAddr         string   // UDPAY_ADDR，默认 :8095
+	CorsAllowOrigins   []string // UDPAY_CORS_ALLOW_ORIGINS：Web 端直连白名单（逗号分隔）；空=不启用跨域头
+}
+
+// envSlice 读取逗号分隔的列表环境变量，去空项与首尾空白。
+func envSlice(key string) []string {
+	raw := strings.Split(os.Getenv(key), ",")
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func envStr(key, fallback string) string {
@@ -77,10 +89,8 @@ func LoadConfig() Config {
 		FaceWebhookKey:             os.Getenv("IDENTITY_FACE_WEBHOOK_API_KEY"),
 		EncryptionKey:              os.Getenv("ENCRYPTION_KEY"),
 		FrontendURL:                envStr("FRONTEND_URL", "http://localhost:8080"),
-		EngineBaseURL:              os.Getenv("ENGINE_BASE_URL"),
 		FaceModelDir:               envStr("FACE_MODEL_DIR", "models/face"),
 		OCRBaseURL:                 envStr("OCR_BASE_URL", "http://127.0.0.1:18499/v1"),
-		OCRModel:                   envStr("OCR_MODEL", "minicpm-ocr"),
 		DatabaseURL:                os.Getenv("DATABASE_URL"),
 		PlatformKeySecret:          os.Getenv("SECURITY_API_KEY_SECRET"),
 		EmbedSessionTTL:            time.Duration(envInt("EMBED_SESSION_TTL_SECONDS", 180)) * time.Second,
@@ -94,6 +104,7 @@ func LoadConfig() Config {
 		AutoMigrate:                os.Getenv("UDPAY_AUTO_MIGRATE") != "0",
 		StaticDir:                  os.Getenv("UDPAY_STATIC_DIR"),
 		ListenAddr:                 envStr("UDPAY_ADDR", "127.0.0.1:8095"),
+		CorsAllowOrigins:           envSlice("UDPAY_CORS_ALLOW_ORIGINS"),
 	}
 	if cfg.PlatformKeySecret == "" {
 		cfg.PlatformKeySecret = os.Getenv("SECURITY_MASTER_KEY")

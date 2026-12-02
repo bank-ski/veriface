@@ -59,7 +59,7 @@ func main() {
 		cancel()
 	}
 
-	identityEngine, closeEngine, engineLabel, err := buildEngine(cfg)
+	identityEngine, closeEngine, err := buildEngine(cfg)
 	if err != nil {
 		slog.Error("初始化身份引擎失败", "err", err)
 		os.Exit(1)
@@ -83,7 +83,7 @@ func main() {
 		},
 		StaticRoot: cfg.StaticDir,
 	}
-	slog.Info("UDPay 适配层已启动", "addr", cfg.ListenAddr, "engine", engineLabel,
+	slog.Info("UDPay 适配层已启动", "addr", cfg.ListenAddr, "engine", "core(onnx+ocr)",
 		"frontend", cfg.FrontendURL, "auth_mode", int(cfg.AuthMode))
 	if err := http.ListenAndServe(cfg.ListenAddr, server.Handler()); err != nil {
 		slog.Error("UDPay 适配层退出", "err", err)
@@ -91,17 +91,14 @@ func main() {
 	}
 }
 
-// buildEngine selects the in-process core engine by default; a non-empty
-// ENGINE_BASE_URL keeps the remote HTTP engine mode.
-func buildEngine(cfg udpay.Config) (udpay.Engine, func(), string, error) {
-	if cfg.EngineBaseURL != "" {
-		return &udpay.EngineClient{BaseURL: cfg.EngineBaseURL}, nil, cfg.EngineBaseURL, nil
-	}
+// buildEngine 只装配项目内的 CoreEngine：ONNX 人脸 + MiniCPM-OCR。
+func buildEngine(cfg udpay.Config) (udpay.Engine, func(), error) {
 	faceEngine, err := face.New(face.DefaultConfig(cfg.FaceModelDir))
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
-	ocrClient := ocr.New(ocr.Config{BaseURL: cfg.OCRBaseURL, Model: cfg.OCRModel})
+	// 模型别名固定为 MiniCPM OCR 服务启动时的 --alias（core/ocr 默认 minicpm-ocr）。
+	ocrClient := ocr.New(ocr.Config{BaseURL: cfg.OCRBaseURL})
 	engine := &udpay.CoreEngine{Face: faceEngine, OCR: ocrClient}
-	return engine, faceEngine.Close, "core(onnx+ocr)", nil
+	return engine, faceEngine.Close, nil
 }

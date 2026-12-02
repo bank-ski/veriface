@@ -6,7 +6,7 @@
 2. **A2A 智能体服务**（`cmd/a2a-server`）：Agent Card + JSON-RPC + HTTP+JSON
 3. **A2A 客户端**（`cmd/a2a-client`）
 
-外加一个中文 Web 工作台（`web/index.html`），由 `llama-server --path` 托管。
+外加一个中文 Web 工作台（`web/index.html`），由 `llama-server --path` 托管；人脸采集页前端源码在 `web/identity-face/`（`scripts/build_identity_face.sh` 构建），由 udpay 适配器同源托管在 `/identity/face`。
 
 ---
 
@@ -186,7 +186,8 @@ remoteAgent, err := remoteagent.NewA2A(remoteagent.A2AConfig{
 | **人脸比对（1:1）** | 上传证件照 + 采集 3 帧 | `/verify` |
 | **仅活体检测** | 动作引导采集（或选择本地图片） | `/liveness` |
 
-采集采用**动作挑战**：正对屏幕 → 向左转头 → 向右转头 → 张嘴。每一步由 `/action` 实时判定
+采集采用**动作挑战**：正对屏幕 → 向左转头 → 向右转头 → 张嘴。udpay `capture` 会在服务端
+对上报的三相帧复核转头方向、回正、时间戳与人脸框一致性，不再只信客户端元数据。每一步由 `/action` 实时判定
 （人脸 5 点几何），连续三帧通过且保持 1.2 秒才进入下一步，随后要求**回到正前方**（`|yaw| ≤ 0.15`）
 才进入下一步；每个动作帧还会与正对帧做 SFace 一致性校验（阈值 0.25），不一致立即中止。
 任一步失败会保留已完成进度，按钮变为「从第 N 步继续」，无需重做前面步骤。文件模式跳过动作校验。
@@ -289,7 +290,7 @@ curl -s -X POST http://127.0.0.1:8092/liveness \
 移植自 `facial-liveness-verification-go` 的 `internal/adapter/udpay` + `cmd/udpay`（原 C# `FaceService.Adapter.Udpay`
 的 Go 复刻），业务契约保持不变：
 
-- 12 个 `/api/v2/identities/*` 端点、抓拍会话、face-kyc 双向回调
+- 13 个 `/api/v2/identities/*` 端点（含 `documents/preview` 预识别）、抓拍会话、face-kyc 双向回调
 - 独立 `udpay` schema：身份档案、操作、抓拍会话、历史、回调事件
 - X-API-Key 鉴权（`platform` / `static` / `hybrid`），证件号租户内唯一
 - AES-256-GCM 加密证件字段、人脸嵌入与照片；租户密钥 HMAC 派生
@@ -306,16 +307,16 @@ cp deploy/udpay.env.example deploy/udpay.env   # 填 DATABASE_URL / 密钥
 
 首次启动会创建 `udpay` schema 并 AutoMigrate（`UDPAY_AUTO_MIGRATE=1`）。
 开发建议用 `UDPAY_API_KEY_AUTH_MODE=static` + `DEFAULT_API_KEY` / `DEFAULT_TENANT_ID`。
-默认使用进程内 `CoreEngine`，只需保证 OCR 后端（18499）在跑；如需远端引擎再设 `ENGINE_BASE_URL`。
+适配器固定使用进程内 `CoreEngine`，只需保证 OCR 后端（18499）在跑。
 
 ### 身份引擎
 
-适配器通过 `udpay.Engine` 端口取证件字段、人脸嵌入与活体结论，两种实现：
+适配器通过 `udpay.Engine` 端口取证件字段、人脸嵌入与活体结论；生产实现只有 `CoreEngine`：
 
-| 实现 | 何时使用 | 说明 |
+| 实现 | 用途 | 说明 |
 | --- | --- | --- |
-| `CoreEngine`（默认） | 单机/一体化部署 | 进程内调用 `internal/core/face` + `internal/core/ocr`，不依赖 face-server |
-| `EngineClient` | 需要复用远端兼容引擎 | 设置 `ENGINE_BASE_URL` 后走 HTTP |
+| `CoreEngine` | 生产 | 进程内调用 `internal/core/face` + `internal/core/ocr`，不依赖 face-server |
+| 进程内 fake | 测试 | 集成测试注入，不引入远端引擎模式 |
 
 `CoreEngine` 自己负责 udpay 专属映射：`document_type` → OCR 字段、证件号选择、过期判断
 （`valid_until` / `expiry_date`），核心库不包含任何 udpay 概念。
@@ -348,8 +349,7 @@ internal/core/ocr      MiniCPM-OCR 核心（提示词、chat 调用、字段解�
         ├── cmd/a2a-server      A2A 协议薄封装（ADK）
         ├── cmd/demo            批量 CLI
         └── internal/adapter/udpay      自包含适配器：Engine 端口
-                                 ├─ CoreEngine   进程内调 internal/core/face + internal/core/ocr
-                                 └─ EngineClient 远端兼容引擎（ENGINE_BASE_URL）
+                                         └─ CoreEngine  进程内调 internal/core/face + internal/core/ocr
 ```
 
 约束：

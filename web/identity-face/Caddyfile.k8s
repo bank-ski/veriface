@@ -1,0 +1,42 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+}
+
+(page_policy) {
+	header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' data: blob:; frame-ancestors {args[0]}"
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	@face path /identity/face /identity/face/
+	handle @face {
+		import page_policy "*"
+		rewrite * /index.html
+		file_server
+	}
+
+	@api path /api /api/*
+	handle @api {
+		@upstream_configured expression {env.API_UPSTREAM} != ""
+		route {
+			reverse_proxy @upstream_configured "{$API_UPSTREAM:http://127.0.0.1:3001}"
+			respond 404
+		}
+	}
+
+	handle {
+		header X-Frame-Options SAMEORIGIN
+		import page_policy "'self'"
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -1,0 +1,83 @@
+.identity-face {
+  --paper: #fff;
+  --panel: #fff;
+  --ink: #30374b;
+  --mid: #687286;
+  --soft: #737d90;
+  --rule: #ece8f5;
+  --accent: #873bfa;
+  --mono: var(--sans);
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: max(28px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(28px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  background: #f6f7fb;
+  color: var(--ink);
+  font-family: var(--sans);
+}
+.identity-face *, .identity-face *::before, .identity-face *::after { box-sizing: border-box; }
+.identity-face__content { max-width: 400px; margin: 0 auto; text-align: center; }
+.identity-face__badge { display: inline-flex; align-items: center; gap: 5px; color: #7940cb; font-size: 12px; font-weight: 500; }
+.identity-face__badge svg { width: 17px; height: 17px; }
+.identity-face__header { margin: 22px 0 0; }
+.identity-face__header h1 { margin: 0; color: var(--ink); font-size: 26px; font-weight: 650; letter-spacing: .02em; line-height: 1.4; }
+.identity-face__header p { margin: 10px auto 0; color: var(--mid); font-size: 14px; line-height: 1.7; max-width: 320px; }
+.identity-face__illustration { width: 220px; height: 220px; margin: 30px auto; display: grid; place-items: center; border-radius: 50%; background: linear-gradient(145deg, #f0eaff, #fff); box-shadow: 0 0 0 10px #ffffff80; }
+.identity-face__illustration svg { width: 174px; height: 174px; stroke: #9b71dd; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.identity-face__illustration .identity-face__corners { stroke: #873bfa; stroke-width: 4; }
+.identity-face__illustration .identity-face__shoulders { stroke: #c2a7e9; }
+.identity-face__tips { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 18px 8px; background: white; border: 1px solid #eef0f6; border-radius: 22px; }
+.identity-face__tips li { display: flex; flex-direction: column; align-items: center; gap: 9px; color: #59657a; font-size: 12px; line-height: 1.5; }
+.identity-face__tips span { width: 36px; height: 36px; display: grid; place-items: center; background: #f2ebff; border-radius: 50%; color: #9453f6; }
+.identity-face__tips li:first-child span { color: #bc7b19; background: #fff5e7; }
+.identity-face__tips li:last-child span { color: #2698bf; background: #e9f9ff; }
+.identity-face__tips svg { width: 21px; height: 21px; }
+.identity-face__actions { margin-top: 28px; }
+.identity-face__primary { display: block; width: 100%; min-height: 52px; padding: 14px 20px; border: 0; border-radius: 16px; background: linear-gradient(110deg, #7760eb, #9134f7); color: #fff; font: inherit; font-size: 16px; font-weight: 600; cursor: pointer; box-shadow: 0 8px 20px #873bfa20; }
+.identity-face button:focus-visible { outline: 3px solid #b996ef; outline-offset: 4px; }
+.identity-face__primary:hover { filter: brightness(1.04); }
+.identity-face__primary:disabled { opacity: .5; cursor: default; }
+.identity-face__notice { margin: 16px 8px 0; color: var(--soft); font-size: 12px; line-height: 1.8; }
+.identity-face__capture { margin-top: 24px; }
+.identity-face--capturing {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  padding-top: max(12px, env(safe-area-inset-top));
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+.identity-face--capturing .identity-face__content { height: 100%; display: flex; flex-direction: column; }
+.identity-face--capturing .identity-face__badge { align-self: center; }
+.identity-face--capturing .identity-face__header { margin-top: 8px; }
+.identity-face--capturing .identity-face__header h1 { font-size: 22px; }
+.identity-face--capturing .identity-face__header p { margin-top: 4px; font-size: 13px; line-height: 1.4; }
+.identity-face--capturing .identity-face__capture { flex: 1; min-height: 0; margin-top: 12px; }
+.identity-face__outcome { margin: 44px 0 0; }
+.identity-face__result-icon { width: 104px; height: 104px; display: grid; place-items: center; margin: 0 auto 26px; color: #873bfa; background: #eee5ff; border-radius: 50%; }
+.identity-face__result-icon svg { width: 52px; height: 52px; stroke-width: 2; }
+.identity-face__result-icon--error { color: #c46b3b; background: #fff0e6; }
+.identity-face__outcome p { margin: 0; font-size: 14px; color: var(--mid); line-height: 1.8; }
+.identity-face__error { padding: 14px 16px; margin: 20px 0 0; background: #fff0ed; border-radius: 16px; color: #a84238; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.identity-face__loading { padding: 80px 0; display: flex; align-items: center; justify-content: center; gap: 12px; font-size: 14px; color: var(--mid); }
+.identity-face__spinner { width: 20px; height: 20px; border: 2px solid #e4d8f9; border-top-color: #873bfa; border-radius: 50%; animation: identity-spin 1s linear infinite; }
+/* Scope all capture overrides to the business flow. */
+.identity-face .lv-intro { padding: 32px 20px; }
+.identity-face .lv-btn-primary, .identity-face .lv-btn-retry { border: 0; border-radius: 14px; color: white; background: #873bfa; font-family: var(--sans); letter-spacing: 0; min-height: 44px; }
+.identity-face .lv-btn-ghost { border: 0; min-height: 44px; font-size: 13px; letter-spacing: 0; }
+.identity-face .lv-cancel { border: 0; border-radius: 999px; min-height: 44px; font-size: 13px; color: #fff; background: #24203599; letter-spacing: 0; }
+.identity-face .lv-bar { padding: 12px; gap: 7px; }
+.identity-face .lv-bar-text { text-align: center; font-size: 14px; }
+.identity-face .lv-processing { background: #ffffffed; }
+.identity-face .lv-processing-text { color: var(--ink); }
+.identity-face .lv-processing-sub { font-size: 13px; letter-spacing: 0; color: var(--mid); }
+.identity-face .lv-oval { animation: none; filter: none; }
+@keyframes identity-spin { to { transform: rotate(360deg); } }
+@media (max-height: 700px) {
+  .identity-face:not(.identity-face--capturing) { padding-top: 20px; padding-bottom: 20px; }
+  .identity-face:not(.identity-face--capturing) .identity-face__header { margin-top: 14px; }
+  .identity-face__illustration { width: 180px; height: 180px; margin: 22px auto; }
+  .identity-face__illustration svg { width: 150px; height: 150px; }
+  .identity-face__actions { margin-top: 22px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .identity-face *, .identity-face *::before, .identity-face *::after { animation: none !important; transition: none !important; }
+}

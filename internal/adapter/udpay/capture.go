@@ -12,6 +12,27 @@ import (
 	"github.com/google/uuid"
 )
 
+// SessionInfo 镜像 idswyft 同名端点：采集页启动时用嵌入令牌查询会话状态与已有结果，
+// 令牌解析与过期判定与 Capture 一致；result 为最近一次活体结果（未采集时 null）。
+func (s *Service) SessionInfo(ctx context.Context, rawEmbedToken string) (map[string]any, *APIError) {
+	if rawEmbedToken == "" {
+		return nil, NewError("FACE_EMBED_EXPIRED")
+	}
+	tokenHash := SHA256HexString(trimSpace(rawEmbedToken))
+	var session EmbedSession
+	if err := s.DB.WithContext(ctx).Where("token_hash = ?", tokenHash).Take(&session).Error; err != nil {
+		return nil, NewError("FACE_EMBED_EXPIRED")
+	}
+	if !session.ExpiresAt.After(time.Now().UTC()) {
+		return nil, NewError("FACE_EMBED_EXPIRED")
+	}
+	var prev map[string]any
+	if session.ResultJSON != nil {
+		_ = json.Unmarshal([]byte(*session.ResultJSON), &prev)
+	}
+	return captureResponse(&session, prev), nil
+}
+
 // Capture 复刻 CaptureAsync：嵌入令牌校验 → 状态机（active/processing/completed/
 // failed_mismatch）→ 引擎活体 → 阈值比对 → 回调链（approved prepare/saved、failed）→
 // 档案绑定与历史。
@@ -245,6 +266,11 @@ func (s *Service) DeleteProfile(ctx context.Context, tenantID uuid.UUID, userID,
 	if err := s.DB.WithContext(ctx).Delete(&IdentityProfile{}, profile.ID).Error; err != nil {
 		return NewError("IDENTITY_UNAVAILABLE")
 	}
+	// 幂等快照随档案一起失效：否则删除后用同一 operation_id 重放会返回“成功”，
+	// 但远端档案已不存在（CPay 会认为建档成功）。与 idswyft 以 profile.id 承载
+	// 幂等的语义一致。
+	_ = s.DB.WithContext(ctx).Where("tenant_id = ? AND profile_id = ?", profile.TenantID, profile.ID).
+		Delete(&IdentityOperation{}).Error
 	return nil
 }
 
@@ -426,9 +452,13 @@ func profileResponse(profile *IdentityProfile, fields *DocumentFields, photos []
 	}
 	// 对应 C# JsonIgnore(WhenWritingNull)：document_fields/photos 为 null 时整个键省略。
 	if fields != nil {
-		response["document_fields"] = map[string]any{
+		documentFields := map[string]any{
 			"full_name": fields.FullName, "document_number": fields.DocumentNumber,
 		}
+		if fields.CPF != "" {
+			documentFields["cpf"] = fields.CPF
+		}
+		response["document_fields"] = documentFields
 	}
 	if photos != nil {
 		response["photos"] = photos
