@@ -22,8 +22,8 @@ import (
 	"strings"
 	"time"
 
-	"minicpm-ocr-demo/internal/core/face"
-	"minicpm-ocr-demo/internal/core/ocr"
+	"veriface/internal/core/face"
+	"veriface/internal/core/ocr"
 )
 
 // Expected model digests published with the reference engine.
@@ -424,10 +424,10 @@ func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt, mode
 		return result, 0, err
 	}
 	fields := ocr.ParseJSONObject(result.Text)
-	if !kfiNeedsOrientationRetry(mode, fields) {
+	if !ocr.NeedsOrientationRetry(mode, fields) {
 		return result, 0, nil
 	}
-	best, bestRot, bestScore := result, 0, kfiFieldScore(mode, fields)
+	best, bestRot, bestScore := result, 0, ocr.KIEScore(mode, fields)
 	for _, deg := range []int{90, 270} {
 		rotated, rerr := ocr.RotateImage(raw, deg)
 		if rerr != nil {
@@ -437,64 +437,11 @@ func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt, mode
 		if err2 != nil {
 			continue
 		}
-		if sc := kfiFieldScore(mode, ocr.ParseJSONObject(r2.Text)); sc > bestScore && sc >= 5 {
+		if sc := ocr.KIEScore(mode, ocr.ParseJSONObject(r2.Text)); sc > bestScore && sc >= 5 {
 			best, bestRot, bestScore = r2, deg, sc
 		}
 	}
 	return best, bestRot, nil
-}
-
-func kfiNeedsOrientationRetry(mode string, fields map[string]any) bool {
-	if fields == nil {
-		return true
-	}
-	name := stringValue(fields["name"])
-	cpf := ocr.NormalizeCPF(stringValue(fields["cpf"]))
-	switch mode {
-	case "br_cnh", "br_cnh_2025", "br_cin", "br_cin_2022":
-		return name == "" || name == "###" || !ocr.ValidateCPF(cpf)
-	case "br_rg", "br_rg_sp_1983", "br_rg_2018":
-		return (name == "" || name == "###") && (cpf == "" || cpf == "###")
-	}
-	return false
-}
-
-func kfiFieldScore(mode string, fields map[string]any) int {
-	if fields == nil {
-		return -1
-	}
-	score := 0
-	if name := stringValue(fields["name"]); name != "" && name != "###" {
-		score += 3
-	}
-	if ocr.ValidateCPF(ocr.NormalizeCPF(stringValue(fields["cpf"]))) {
-		score += 5
-	}
-	if ocr.ValidateCPF(ocr.NormalizeCPF(stringValue(fields["register_number"]))) {
-		score += 2
-	}
-	switch mode {
-	case "br_cnh", "br_cnh_2025":
-		if v := stringValue(fields["valid_until"]); v != "" && v != "###" {
-			score++
-		}
-		if v := stringValue(fields["category"]); v != "" && v != "###" {
-			score++
-		}
-	case "br_rg", "br_rg_sp_1983", "br_rg_2018":
-		if v := stringValue(fields["rg_number"]); v != "" && v != "###" {
-			score++
-		}
-		if v := stringValue(fields["issue_date"]); v != "" && v != "###" {
-			score++
-		}
-	}
-	return score
-}
-
-func stringValue(v any) string {
-	s, _ := v.(string)
-	return strings.TrimSpace(s)
 }
 
 func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {

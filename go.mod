@@ -1,4 +1,4 @@
-module minicpm-ocr-demo
+module veriface
 
 go 1.27
 

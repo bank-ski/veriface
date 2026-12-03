@@ -13,9 +13,9 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
-	"minicpm-ocr-demo/internal/adapter/udpay"
-	"minicpm-ocr-demo/internal/core/face"
-	"minicpm-ocr-demo/internal/core/ocr"
+	"veriface/internal/adapter/udpay"
+	"veriface/internal/core/face"
+	"veriface/internal/core/ocr"
 )
 
 func main() {
@@ -98,7 +98,7 @@ func buildEngine(cfg udpay.Config) (udpay.Engine, func(), error) {
 		return nil, nil, err
 	}
 	// 模型别名固定为 MiniCPM OCR 服务启动时的 --alias（core/ocr 默认 minicpm-ocr）。
-	ocrClient := ocr.New(ocr.Config{BaseURL: cfg.OCRBaseURL})
+	ocrClient := ocr.New(ocr.Config{BaseURL: cfg.OCRBaseURL, Timeout: 5 * time.Minute})
 	engine := &udpay.CoreEngine{Face: faceEngine, OCR: ocrClient}
 	return engine, faceEngine.Close, nil
 }

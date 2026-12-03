@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"minicpm-ocr-demo/internal/core/face"
-	"minicpm-ocr-demo/internal/core/ocr"
+	"veriface/internal/core/face"
+	"veriface/internal/core/ocr"
 )
 
 // CoreEngine implements the identity extraction port in-process: MiniCPM-OCR
@@ -28,11 +28,12 @@ const coreKIEMaxTokens = 1024
 
 // coreExtraction 是 CoreEngine 内部共用的字段读取结果。
 type coreExtraction struct {
-	fullName  string
-	docNumber string
-	cpf       string
-	isExpired bool
-	truncated bool // finish_reason=length：JSON 可能不完整，按不可读处理
+	fullName   string
+	docNumber  string
+	cpf        string
+	validUntil string
+	isExpired  bool
+	truncated  bool // finish_reason=length：JSON 可能不完整，按不可读处理
 }
 
 // readFields 以 MiniCPM-OCR 原生的 KIE 提示词交互：一张图 + 官方字段抽取指令，
@@ -86,14 +87,15 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 			out.cpf = cpf
 		}
 	}
-	out.isExpired = coreExpired(coreField(parsed, "valid_until", "expiry_date", "expiry"))
+	out.validUntil = coreField(parsed, "valid_until", "expiry_date", "expiry")
+	out.isExpired = coreExpired(out.validUntil)
 	return out
 }
 
 // ExtractDocument reads the document fields and the portrait embedding.
 func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType string,
 	front []byte, _ string, back []byte, _ string) (*DocumentExtractionOutcome, error) {
-	read, err := e.readFields(ctx, documentType, front)
+	read, err := e.readFieldsOriented(ctx, documentType, front)
 	if err != nil {
 		return nil, err
 	}
@@ -121,11 +123,48 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType string,
 	}, nil
 }
 
+// readFieldsOriented 对竖拍证件做 90/270 度转正重试：第一次结果缺少姓名或
+// CPF 无效时，换方向再读，按字段证据得分采用更强的一份。
+func (e *CoreEngine) readFieldsOriented(ctx context.Context, documentType string, front []byte) (*coreExtraction, error) {
+	read, err := e.readFields(ctx, documentType, front)
+	if err != nil || !ocr.IsPortrait(front) {
+		return read, err
+	}
+	evidence := map[string]any{"name": read.fullName, "cpf": read.cpf, "register_number": read.docNumber}
+	if !ocr.NeedsOrientationRetry(documentType, evidence) && !read.isExpired {
+		return read, nil
+	}
+	best, bestScore := read, ocr.KIEScore(documentType, evidence)
+	for _, deg := range []int{90, 270} {
+		rotated, rerr := ocr.RotateImage(front, deg)
+		if rerr != nil {
+			continue
+		}
+		alt, aerr := e.readFields(ctx, documentType, rotated)
+		if aerr != nil || alt.truncated {
+			continue
+		}
+		altEvidence := map[string]any{"name": alt.fullName, "cpf": alt.cpf, "register_number": alt.docNumber}
+		// 0 度那一遍常把有效期读成过去的年份（误判过期）；换方向后的日期
+		// 若有效，保留原方向的姓名/证件号，只修正有效期。
+		if read.isExpired && !alt.isExpired && alt.validUntil != "" &&
+			alt.fullName != "" && ocr.ValidateCPF(alt.cpf) {
+			read.validUntil = alt.validUntil
+			read.isExpired = false
+			best, bestScore = read, ocr.KIEScore(documentType, evidence)
+		}
+		if sc := ocr.KIEScore(documentType, altEvidence); sc > bestScore && sc >= 5 {
+			best, bestScore = alt, sc
+		}
+	}
+	return best, nil
+}
+
 // ExtractPreview 只读取字段，不要求证件人像，也不因过期/不可读返回错误；
 // 由 service 层决定是否降级为空字段。
 func (e *CoreEngine) ExtractPreview(ctx context.Context, documentType string,
 	front []byte, _ string, back []byte, _ string) (*DocumentPreviewOutcome, error) {
-	read, err := e.readFields(ctx, documentType, front)
+	read, err := e.readFieldsOriented(ctx, documentType, front)
 	if err != nil {
 		return nil, err
 	}
