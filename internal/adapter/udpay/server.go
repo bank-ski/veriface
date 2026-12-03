@@ -1,6 +1,7 @@
 package udpay
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -22,6 +23,8 @@ type Server struct {
 	Auth       *Authenticator
 	Service    *Service
 	StaticRoot string
+	Version    string
+	Revision   string
 }
 
 // rateLimiter 是按远端 IP 的固定窗口限流（复刻 C# PartitionedRateLimiter）。
@@ -60,14 +63,61 @@ func (l *rateLimiter) allow(peer string) bool {
 	return true
 }
 
+func (s *Server) handleLive(w http.ResponseWriter, _ *http.Request) {
+	body := map[string]any{"status": "live"}
+	if s.Version != "" {
+		body["version"] = s.Version
+	}
+	if s.Revision != "" {
+		body["revision"] = s.Revision
+	}
+	writeJSONStatus(w, http.StatusOK, body)
+}
+
+func isHealthPath(path string) bool {
+	switch path {
+	case "/health", "/health/live", "/health/ready",
+		"/api/health", "/api/health/live", "/api/health/ready":
+		return true
+	}
+	return false
+}
+
+// handleReady 检查数据库可用性，供 K8s readinessProbe 使用；不参与限流。
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	if s.Service == nil || s.Service.DB == nil {
+		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready"})
+		return
+	}
+	sqlDB, err := s.Service.DB.DB()
+	if err != nil {
+		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := sqlDB.PingContext(ctx); err != nil {
+		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready"})
+		return
+	}
+	body := map[string]any{"status": "ready"}
+	if s.Version != "" {
+		body["version"] = s.Version
+	}
+	writeJSONStatus(w, http.StatusOK, body)
+}
+
 // Handler 装配路由与中间件（no-store → 限流 → 静态/业务路由 → JSON 404 兜底）。
 func (s *Server) Handler() http.Handler {
 	limiter := newRateLimiter(s.Config.RateLimitPerMinute)
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, r *http.Request) {
-		writeJSONStatus(w, http.StatusOK, map[string]any{"status": "live"})
-	})
+	mux.HandleFunc("GET /health", s.handleLive)
+	mux.HandleFunc("GET /health/live", s.handleLive)
+	mux.HandleFunc("GET /api/health", s.handleLive)
+	mux.HandleFunc("GET /api/health/live", s.handleLive)
+	mux.HandleFunc("GET /health/ready", s.handleReady)
+	mux.HandleFunc("GET /api/health/ready", s.handleReady)
 	mux.HandleFunc("POST /api/v2/identities/documents", s.withError(s.handleDocuments))
 	mux.HandleFunc("POST /api/v2/identities/documents/preview", s.withError(s.handleDocumentsPreview))
 	mux.HandleFunc("POST /api/v2/identities/passport", s.withError(s.handlePassport))
@@ -95,7 +145,7 @@ func (s *Server) Handler() http.Handler {
 		if peer == "" {
 			peer = r.RemoteAddr
 		}
-		if r.URL.Path != "/health/live" && !limiter.allow(peer) {
+		if s.Config.RateLimitEnabled && !isHealthPath(r.URL.Path) && !limiter.allow(peer) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(errorBody(requestID, "RATE_LIMIT_EXCEEDED",
@@ -130,7 +180,7 @@ func (r *statusRecorder) WriteHeader(status int) {
 	r.ResponseWriter.WriteHeader(status)
 }
 
-// withCors 为 Web 端直连提供跨域支持：仅放行 UDPAY_CORS_ALLOW_ORIGINS 白名单来源，
+// withCors 为 Web 端直连提供跨域支持：仅放行 CORS_ORIGINS 白名单来源，
 // 预检 OPTIONS 直接 204；未配置白名单时不注入任何跨域头（纯服务端调用保持原行为）。
 // 放行头覆盖 CPay 出站契约（X-API-Key / X-Identity-Operation-ID / Include-Fields / If-Match）。
 func (s *Server) withCors(next http.Handler) http.Handler {

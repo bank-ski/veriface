@@ -43,6 +43,9 @@ type Engine interface {
 		front []byte, frontContentType string, back []byte, backContentType string) (*DocumentPreviewOutcome, error)
 	AnalyzeLiveCapture(ctx context.Context, selfie []byte,
 		contentType string, metadata *LivenessMetadata) (*LiveCaptureOutcome, error)
+	// ExtractFaceEmbedding 从单张图片抽取人脸嵌入；直连 idswyft 档案时用于
+	// 解密证件照/认证照后实时比对（idswyft 不持久化人脸向量）。
+	ExtractFaceEmbedding(ctx context.Context, image []byte) ([]float32, error)
 }
 
 // CompareEmbeddings 复刻 C# CompareEmbeddings：余弦（clamp 0–1）+ 欧氏距离，四位舍入。

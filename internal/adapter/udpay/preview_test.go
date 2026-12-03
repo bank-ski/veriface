@@ -29,6 +29,9 @@ func (s stubEngine) ExtractPreview(context.Context, string, []byte, string, []by
 func (s stubEngine) AnalyzeLiveCapture(context.Context, []byte, string, *LivenessMetadata) (*LiveCaptureOutcome, error) {
 	return &LiveCaptureOutcome{}, nil
 }
+func (s stubEngine) ExtractFaceEmbedding(context.Context, []byte) ([]float32, error) {
+	return []float32{0.1}, nil
+}
 
 func TestReadImageAcceptsOctetStream(t *testing.T) {
 	body := &bytes.Buffer{}

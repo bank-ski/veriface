@@ -2,7 +2,11 @@ package udpay
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -125,17 +129,58 @@ func TestValidateLivenessMetadata(t *testing.T) {
 	}
 }
 
+func TestComputeDocumentFieldsHMACEmptyBack(t *testing.T) {
+	front := []byte{0xFF, 0xD8, 0xFF}
+	empty := sha256.Sum256(nil)
+	expectedMessage := strings.Join([]string{
+		"identity-document-fields:v1", "ik_test", "op-1", "u-1", "br_cnh",
+		SHA256Hex(front), hex.EncodeToString(empty[:]),
+	}, "\x00")
+	mac := hmac.New(sha256.New, []byte("webhook-key"))
+	_, _ = mac.Write([]byte(expectedMessage))
+	want := hex.EncodeToString(mac.Sum(nil))
+	if got := ComputeDocumentFieldsHMAC("webhook-key", "ik_test", "op-1", "u-1", "br_cnh", front, nil); got != want {
+		t.Fatalf("empty back hmac mismatch: got %s want %s", got, want)
+	}
+}
+
+func TestRewriteLoopbackCallbackHost(t *testing.T) {
+	cases := []struct {
+		raw         string
+		inContainer bool
+		want        string
+	}{
+		{"http://127.0.0.1:11180", true, "http://host.docker.internal:11180"},
+		{"http://localhost:8082", true, "http://host.docker.internal:8082"},
+		{"http://[::1]:9000", true, "http://host.docker.internal:9000"},
+		{"http://127.0.0.1", true, "http://host.docker.internal"},
+		{"https://127.0.0.1:443", true, "https://127.0.0.1:443"},
+		{"http://192.168.1.10:11180", true, "http://192.168.1.10:11180"},
+		{"http://127.0.0.1:11180", false, "http://127.0.0.1:11180"},
+	}
+	for _, tc := range cases {
+		if got := RewriteLoopbackCallbackHost(tc.raw, tc.inContainer); got != tc.want {
+			t.Fatalf("%q inContainer=%v: got %q want %q", tc.raw, tc.inContainer, got, tc.want)
+		}
+	}
+}
+
 func TestValidateCallbackHost(t *testing.T) {
 	ctx := context.Background()
-	if host, apiErr := ValidateCallbackHost(ctx, "http://localhost:9999"); apiErr != nil ||
+	if host, apiErr := ValidateCallbackHost(ctx, "http://localhost:9999", ""); apiErr != nil ||
 		host.NormalizedOrigin != "http://localhost:9999" {
 		t.Fatalf("http localhost 白名单: %v %+v", apiErr, host)
 	}
-	if host, apiErr := ValidateCallbackHost(ctx, "https://hooks.example.com"); apiErr != nil ||
-		host.NormalizedOrigin != "https://hooks.example.com" {
+	if host, apiErr := ValidateCallbackHost(ctx, "https://example.com", ""); apiErr != nil ||
+		host.NormalizedOrigin != "https://example.com" {
 		t.Fatalf("https 公网域名: %v %+v", apiErr, host)
 	}
-	// DNS 会实际解析；用字面 IP 覆盖 SSRF 分支。
+	// IDENTITY_FACE_WEBHOOK_HOST 配置的内网 HTTP 主机：同源放行，其他内网 HTTP 仍拒绝。
+	configured := "http://192.168.50.21:1180"
+	if host, apiErr := ValidateCallbackHost(ctx, configured, configured); apiErr != nil ||
+		host.NormalizedOrigin != configured {
+		t.Fatalf("内网 HTTP 配置主机应放行: %v %+v", apiErr, host)
+	}
 	for _, bad := range []string{
 		"https://192.168.1.1", "https://10.0.0.1", "https://127.0.0.1",
 		"https://169.254.1.1", "https://100.64.0.1", "https://[fc00::1]",
@@ -143,9 +188,13 @@ func TestValidateCallbackHost(t *testing.T) {
 		"https://hooks.example.com?q=1", "https://user@hooks.example.com",
 		"https://192.168.1.1:8080", "", "http://intranet.example.com",
 	} {
-		if _, apiErr := ValidateCallbackHost(ctx, bad); apiErr == nil {
+		if _, apiErr := ValidateCallbackHost(ctx, bad, ""); apiErr == nil {
 			t.Fatalf("%q 应拒绝", bad)
 		}
+	}
+	// 配置主机下的不同内网 HTTP 地址仍拒绝。
+	if _, apiErr := ValidateCallbackHost(ctx, "http://192.168.50.22:1180", configured); apiErr == nil {
+		t.Fatal("非配置主机的内网 HTTP 应拒绝")
 	}
 }
 

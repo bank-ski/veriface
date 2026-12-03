@@ -57,13 +57,11 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 		return nil, NewError("FACE_EMBED_BUSY")
 	}
 
-	var profile IdentityProfile
-	if err := s.DB.WithContext(ctx).
-		Where("id = ? AND tenant_id = ?", session.ProfileID, session.TenantID).
-		Take(&profile).Error; err != nil {
+	row, findErr := s.Profiles.FindByID(ctx, session.TenantID, session.ProfileID)
+	if findErr != nil {
 		return nil, NewError("IDENTITY_NOT_FOUND")
 	}
-	if profile.LifecycleRevision != session.ProfileRevision {
+	if legacyRevision(row) != session.ProfileRevisionUUID {
 		return nil, NewError("IDENTITY_CHANGED")
 	}
 
@@ -103,11 +101,24 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	matched := livenessPassed
 	var failureCode *string
 
+	// 直连 idswyft 档案：参考照从解密后的证件/认证照片实时抽取（不落向量）。
 	var referenceEmbedding []float32
-	if session.Mode == "authenticate" && profile.DocumentFaceEmbeddingEnc != nil {
-		referenceEmbedding = s.decryptEmbedding(session.TenantID, *profile.DocumentFaceEmbeddingEnc)
-	} else if session.Mode == "verify" && profile.FaceEmbeddingEnc != nil {
-		referenceEmbedding = s.decryptEmbedding(session.TenantID, *profile.FaceEmbeddingEnc)
+	compareDocument := session.Mode == "authenticate" && requiresLegacyDocumentPortrait(row)
+	if compareDocument || session.Mode == "verify" {
+		var referenceImage []byte
+		var refErr error
+		if compareDocument {
+			referenceImage, refErr = s.Profiles.OpenDocumentImage(row)
+		} else {
+			referenceImage, refErr = s.Profiles.OpenCertifiedFaceImage(row)
+		}
+		if refErr == nil {
+			referenceEmbedding, refErr = s.Engine.ExtractFaceEmbedding(ctx, referenceImage)
+		}
+		if refErr != nil {
+			s.resetSession(ctx, session.ID, "active")
+			return nil, NewError("FACE_DEMO_UNAVAILABLE")
+		}
 	}
 	if referenceEmbedding != nil {
 		sim, dist := CompareEmbeddings(referenceEmbedding, live.FaceEmbedding)
@@ -142,9 +153,8 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	}
 
 	// 处理期间档案版本复核（复刻 ReloadAsync + 比对）。
-	var fresh IdentityProfile
-	if err := s.DB.WithContext(ctx).Where("id = ?", profile.ID).Take(&fresh).Error; err == nil {
-		if fresh.LifecycleRevision != session.ProfileRevision {
+	if fresh, freshErr := s.Profiles.FindByID(ctx, session.TenantID, session.ProfileID); freshErr == nil {
+		if legacyRevision(fresh) != session.ProfileRevisionUUID {
 			s.resetSession(ctx, session.ID, "active")
 			return nil, NewError("IDENTITY_CHANGED")
 		}
@@ -200,16 +210,14 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	}
 
 	if matched && session.Mode == "authenticate" {
-		faceEmbEnc, _ := s.Crypto.Encrypt(session.TenantID, jsonString(mustJSON(live.FaceEmbedding)))
-		facePhotosEnc, _ := s.Crypto.Encrypt(session.TenantID, jsonString(mustJSON(capturedPhotos)))
-		updates := map[string]any{
-			"face_bound": true, "status": "verified", "authenticated_at": now,
-			"face_embedding_enc": faceEmbEnc, "face_photos_enc": facePhotosEnc,
-			"face_photo_count": len(capturedPhotos), "updated_at": now,
+		snapshots := legacySnapshotsFromMetadata(metadata)
+		if len(snapshots) != 3 {
+			s.resetSession(ctx, session.ID, "active")
+			return nil, NewError("FACE_DEMO_UNAVAILABLE")
 		}
-		if err := s.DB.WithContext(ctx).Model(&IdentityProfile{}).
-			Where("id = ?", profile.ID).Updates(updates).Error; err != nil {
-			return nil, NewError("IDENTITY_UNAVAILABLE")
+		if _, certErr := s.Profiles.Certify(ctx, row, selfie, snapshots); certErr != nil {
+			s.resetSession(ctx, session.ID, "active")
+			return nil, certErr
 		}
 	}
 
@@ -236,8 +244,8 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	return captureResponse(&session, finalResult), nil
 }
 
-// DeleteProfile 复刻 DeleteProfileAsync：If-Match 仅删未认证初始档案（否则 412），
-// 无 If-Match 无条件整档删除（缺失为幂等 204）。
+// DeleteProfile 复刻 idswyft 语义：If-Match 仅允许删除未认证的初始档案（否则 412），
+// 无 If-Match 时幂等整档删除；墓碑由 idswyft 表触发器写入。
 func (s *Service) DeleteProfile(ctx context.Context, tenantID uuid.UUID, userID, ifMatchHeader string) *APIError {
 	var expectedProfileID *uuid.UUID
 	if strings.TrimSpace(ifMatchHeader) != "" {
@@ -251,38 +259,32 @@ func (s *Service) DeleteProfile(ctx context.Context, tenantID uuid.UUID, userID,
 		}
 		expectedProfileID = &parsed
 	}
-	var profile IdentityProfile
-	err := s.DB.WithContext(ctx).
-		Where("tenant_id = ? AND user_id = ?", tenantID, userID).
-		Take(&profile).Error
-	if expectedProfileID != nil {
-		if err != nil || profile.ID != *expectedProfileID ||
-			profile.AuthenticatedAt != nil || profile.FaceBound {
-			return NewError("IDENTITY_CHANGED")
+	var existingID *uuid.UUID
+	if expectedProfileID == nil {
+		row, findErr := s.Profiles.Find(ctx, tenantID, userID)
+		switch {
+		case findErr == nil:
+			id := row.ID
+			existingID = &id
+		case !isDBNotFound(findErr):
+			return NewError("IDENTITY_UNAVAILABLE")
 		}
-	} else if err != nil {
-		return nil // 缺失即幂等成功。
 	}
-	if err := s.DB.WithContext(ctx).Delete(&IdentityProfile{}, profile.ID).Error; err != nil {
-		return NewError("IDENTITY_UNAVAILABLE")
+	if apiErr := s.Profiles.Delete(ctx, tenantID, userID, expectedProfileID); apiErr != nil {
+		return apiErr
 	}
-	// 幂等快照随档案一起失效：否则删除后用同一 operation_id 重放会返回“成功”，
-	// 但远端档案已不存在（CPay 会认为建档成功）。与 idswyft 以 profile.id 承载
-	// 幂等的语义一致。
-	_ = s.DB.WithContext(ctx).Where("tenant_id = ? AND profile_id = ?", profile.TenantID, profile.ID).
-		Delete(&IdentityOperation{}).Error
+	cleanupID := expectedProfileID
+	if cleanupID == nil {
+		cleanupID = existingID
+	}
+	if cleanupID != nil {
+		_ = s.DB.WithContext(ctx).Where("tenant_id = ? AND profile_id = ?", tenantID, *cleanupID).
+			Delete(&IdentityOperation{}).Error
+	}
 	return nil
 }
 
 // ---------- 内部辅助 ----------
-
-func (s *Service) findProfile(ctx context.Context, tenantID uuid.UUID, userID string) (*IdentityProfile, error) {
-	var profile IdentityProfile
-	err := s.DB.WithContext(ctx).
-		Where("tenant_id = ? AND user_id = ?", tenantID, userID).
-		Take(&profile).Error
-	return &profile, err
-}
 
 func (s *Service) decryptPhotos(tenantID uuid.UUID, enc *string) []FacePhoto {
 	if enc == nil || *enc == "" {
@@ -298,16 +300,6 @@ func (s *Service) decryptPhotos(tenantID uuid.UUID, enc *string) []FacePhoto {
 		photos = []FacePhoto{}
 	}
 	return photos
-}
-
-func (s *Service) decryptEmbedding(tenantID uuid.UUID, enc string) []float32 {
-	plain, err := s.Crypto.Decrypt(tenantID, enc)
-	if err != nil {
-		return nil
-	}
-	var embedding []float32
-	_ = json.Unmarshal([]byte(plain), &embedding)
-	return embedding
 }
 
 func (s *Service) resetSession(ctx context.Context, id uuid.UUID, status string) {
@@ -438,17 +430,33 @@ func buildCapturedPhotos(selfie []byte, contentType string, metadata *LivenessMe
 	return photos
 }
 
-func profileResponse(profile *IdentityProfile, fields *DocumentFields, photos []FacePhoto) map[string]any {
+// legacyProfileResponse 由 idswyft 档案行推导对外画像响应（状态按原口径聚合）。
+func legacyProfileResponse(row *LegacyIdentityRow, fields *DocumentFields, photos []FacePhoto) map[string]any {
 	var authenticatedAt any
-	if profile.AuthenticatedAt != nil {
-		authenticatedAt = formatO(*profile.AuthenticatedAt)
+	if row.AuthenticatedAt != nil {
+		authenticatedAt = formatO(*row.AuthenticatedAt)
+	}
+	documentBound := row.PassportDigest != nil
+	faceBound := row.CertifiedFaceCiphertext != nil
+	var documentType any
+	if documentBound && row.DocumentType != nil {
+		documentType = *row.DocumentType
+	}
+	facePhotoCount := 0
+	if photos != nil {
+		facePhotoCount = len(photos)
+	} else if faceBound {
+		facePhotoCount = 1
+		if row.CertifiedSnapshotsCiphertext != nil {
+			facePhotoCount = 4
+		}
 	}
 	response := map[string]any{
-		"profile_id": profile.ID.String(), "user_id": profile.UserID, "status": profile.Status,
-		"created_at": formatO(profile.CreatedAt), "authenticated_at": authenticatedAt,
-		"retention": "permanent", "document_type": profile.DocumentType,
-		"document_bound": profile.DocumentBound, "face_bound": profile.FaceBound,
-		"face_photo_count": profile.FacePhotoCount,
+		"profile_id": row.ID.String(), "user_id": row.ExternalUserID, "status": LegacyProfileStatus(row),
+		"created_at": formatO(row.CreatedAt), "authenticated_at": authenticatedAt,
+		"retention": "permanent", "document_type": documentType,
+		"document_bound": documentBound, "face_bound": faceBound,
+		"face_photo_count": facePhotoCount,
 	}
 	// 对应 C# JsonIgnore(WhenWritingNull)：document_fields/photos 为 null 时整个键省略。
 	if fields != nil {
@@ -464,6 +472,50 @@ func profileResponse(profile *IdentityProfile, fields *DocumentFields, photos []
 		response["photos"] = photos
 	}
 	return response
+}
+
+// requiresLegacyDocumentPortrait 复刻 idswyft：仅这些证件在 authenticate 时做人证比对。
+func requiresLegacyDocumentPortrait(row *LegacyIdentityRow) bool {
+	if row.DocumentType == nil {
+		return false
+	}
+	switch *row.DocumentType {
+	case "cn_resident_id", "br_cin", "br_rg", "br_cnh":
+		return true
+	}
+	return false
+}
+
+// legacySnapshotsFromMetadata 取三相帧并规范化 base64；缺帧或格式非法时返回不足三帧。
+func legacySnapshotsFromMetadata(metadata *LivenessMetadata) []LegacySnapshotFrame {
+	if metadata == nil {
+		return nil
+	}
+	frames := make([]LegacySnapshotFrame, 0, 3)
+	for _, phase := range []string{"turn_start", "turn_peak", "turn_return"} {
+		for _, frame := range metadata.Frames {
+			if frame.Phase != phase && frame.Phase != strings.Replace(phase, "turn_", "turn1_", 1) {
+				continue
+			}
+			raw := strings.TrimSpace(frame.FrameBase64)
+			if idx := strings.Index(raw, ";base64,"); idx >= 0 {
+				raw = raw[idx+len(";base64,"):]
+			}
+			image, err := base64.StdEncoding.DecodeString(raw)
+			if err != nil {
+				break
+			}
+			if _, ok := DetectStoredImageMime(image); !ok {
+				break
+			}
+			frames = append(frames, LegacySnapshotFrame{
+				Phase: phase, Timestamp: int64(frame.Timestamp),
+				ImageBase64: base64.StdEncoding.EncodeToString(image),
+			})
+			break
+		}
+	}
+	return frames
 }
 
 func historyDTO(row *IdentityHistory) map[string]any {

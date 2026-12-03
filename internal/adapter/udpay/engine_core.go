@@ -3,6 +3,7 @@ package udpay
 import (
 	"context"
 	"encoding/base64"
+	"log/slog"
 	"math"
 	"strings"
 	"time"
@@ -288,7 +289,9 @@ func evaluateHeadTurn(direction string, start, end float64, frames []challengeFr
 	if math.Abs(delta) < actionTurnYaw {
 		return false, "turn"
 	}
-	if (direction == "left" && delta > -actionTurnYaw) || (direction == "right" && delta < actionTurnYaw) {
+	// 采集页按镜像/前端模型约定声明方向：left 对应正向 YawRatio，right 对应负向
+	// （页面 challenge_direction = opposite(firstDirection)，与第二段转头一致）。
+	if (direction == "left" && delta < actionTurnYaw) || (direction == "right" && delta > -actionTurnYaw) {
 		return false, "direction"
 	}
 	if math.Abs(returnYaw-startYaw) > actionStraightYaw {
@@ -335,7 +338,14 @@ func (e *CoreEngine) verifyHeadTurn(metadata *LivenessMetadata) (bool, string) {
 	for i := range frames {
 		frames[i].Metric = metrics[i]
 	}
-	return evaluateHeadTurn(metadata.ChallengeDirection, metadata.StartTimestamp, metadata.EndTimestamp, frames)
+	ok, reason := evaluateHeadTurn(metadata.ChallengeDirection, metadata.StartTimestamp, metadata.EndTimestamp, frames)
+	if !ok {
+		for _, frame := range frames {
+			slog.Warn("head_turn 帧复核", "phase", frame.Phase, "ts", frame.Timestamp,
+				"face", frame.Metric.FaceFound, "yaw", frame.Metric.YawRatio, "area", frame.Metric.Area)
+		}
+	}
+	return ok, reason
 }
 
 // AnalyzeLiveCapture votes liveness across the captured frames and returns the
@@ -361,13 +371,23 @@ func (e *CoreEngine) AnalyzeLiveCapture(_ context.Context, selfie []byte,
 	}
 
 	// 动作挑战与静默活体同时通过才算活体通过；元数据形状已由 service 校验。
-	challengePassed, _ := e.verifyHeadTurn(metadata)
+	challengePassed, challengeReason := e.verifyHeadTurn(metadata)
 
 	score := 0.0
 	passed := false
 	if vote, err := e.Face.CheckLiveness(frames, threshold, ratio); err == nil {
 		score = vote.MinScore
 		passed = vote.Status == face.LivenessReal && challengePassed
+		if !passed {
+			direction, startTs, endTs := "", 0.0, 0.0
+			frameCount := 0
+			if metadata != nil {
+				direction, startTs, endTs, frameCount = metadata.ChallengeDirection, metadata.StartTimestamp, metadata.EndTimestamp, len(metadata.Frames)
+			}
+			slog.Warn("活体未通过", "status", vote.Status, "min_score", vote.MinScore,
+				"challenge_passed", challengePassed, "challenge_reason", challengeReason,
+				"direction", direction, "frames", frameCount, "start", startTs, "end", endTs)
+		}
 	}
 
 	embedding, err := e.Face.ExtractLargest(frames)

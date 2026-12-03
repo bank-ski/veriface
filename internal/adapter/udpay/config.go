@@ -27,15 +27,17 @@ type Config struct {
 	AuthMode AuthMode
 
 	// DefaultAPIKey / DefaultTenantID：静态模式凭据（DEFAULT_API_KEY / DEFAULT_TENANT_ID）。
-	DefaultAPIKey     string
-	DefaultTenantID   string
-	FaceWebhookKey    string // IDENTITY_FACE_WEBHOOK_API_KEY
-	EncryptionKey     string // ENCRYPTION_KEY
-	FrontendURL       string // FRONTEND_URL
-	FaceModelDir      string // FACE_MODEL_DIR，默认 models/face
-	OCRBaseURL        string // OCR_BASE_URL，默认 http://127.0.0.1:18499/v1
-	DatabaseURL       string // DATABASE_URL
-	PlatformKeySecret string // SECURITY_API_KEY_SECRET（回退 SECURITY_MASTER_KEY）：平台 Key 哈希口径
+	DefaultAPIKey         string
+	DefaultTenantID       string
+	FaceWebhookKey        string // IDENTITY_FACE_WEBHOOK_API_KEY
+	EncryptionKey         string // ENCRYPTION_KEY
+	FrontendURL           string // FRONTEND_URL
+	FaceModelDir          string // FACE_MODEL_DIR，默认 models/face
+	OCRBaseURL            string // OCR_BASE_URL，默认 http://127.0.0.1:18499/v1
+	DatabaseURL           string // DATABASE_URL
+	PlatformKeySecret     string // 平台 Key 哈希口径：直接复用 idswyft 的 API_KEY_SECRET
+	APIKeySecret          string // API_KEY_SECRET：证件号指纹与平台 Key 哈希共用（idswyft 口径）
+	EncryptionKeyPrevious string // ENCRYPTION_KEY_PREVIOUS：idswyft 旧主密钥（读取回退）
 
 	EmbedSessionTTL   time.Duration // 默认 180s，clamp 30s–1h
 	CallbackLease     time.Duration // 65s
@@ -46,16 +48,35 @@ type Config struct {
 	EuclideanDistanceThreshold float64 // 0.90
 	LivenessThreshold          float64 // 0.50
 
-	RateLimitPerMinute int // 120
+	RateLimitPerMinute int  // 120
+	RateLimitEnabled   bool // RATE_LIMIT_ENABLED（idswyft 语义：false=关闭），默认 true
 	AutoMigrate        bool
 	StaticDir          string   // UDPay_STATIC_DIR：托管 /identity/face 采集页构建产物
-	ListenAddr         string   // UDPAY_ADDR，默认 :8095
-	CorsAllowOrigins   []string // UDPAY_CORS_ALLOW_ORIGINS：Web 端直连白名单（逗号分隔）；空=不启用跨域头
+	ListenAddr         string   // PORT（idswyft 口径；可带 host），默认 127.0.0.1:8095
+	CorsAllowOrigins   []string // CORS_ORIGINS（idswyft 口径）：Web 端直连白名单（逗号分隔）
+	// FaceWebhookHost 是 IDENTITY_FACE_WEBHOOK_HOST：请求未带 callback_host 时的缺省回调，
+	// 同时作为内网 HTTP 回调的主机白名单（idswyft 行为）。
+	FaceWebhookHost string
+	// InContainer 标记进程运行在 Docker 容器内（自动检测，非环境变量）；
+	// 容器内的 http 回环回调会改写为 host.docker.internal 以到达宿主。
+	InContainer bool
+
+	// 以下为启动日志展示的生效来源（只有变量名，不含值）。
+	AddrSource           string
+	PlatformSecretSource string
+	CORSOriginsSource    string
+	RateLimitSource      string
+	WebhookHostSource    string
+	// AuthModeInvalid 非空表示 UDPAY_API_KEY_AUTH_MODE 配了未支持的值，启动时拒绝。
+	AuthModeInvalid string
 }
 
 // envSlice 读取逗号分隔的列表环境变量，去空项与首尾空白。
-func envSlice(key string) []string {
-	raw := strings.Split(os.Getenv(key), ",")
+func envSlice(key string) []string { return splitList(os.Getenv(key)) }
+
+// splitList 拆分逗号分隔列表，去空项与首尾空白。
+func splitList(value string) []string {
+	raw := strings.Split(value, ",")
 	out := make([]string, 0, len(raw))
 	for _, item := range raw {
 		if trimmed := strings.TrimSpace(item); trimmed != "" {
@@ -82,6 +103,8 @@ func envInt(key string, fallback int) int {
 }
 
 // LoadConfig 从环境变量装配配置（凭据只从环境读取）。
+// 为无缝替换 idswyft，兼容其变量名：PORT / API_KEY_SECRET / CORS_ORIGINS /
+// RATE_LIMIT_ENABLED / IDENTITY_FACE_WEBHOOK_HOST；生效来源记录在 Config 中供启动日志展示。
 func LoadConfig() Config {
 	cfg := Config{
 		DefaultAPIKey:              os.Getenv("DEFAULT_API_KEY"),
@@ -92,7 +115,9 @@ func LoadConfig() Config {
 		FaceModelDir:               envStr("FACE_MODEL_DIR", "models/face"),
 		OCRBaseURL:                 envStr("OCR_BASE_URL", "http://127.0.0.1:18499/v1"),
 		DatabaseURL:                os.Getenv("DATABASE_URL"),
-		PlatformKeySecret:          os.Getenv("SECURITY_API_KEY_SECRET"),
+		APIKeySecret:               os.Getenv("API_KEY_SECRET"),
+		PlatformKeySecret:          os.Getenv("API_KEY_SECRET"),
+		EncryptionKeyPrevious:      os.Getenv("ENCRYPTION_KEY_PREVIOUS"),
 		EmbedSessionTTL:            time.Duration(envInt("EMBED_SESSION_TTL_SECONDS", 180)) * time.Second,
 		CallbackLease:              time.Duration(envInt("CALLBACK_LEASE_SECONDS", 65)) * time.Second,
 		CallbackTimeout:            time.Duration(envInt("CALLBACK_TIMEOUT_SECONDS", 60)) * time.Second,
@@ -103,19 +128,71 @@ func LoadConfig() Config {
 		RateLimitPerMinute:         envInt("RATE_LIMIT_PERMIT_PER_MINUTE", 120),
 		AutoMigrate:                os.Getenv("UDPAY_AUTO_MIGRATE") != "0",
 		StaticDir:                  os.Getenv("UDPAY_STATIC_DIR"),
-		ListenAddr:                 envStr("UDPAY_ADDR", "127.0.0.1:8095"),
-		CorsAllowOrigins:           envSlice("UDPAY_CORS_ALLOW_ORIGINS"),
+		FaceWebhookHost:            strings.TrimSpace(os.Getenv("IDENTITY_FACE_WEBHOOK_HOST")),
+		InContainer:                detectContainerRuntime(),
 	}
-	if cfg.PlatformKeySecret == "" {
-		cfg.PlatformKeySecret = os.Getenv("SECURITY_MASTER_KEY")
+
+	cfg.ListenAddr, cfg.AddrSource = resolveListenAddr()
+	cfg.CorsAllowOrigins, cfg.CORSOriginsSource = resolveCORSOrigins()
+	cfg.RateLimitEnabled, cfg.RateLimitSource = resolveRateLimit()
+	if cfg.FaceWebhookHost != "" {
+		cfg.WebhookHostSource = "IDENTITY_FACE_WEBHOOK_HOST"
+	} else {
+		cfg.WebhookHostSource = "unset"
 	}
-	switch envStr("UDPAY_API_KEY_AUTH_MODE", "platform") {
+
+	authModeRaw := strings.ToLower(strings.TrimSpace(envStr("UDPAY_API_KEY_AUTH_MODE", "static")))
+	switch authModeRaw {
 	case "static":
 		cfg.AuthMode = AuthModeStatic
+	case "platform":
+		cfg.AuthMode = AuthModePlatform
 	case "hybrid":
 		cfg.AuthMode = AuthModeHybrid
+	default:
+		cfg.AuthMode = AuthModeStatic
+		cfg.AuthModeInvalid = authModeRaw
 	}
 	return cfg
+}
+
+// detectContainerRuntime 通过容器标记文件识别 Docker/Podman 运行时；
+// 不引入新环境变量，裸机运行返回 false。
+func detectContainerRuntime() bool {
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveListenAddr 直接复用 idswyft 的 PORT：纯数字按全接口端口处理，
+// 也允许 "host:port"（本地开发绑定回环）；未配置时回退本机默认端口。
+func resolveListenAddr() (string, string) {
+	if port := strings.TrimSpace(os.Getenv("PORT")); port != "" {
+		if strings.Contains(port, ":") {
+			return port, "PORT"
+		}
+		return ":" + port, "PORT"
+	}
+	return "127.0.0.1:8095", "default"
+}
+
+// resolveCORSOrigins 直接复用 idswyft 的 CORS_ORIGINS（逗号分隔白名单）。
+func resolveCORSOrigins() ([]string, string) {
+	if raw := os.Getenv("CORS_ORIGINS"); strings.TrimSpace(raw) != "" {
+		return splitList(raw), "CORS_ORIGINS"
+	}
+	return nil, "unset"
+}
+
+// resolveRateLimit 直接复用 idswyft 的 RATE_LIMIT_ENABLED（false=关闭，缺省开启）。
+func resolveRateLimit() (bool, string) {
+	if value, ok := os.LookupEnv("RATE_LIMIT_ENABLED"); ok && strings.TrimSpace(value) != "" {
+		return !strings.EqualFold(strings.TrimSpace(value), "false"), "RATE_LIMIT_ENABLED"
+	}
+	return true, "default"
 }
 
 func envFloat(key string, fallback float64) float64 {

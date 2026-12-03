@@ -98,7 +98,8 @@ func (w *WebhookClient) sendCore(ctx context.Context, callbackHost, path string,
 	if w.Config.FaceWebhookKey == "" {
 		return WebhookDeliveryResult{FailureCode: "IDENTITY_CALLBACK_NOT_CONFIGURED"}
 	}
-	validated, apiErr := ValidateCallbackHost(ctx, callbackHost)
+	callbackHost = RewriteLoopbackCallbackHost(callbackHost, w.Config.InContainer)
+	validated, apiErr := ValidateCallbackHost(ctx, callbackHost, w.Config.FaceWebhookHost)
 	if apiErr != nil {
 		return WebhookDeliveryResult{FailureCode: "IDENTITY_CALLBACK_HOST_INVALID"}
 	}

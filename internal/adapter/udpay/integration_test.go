@@ -6,6 +6,7 @@ package udpay
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -64,6 +65,11 @@ func (e *engineStub) ExtractDocument(_ context.Context, documentType string,
 func (e *engineStub) ExtractPreview(_ context.Context, _ string,
 	_ []byte, _ string, _ []byte, _ string) (*DocumentPreviewOutcome, error) {
 	return &DocumentPreviewOutcome{FullName: e.fullName, DocumentNumber: e.docNumber, IsExpired: e.expired}, nil
+}
+
+// ExtractFaceEmbedding 返回证件嵌入，模拟直连档案解密参考照后的实时抽取。
+func (e *engineStub) ExtractFaceEmbedding(_ context.Context, _ []byte) ([]float32, error) {
+	return e.documentEmbedding, nil
 }
 
 func (e *engineStub) AnalyzeLiveCapture(_ context.Context, _ []byte, _ string,
@@ -143,6 +149,41 @@ func newIntegration(t *testing.T) *integration {
 			t.Fatalf("partial index: %v", err)
 		}
 	}
+	// 直连 idswyft 档案：测试库建同构表（部署环境该表由 idswyft 迁移创建）。
+	if err := db.Exec(`CREATE TABLE IF NOT EXISTS public.identity_profiles (
+		id uuid PRIMARY KEY,
+		developer_id uuid NOT NULL,
+		external_user_id text NOT NULL CHECK (length(external_user_id) BETWEEN 1 AND 256),
+		passport_digest text,
+		passport_ciphertext text,
+		passport_fields_ciphertext text,
+		certified_face_ciphertext text,
+		authenticated_at timestamptz,
+		created_at timestamptz NOT NULL DEFAULT now(),
+		document_type text DEFAULT 'passport',
+		document_back_ciphertext text,
+		certified_snapshots_ciphertext text,
+		lifecycle_revision uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+		document_number_fingerprint text,
+		UNIQUE (developer_id, external_user_id),
+		CONSTRAINT identity_profiles_document_binding_check CHECK (
+			(passport_digest IS NULL AND passport_ciphertext IS NULL AND passport_fields_ciphertext IS NULL
+				AND document_type IS NULL AND document_back_ciphertext IS NULL)
+			OR (passport_digest IS NOT NULL AND passport_ciphertext IS NOT NULL
+				AND passport_fields_ciphertext IS NOT NULL AND document_type IS NOT NULL)
+		)
+	)`).Error; err != nil {
+		t.Fatalf("create legacy identity_profiles: %v", err)
+	}
+	if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS identity_profiles_document_number_unique
+		ON public.identity_profiles (document_number_fingerprint)
+		WHERE document_number_fingerprint IS NOT NULL`).Error; err != nil {
+		t.Fatalf("create legacy fingerprint index: %v", err)
+	}
+	const testTenant = "11111111-2222-3333-4444-555555555555"
+	if err := db.Exec(`DELETE FROM public.identity_profiles WHERE developer_id = ?`, testTenant).Error; err != nil {
+		t.Fatalf("clean legacy profiles: %v", err)
+	}
 
 	engine := &engineStub{
 		documentEmbedding: []float32{1, 0, 0, 0, 0, 0, 0, 0},
@@ -157,7 +198,8 @@ func newIntegration(t *testing.T) *integration {
 	cfg := Config{
 		AuthMode:                   AuthModeStatic,
 		DefaultAPIKey:              "ik_" + strings.Repeat("a1", 32),
-		DefaultTenantID:            "11111111-2222-3333-4444-555555555555",
+		DefaultTenantID:            testTenant,
+		APIKeySecret:               "test-api-key-secret",
 		FaceWebhookKey:             "test-webhook-key",
 		EncryptionKey:              "test-encryption-key",
 		FrontendURL:                "https://pay.example.com",
@@ -174,8 +216,8 @@ func newIntegration(t *testing.T) *integration {
 		Config: cfg,
 		Auth:   &Authenticator{Config: cfg},
 		Service: &Service{DB: db, Crypto: NewCrypto(cfg.EncryptionKey),
-			Engine:  engine,
-			Webhook: &WebhookClient{Config: cfg}, Config: cfg},
+			Engine: engine, Webhook: &WebhookClient{Config: cfg}, Config: cfg,
+			Profiles: NewLegacyProfiles(db, cfg.EncryptionKey, "", cfg.APIKeySecret)},
 	}
 	ts := httptest.NewServer(server.Handler())
 	t.Cleanup(ts.Close)
@@ -264,7 +306,8 @@ func livenessJSON() string {
 	for i, phase := range []string{"turn_start", "turn_peak", "turn_return",
 		"turn1_start", "turn1_peak", "turn1_return"} {
 		frames = append(frames, map[string]any{
-			"frame_base64": "ZnJhbWU=", "timestamp": float64(i), "phase": phase,
+			"frame_base64": base64.StdEncoding.EncodeToString(pngBytes()),
+			"timestamp":    float64(i), "phase": phase,
 		})
 	}
 	raw, _ := json.Marshal(map[string]any{
@@ -303,7 +346,7 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	opID := uuid.New().String()
 	status, body := g.do(t, http.MethodPost, "/api/v2/identities/documents",
 		buildForm(t, map[string]string{"user_id": userID, "document_type": "br_rg"},
-			map[string][]byte{"front": pngBytes(), "back": pngBytes()}),
+			map[string][]byte{"front": pngBytes(), "back": append(pngBytes(), 1)}),
 		map[string]string{"X-Identity-Operation-ID": opID})
 	if status != 201 || body["status"] != "document_saved" || body["document_bound"] != true {
 		t.Fatalf("documents: %d %v", status, body)
@@ -343,7 +386,7 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	if _, has := body["document_fields"]; has {
 		t.Fatalf("未带 HMAC 的操作仍不应回执字段: %v", body)
 	}
-	frontData, backData := pngBytes(), pngBytes()
+	frontData, backData := pngBytes(), append(pngBytes(), 1)
 	hmac := ComputeDocumentFieldsHMAC(g.server.Config.FaceWebhookKey,
 		g.server.Config.DefaultAPIKey, opID, userID, "br_rg", frontData, backData)
 	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents",
@@ -385,6 +428,16 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	if status != 400 {
 		t.Fatalf("back required: %d", status)
 	}
+	// 其他用户的同号证件 → 409 IDENTITY_DOCUMENT_ALREADY_RECORDED（idswyft 全平台指纹唯一）。
+	g.engine.docNumber = "123.456.789-0"
+	status, _ = g.do(t, http.MethodPost, "/api/v2/identities/documents",
+		buildForm(t, map[string]string{"user_id": "u2", "document_type": "br_rg"},
+			map[string][]byte{"front": frontData, "back": backData}),
+		map[string]string{})
+	if status != 409 {
+		t.Fatalf("duplicate document number: %d", status)
+	}
+	g.engine.docNumber = "987.654.321-0"
 
 	// 5. 会话：parent_origin 不同源 → 400；私有回调主机 → 400。
 	status, _ = g.do(t, http.MethodPost, "/api/v2/identities/sessions",
@@ -626,6 +679,8 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 
 	// 14. authenticate + 回调 + review_after_enrollment → prepare + saved 双回调。
 	enrollUser := "udpay-user-enroll"
+	// idswyft 证件号指纹为全平台唯一：为新用户换一个证件号，避免与前面用户撞 409。
+	g.engine.docNumber = "555.666.777-8"
 	status, _ = g.do(t, http.MethodPost, "/api/v2/identities/documents",
 		buildForm(t, map[string]string{"user_id": enrollUser, "document_type": "br_rg"},
 			map[string][]byte{"front": frontData, "back": backData}),

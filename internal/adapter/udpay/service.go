@@ -13,11 +13,12 @@ import (
 
 // Service 复刻 C# UdpayIdentityService（全部业务语义逐段对应）。
 type Service struct {
-	DB      *gorm.DB
-	Crypto  *Crypto
-	Engine  Engine
-	Webhook *WebhookClient
-	Config  Config
+	DB       *gorm.DB
+	Crypto   *Crypto
+	Engine   Engine
+	Webhook  *WebhookClient
+	Config   Config
+	Profiles *LegacyProfiles
 }
 
 // DocumentFields 复刻 C# DocumentFieldsDto，并补 CPay 需求的卡面 CPF。
@@ -107,87 +108,42 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		return nil, NewError("IDENTITY_DOCUMENT_FIELDS_UNREADABLE")
 	}
 
-	docNumberHash := SHA256HexString(caller.TenantID.String() + ":" + normalizedDocNumber)
-	var duplicate int64
-	// 证件号在租户内全局唯一：CPay 依赖跨账号重复返回 409 IDENTITY_DOCUMENT_ALREADY_RECORDED
-	// （映射 1033）。idswyft 更进一步是全平台唯一；这里收敛到租户内，避免影响其他业务方。
-	if err := s.DB.WithContext(ctx).Model(&IdentityProfile{}).
-		Where("tenant_id = ? AND document_number_hash = ?", caller.TenantID, docNumberHash).
-		Count(&duplicate).Error; err != nil || duplicate > 0 {
-		if err != nil {
-			return nil, NewError("IDENTITY_UNAVAILABLE")
-		}
+	fingerprint := IdswyftDocumentNumberFingerprint(s.Config.APIKeySecret, normalizedDocNumber)
+	if existing, findErr := s.Profiles.FindByFingerprint(ctx, fingerprint); findErr == nil && existing != nil {
 		return nil, NewError("IDENTITY_DOCUMENT_ALREADY_RECORDED")
+	} else if findErr != nil && !isDBNotFound(findErr) {
+		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 
 	now := time.Now().UTC()
-	var profile IdentityProfile
-	err := s.DB.WithContext(ctx).
-		Where("tenant_id = ? AND user_id = ?", caller.TenantID, userID).
-		Take(&profile).Error
+	row, findErr := s.Profiles.Find(ctx, caller.TenantID, userID)
 	switch {
-	case err == nil && profile.DocumentBound:
+	case findErr == nil && row.PassportDigest != nil:
 		return nil, NewError("IDENTITY_EXISTS")
-	case err != nil && !isDBNotFound(err):
+	case findErr != nil && !isDBNotFound(findErr):
 		return nil, NewError("IDENTITY_UNAVAILABLE")
+	}
+	if isDBNotFound(findErr) {
+		var preferredID *uuid.UUID
+		if operationID != nil {
+			preferredID = operationID
+		}
+		row, findErr = s.Profiles.Ensure(ctx, caller.TenantID, userID, preferredID)
+		if findErr != nil {
+			return nil, NewError("IDENTITY_UNAVAILABLE")
+		}
 	}
 
 	docFields := DocumentFields{FullName: strings.TrimSpace(extracted.FullName),
 		DocumentNumber: normalizedDocNumber, CPF: strings.TrimSpace(extracted.CPF)}
-	fieldsEnc, encErr := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(docFields)))
-	if encErr != nil {
-		return nil, NewError("IDENTITY_UNAVAILABLE")
+	binding := LegacyDocumentBinding{
+		DocumentType: documentType, Front: front, Back: back,
+		Digest:      IdswyftDocumentDigest(documentType, front, back),
+		Fingerprint: fingerprint, Fields: docFields,
 	}
-	embEnc, embErr := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(extracted.FaceEmbedding)))
-	if embErr != nil {
-		return nil, NewError("IDENTITY_UNAVAILABLE")
-	}
-
-	savedStatus := documentType
-	if documentType != "passport" {
-		savedStatus = "document_saved"
-	} else {
-		savedStatus = "passport_saved"
-	}
-
-	createProfile := isDBNotFound(err)
-	if createProfile {
-		// CPay 的补偿链要求首次建档的 profile_id 等于 operation_id，否则本地提交失败时
-		// 只能把回滚任务置为 blocked（service/identity_sync.go 的 profile_id != operation_id 分支）。
-		profileID := uuid.New()
-		if operationID != nil {
-			profileID = *operationID
-		}
-		profile = IdentityProfile{
-			ID: profileID, TenantID: caller.TenantID, UserID: userID,
-			Status: savedStatus, DocumentType: &documentType, DocumentBound: true,
-			DocumentNumberHash: &docNumberHash, DocumentFieldsEnc: &fieldsEnc,
-			DocumentFaceEmbeddingEnc: &embEnc, LifecycleRevision: 1,
-			CreatedAt: now, UpdatedAt: now,
-		}
-		if err := s.DB.WithContext(ctx).Create(&profile).Error; err != nil {
-			return nil, NewError("IDENTITY_UNAVAILABLE")
-		}
-	} else {
-		updates := map[string]any{
-			"document_type": documentType, "document_bound": true,
-			"document_number_hash": docNumberHash,
-			"document_fields_enc":  fieldsEnc, "document_face_embedding_enc": embEnc,
-			"lifecycle_revision": profile.LifecycleRevision + 1, "updated_at": now,
-		}
-		if !profile.FaceBound {
-			updates["status"] = savedStatus
-		}
-		if err := s.DB.WithContext(ctx).Model(&IdentityProfile{}).
-			Where("id = ?", profile.ID).Updates(updates).Error; err != nil {
-			return nil, NewError("IDENTITY_UNAVAILABLE")
-		}
-		profile.DocumentType = &documentType
-		profile.DocumentNumberHash = &docNumberHash
-		profile.LifecycleRevision++
-		if !profile.FaceBound {
-			profile.Status = savedStatus
-		}
+	row, bindErr := s.Profiles.BindDocument(ctx, row, binding)
+	if bindErr != nil {
+		return nil, bindErr
 	}
 
 	archivePhotos := []FacePhoto{
@@ -213,13 +169,13 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 	if includeFields {
 		responseFields = &docFields
 	}
-	fullResponse := profileResponse(&profile, responseFields, nil)
+	fullResponse := legacyProfileResponse(row, responseFields, nil)
 	if operationID != nil {
-		snapshotWithFields := profileResponse(&profile, &docFields, nil)
+		snapshotWithFields := legacyProfileResponse(row, &docFields, nil)
 		snapshotEnc, _ := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(snapshotWithFields)))
 		operation := IdentityOperation{
 			ID: uuid.New(), TenantID: caller.TenantID, OperationID: *operationID,
-			UserID: userID, ProfileID: profile.ID, ResponseSnapshotEnc: snapshotEnc, CreatedAt: now,
+			UserID: userID, ProfileID: row.ID, ResponseSnapshotEnc: snapshotEnc, CreatedAt: now,
 		}
 		if err := s.DB.WithContext(ctx).Create(&operation).Error; err != nil {
 			return nil, NewError("IDENTITY_UNAVAILABLE")
@@ -271,30 +227,36 @@ func emptyPreview() map[string]any {
 	return map[string]any{"full_name": "", "document_number": "", "cpf": ""}
 }
 
-// GetProfile 复刻 GetProfileAsync：内联全部人脸照片。
+// GetProfile 复刻 GetProfileAsync：直连 idswyft 档案并内联人脸照片。
 func (s *Service) GetProfile(ctx context.Context, tenantID uuid.UUID, userID string) (map[string]any, *APIError) {
-	profile, err := s.findProfile(ctx, tenantID, userID)
+	row, err := s.Profiles.Find(ctx, tenantID, userID)
 	if err != nil {
 		return nil, NewError("IDENTITY_NOT_FOUND")
 	}
-	photos := s.decryptPhotos(tenantID, profile.FacePhotosEnc)
-	return profileResponse(profile, nil, photos), nil
+	photos, photoErr := s.Profiles.OpenPhotos(row)
+	if photoErr != nil {
+		return nil, NewError("IDENTITY_UNAVAILABLE")
+	}
+	return legacyProfileResponse(row, nil, photos), nil
 }
 
 // GetPhotos 复刻 GetPhotosAsync。
 func (s *Service) GetPhotos(ctx context.Context, tenantID uuid.UUID, userID string) (map[string]any, *APIError) {
-	profile, err := s.findProfile(ctx, tenantID, userID)
+	row, err := s.Profiles.Find(ctx, tenantID, userID)
 	if err != nil {
 		return nil, NewError("IDENTITY_NOT_FOUND")
 	}
-	photos := s.decryptPhotos(tenantID, profile.FacePhotosEnc)
+	photos, photoErr := s.Profiles.OpenPhotos(row)
+	if photoErr != nil {
+		return nil, NewError("IDENTITY_UNAVAILABLE")
+	}
 	authenticatedAt := any(nil)
-	if profile.AuthenticatedAt != nil {
-		authenticatedAt = formatO(*profile.AuthenticatedAt)
+	if row.AuthenticatedAt != nil {
+		authenticatedAt = formatO(*row.AuthenticatedAt)
 	}
 	return map[string]any{
-		"profile_id": profile.ID.String(), "user_id": profile.UserID,
-		"authenticated_at": authenticatedAt, "face_photo_count": profile.FacePhotoCount,
+		"profile_id": row.ID.String(), "user_id": row.ExternalUserID,
+		"authenticated_at": authenticatedAt, "face_photo_count": len(photos),
 		"photos": photos,
 	}, nil
 }
@@ -350,54 +312,14 @@ func (s *Service) GetHistoryDetail(ctx context.Context, tenantID uuid.UUID, user
 	return map[string]any{"user_id": userID, "record": historyDTO(&row), "photos": photos}, nil
 }
 
-// UnlinkDocuments 复刻 UnlinkDocumentsAsync。
+// UnlinkDocuments 复刻 UnlinkDocumentsAsync：清空证件绑定并轮换生命周期版本。
 func (s *Service) UnlinkDocuments(ctx context.Context, tenantID uuid.UUID, userID string) *APIError {
-	profile, err := s.findProfile(ctx, tenantID, userID)
-	if err != nil {
-		return NewError("IDENTITY_NOT_FOUND")
-	}
-	status := profile.Status
-	if !profile.FaceBound {
-		status = "empty"
-	}
-	updates := map[string]any{
-		"document_bound": false, "document_type": nil, "document_number_hash": nil,
-		"document_fields_enc": nil, "document_face_embedding_enc": nil,
-		"status": status, "lifecycle_revision": profile.LifecycleRevision + 1,
-		"updated_at": time.Now().UTC(),
-	}
-	if dbErr := s.DB.WithContext(ctx).Model(&IdentityProfile{}).
-		Where("id = ?", profile.ID).Updates(updates).Error; dbErr != nil {
-		return NewError("IDENTITY_UNAVAILABLE")
-	}
-	return nil
+	return s.Profiles.UnlinkDocument(ctx, tenantID, userID)
 }
 
-// UnlinkFace 复刻 UnlinkFaceAsync。
+// UnlinkFace 复刻 UnlinkFaceAsync：清空人脸绑定并轮换生命周期版本。
 func (s *Service) UnlinkFace(ctx context.Context, tenantID uuid.UUID, userID string) *APIError {
-	profile, err := s.findProfile(ctx, tenantID, userID)
-	if err != nil {
-		return NewError("IDENTITY_NOT_FOUND")
-	}
-	status := "empty"
-	if profile.DocumentBound {
-		if profile.DocumentType != nil && *profile.DocumentType == "passport" {
-			status = "passport_saved"
-		} else {
-			status = "document_saved"
-		}
-	}
-	updates := map[string]any{
-		"face_bound": false, "face_embedding_enc": nil, "face_photos_enc": nil,
-		"face_photo_count": 0, "authenticated_at": nil,
-		"status": status, "lifecycle_revision": profile.LifecycleRevision + 1,
-		"updated_at": time.Now().UTC(),
-	}
-	if dbErr := s.DB.WithContext(ctx).Model(&IdentityProfile{}).
-		Where("id = ?", profile.ID).Updates(updates).Error; dbErr != nil {
-		return NewError("IDENTITY_UNAVAILABLE")
-	}
-	return nil
+	return s.Profiles.UnlinkFace(ctx, tenantID, userID)
 }
 
 // GetSessionCallbackStatus 复刻 GetSessionCallbackStatusAsync：最近事件 + 租约过期折算 failed。
@@ -445,12 +367,19 @@ func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 	if apiErr != nil {
 		return nil, "", apiErr
 	}
+	// 请求未带 callback_host 时回退 IDENTITY_FACE_WEBHOOK_HOST（idswyft 行为）；
+	// 容器运行时自动把回环主机改写为 host.docker.internal，使回调可达宿主。
+	effectiveCallbackHost := strings.TrimSpace(callbackHost)
+	if effectiveCallbackHost == "" {
+		effectiveCallbackHost = strings.TrimSpace(s.Config.FaceWebhookHost)
+	}
+	effectiveCallbackHost = RewriteLoopbackCallbackHost(effectiveCallbackHost, s.Config.InContainer)
 	var normalizedCallbackHost *string
-	if strings.TrimSpace(callbackHost) != "" {
+	if effectiveCallbackHost != "" {
 		if s.Config.FaceWebhookKey == "" {
 			return nil, "", NewError("IDENTITY_CALLBACK_NOT_CONFIGURED")
 		}
-		validated, invalidErr := ValidateCallbackHost(ctx, callbackHost)
+		validated, invalidErr := ValidateCallbackHost(ctx, effectiveCallbackHost, s.Config.FaceWebhookHost)
 		if invalidErr != nil {
 			return nil, "", invalidErr
 		}
@@ -458,31 +387,18 @@ func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 	}
 
 	now := time.Now().UTC()
-	var profile IdentityProfile
-	err := s.DB.WithContext(ctx).
-		Where("tenant_id = ? AND user_id = ?", tenantID, userID).
-		Take(&profile).Error
-	if mode == "authenticate" {
-		switch {
-		case err == nil && profile.FaceBound && profile.Status == "verified":
-			return nil, "", NewError("IDENTITY_ALREADY_AUTHENTICATED")
-		case err != nil && !isDBNotFound(err):
+	row, findErr := s.Profiles.Find(ctx, tenantID, userID)
+	switch {
+	case findErr == nil && mode == "authenticate" && row.AuthenticatedAt != nil:
+		return nil, "", NewError("IDENTITY_ALREADY_AUTHENTICATED")
+	case findErr == nil && mode == "verify" && row.AuthenticatedAt == nil:
+		return nil, "", NewError("IDENTITY_NOT_AUTHENTICATED")
+	case findErr != nil && !isDBNotFound(findErr):
+		return nil, "", NewError("IDENTITY_UNAVAILABLE")
+	case isDBNotFound(findErr):
+		row, findErr = s.Profiles.Ensure(ctx, tenantID, userID, nil)
+		if findErr != nil {
 			return nil, "", NewError("IDENTITY_UNAVAILABLE")
-		case isDBNotFound(err):
-			profile = IdentityProfile{
-				ID: uuid.New(), TenantID: tenantID, UserID: userID, Status: "empty",
-				LifecycleRevision: 1, CreatedAt: now, UpdatedAt: now,
-			}
-			if createErr := s.DB.WithContext(ctx).Create(&profile).Error; createErr != nil {
-				return nil, "", NewError("IDENTITY_UNAVAILABLE")
-			}
-		}
-	} else {
-		if err != nil {
-			return nil, "", NewError("IDENTITY_NOT_FOUND")
-		}
-		if !profile.FaceBound || profile.Status != "verified" {
-			return nil, "", NewError("IDENTITY_NOT_AUTHENTICATED")
 		}
 	}
 
@@ -491,9 +407,9 @@ func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 		return nil, "", NewError("INTERNAL_ERROR")
 	}
 	session := EmbedSession{
-		ID: uuid.New(), TenantID: tenantID, ProfileID: profile.ID, UserID: userID,
+		ID: uuid.New(), TenantID: tenantID, ProfileID: row.ID, UserID: userID,
 		Mode: mode, TokenHash: SHA256HexString(rawToken), ParentOrigin: normalizedParentOrigin,
-		CallbackHost: normalizedCallbackHost, ProfileRevision: profile.LifecycleRevision,
+		CallbackHost: normalizedCallbackHost, ProfileRevisionUUID: legacyRevision(row),
 		Status: "active", ExpiresAt: now.Add(s.Config.EmbedSessionTTLClamped()), CreatedAt: now,
 	}
 	if createErr := s.DB.WithContext(ctx).Create(&session).Error; createErr != nil {

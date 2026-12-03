@@ -25,3 +25,16 @@
 .mimosa/
 deploy/*.env
 !deploy/*.env.example
+
+# 本地/测试环境密钥文件（勿提交）
+.env.prod
+.env.*.local
+
+# 测试环境密钥文件（勿提交）
+.env.test
+
+# 本地 env 备份
+deploy/*.env.bak
+
+# 含证件样本的本地测试报告
+测试报告-*.md

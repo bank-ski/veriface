@@ -92,16 +92,13 @@ func SHA256Hex(data []byte) string {
 
 func SHA256HexString(text string) string { return SHA256Hex([]byte(text)) }
 
-// ComputeDocumentFieldsHMAC 复刻 C#：HMAC-SHA256(webhookKey,
-// "identity-document-fields:v1\0 apiKey\0 opId\0 userId\0 docType\0 sha256(front)\0 sha256(back|空)")。
+// ComputeDocumentFieldsHMAC 复刻 idswyft/C# 契约：HMAC-SHA256(webhookKey,
+// "identity-document-fields:v1\0 apiKey\0 opId\0 userId\0 docType\0 sha256(front)\0 sha256(back)")。
+// 无反面时 back 按空字节参与哈希（sha256(空)），不是空字符串。
 func ComputeDocumentFieldsHMAC(webhookKey, apiKey, operationID, userID, documentType string, front, back []byte) string {
-	backHash := ""
-	if len(back) > 0 {
-		backHash = SHA256Hex(back)
-	}
 	message := strings.Join([]string{
 		"identity-document-fields:v1", apiKey, operationID, userID, documentType,
-		SHA256Hex(front), backHash,
+		SHA256Hex(front), SHA256Hex(back),
 	}, "\x00")
 	mac := hmac.New(sha256.New, []byte(webhookKey))
 	mac.Write([]byte(message))
