@@ -16,10 +16,16 @@
 | UD Pay 后端 | 调用 `/api/v2/identities/*`，携带 `X-API-Key` |
 | 适配层 | `cmd/udpay` + `internal/adapter/udpay`，独立部署 |
 | 引擎 | `CoreEngine`（进程内 face + ocr），无远端引擎模式 |
-| 存储 | PostgreSQL `udpay` schema |
+| 存储 | 复用 idswyft 库：档案在 `public.identity_profiles`（IDSW 信封），会话/历史/回调在 `udpay` schema |
 | 回调目标 | 业务方 HTTPS 端点【外部】 |
 
-前置：Postgres 可用；`DATABASE_URL`、`ENCRYPTION_KEY`、鉴权配置就绪；OCR 后端 18499 可用。
+前置：现有 idswyft PostgreSQL 可用（`DATABASE_URL`）；`ENCRYPTION_KEY`（必要时
+`ENCRYPTION_KEY_PREVIOUS`）、`API_KEY_SECRET`、鉴权配置就绪（默认 `static`，
+`DEFAULT_TENANT_ID` = CPay Key 所属 `developer_id`）；OCR 后端 18499 可用。
+
+档案直接原地复用 idswyft `identity_profiles`：证件图/字段/认证照沿用 IDSW 信封，
+证件号指纹沿用 `API_KEY_SECRET` 口径，生命周期版本沿用 UUID；不落人脸向量，
+认证时解密证件照/认证照实时抽嵌入比对。存量档案无需迁移，回滚 idswyft 也能读。
 
 ## 建档流程
 
@@ -167,11 +173,15 @@ UDPay 专属映射留在适配器内：`document_type` → OCR 字段、证件�
 | CoreEngine 映射 | `internal/adapter/udpay/engine_core.go` |
 | 数据模型 | `internal/adapter/udpay/model.go` |
 | 加密与规范化 | `internal/adapter/udpay/crypto.go` |
+| idswyft 直连档案（IDSW 加解密、指纹、版本） | `internal/adapter/udpay/idswyft_legacy.go`、`internal/adapter/udpay/legacy_store.go` |
 | 回调投递 | `internal/adapter/udpay/webhook.go` |
 | 集成测试 | `internal/adapter/udpay/integration_test.go`（`UDPAY_TEST_URL` 启用） |
 
 ## 实现风险
 
+- 与 idswyft 共享档案表：本服务不得用 AutoMigrate 修改 `public.identity_profiles`，
+  字段/约束以 idswyft 迁移为准；IDSW 格式和指纹口径必须保持兼容；
+- 旧 idswyft 认证明细历史暂不在 `/history` 展示；"全库人脸重复录入"检查未实现（仅证件号指纹唯一）；
 - 真实引擎只验证了建档；capture/authenticate 仍需真实活体数据联调；
 - 相似度/欧氏距离双阈值需按真实人群校准；
 - 回调依赖业务方网络与 TLS，重试与租约需观察；

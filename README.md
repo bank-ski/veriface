@@ -298,10 +298,12 @@ curl -s -X POST http://127.0.0.1:8092/liveness \
 的 Go 复刻），业务契约保持不变：
 
 - 13 个 `/api/v2/identities/*` 端点（含 `documents/preview` 预识别）、抓拍会话、face-kyc 双向回调
-- 独立 `udpay` schema：身份档案、操作、抓拍会话、历史、回调事件
-- X-API-Key 鉴权（`platform` / `static` / `hybrid`），证件号租户内唯一
-- AES-256-GCM 加密证件字段、人脸嵌入与照片；租户密钥 HMAC 派生
-- 引擎经 HTTP 复用：比对与活体由本项目 face-server 提供
+- 档案直连复用 idswyft：原地读写 `public.identity_profiles`（IDSW 信封 + `ENCRYPTION_KEY`），
+  存量档案无需迁移，udpay/idswyft 双方可互读；会话/历史/回调事件在 `udpay` schema
+- X-API-Key 鉴权（`static` 默认，保留 `platform` / `hybrid`）；证件号沿用 idswyft 指纹口径，
+  全平台唯一
+- 人脸向量不落库：认证时解密证件照/认证照实时抽嵌入比对（idswyft 行为）
+- 引擎固定为进程内 `CoreEngine`：ONNX 人脸 + MiniCPM-OCR
 
 ### 依赖与启动
 
@@ -312,8 +314,11 @@ cp deploy/udpay.env.example deploy/udpay.env   # 填 DATABASE_URL / 密钥
 ./scripts/start_udpay.sh                       # 适配层，默认 127.0.0.1:8095
 ```
 
-首次启动会创建 `udpay` schema 并 AutoMigrate（`UDPAY_AUTO_MIGRATE=1`）。
-开发建议用 `UDPAY_API_KEY_AUTH_MODE=static` + `DEFAULT_API_KEY` / `DEFAULT_TENANT_ID`。
+首次启动会创建 `udpay` schema 并 AutoMigrate（`UDPAY_AUTO_MIGRATE=1`）；
+`public.identity_profiles` 由 idswyft 迁移负责创建，本服务不会重建它。
+`DATABASE_URL` 指向现有 idswyft 数据库；默认鉴权 `static`（`DEFAULT_API_KEY` +
+`DEFAULT_TENANT_ID`，后者等于 CPay 调用 Key 所属的 idswyft `developer_id`）；
+直连档案还要求 `API_KEY_SECRET`（证件号指纹口径），读取旧档案可配 `ENCRYPTION_KEY_PREVIOUS`。
 适配器固定使用进程内 `CoreEngine`，只需保证 OCR 后端（18499）在跑。
 
 ### 身份引擎
@@ -350,28 +355,35 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... dbname=... sslmode=disable" \
 
 仓库提供三份镜像定义：
 
-| 镜像 | 内容 | 端口 |
-| --- | --- | --- |
-| `veriface-app` | `udpay` + `face-server` + `a2a-server` + 人脸 ONNX + 采集页 | 8095（Compose 用 3001） |
-| `veriface-ocr` | `llama-server` + OCR 工作台 | 18499 |
-| `veriface-ocr-models` | 两个 GGUF 模型的数据镜像 | — |
+| 镜像/发布名 | 对应 idswyft 组件 | 内容 | 端口 |
+| --- | --- | --- | --- |
+| `idswyft-api`（bfnew）/ `idswyft:api-<TAG>-amd64`（K8s） | api | `udpay` + `face-server` + `a2a-server` + 人脸 ONNX + 采集页 | 3001 |
+| `idswyft-engine`（bfnew）/ `idswyft:engine-<TAG>-amd64`（K8s） | engine | `llama-server` + OCR 工作台 | 18499 |
+| `idswyft-engine-models`（bfnew）/ `idswyft:engine-models-<TAG>-amd64`（K8s） | 新增 | 两个 GGUF 模型的数据镜像 | — |
 
 本地 arm64 测试：
 
 ```bash
 bash scripts/build_local_arm64.sh local
+cp deploy/docker.env.example .env   # 填外部 PostgreSQL 的 DATABASE_URL
 docker compose up -d
-curl http://127.0.0.1:3001/health/live
+curl http://127.0.0.1:3001/health/ready
 ```
 
-bfnew amd64 推送：
+镜像不含数据库：`DATABASE_URL` 必须指向外部 PostgreSQL。Docker Desktop 用
+`host.docker.internal`，K8s 用 Service DNS；详见
+[功能/06-容器化镜像](docs/功能/06-容器化镜像.md)。
+
+amd64 推送（镜像名沿用 idswyft，现网只改 tag）：
 
 ```bash
+# bfnew 通道：idswyft-api / idswyft-engine / idswyft-engine-models
 bash scripts/docker-build-app-amd64.sh <TAG>
+# K8s 通道（tar.gz + sha256，推 udpay-registry）：idswyft:api|engine|engine-models-<TAG>-amd64
+bash scripts/deply_all.sh <TAG>
 ```
 
-> 正确脚本名为 `scripts/docker-build-*-amd64.sh`；完整说明见
-> [功能/06-容器化镜像](docs/功能/06-容器化镜像.md)。
+> 完整说明见 [功能/06-容器化镜像](docs/功能/06-容器化镜像.md)。
 
 ## 架构：核心库 / 薄 API / 自包含适配器
 
