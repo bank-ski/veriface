@@ -1,21 +1,4 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-veriface}
-      POSTGRES_USER: ${POSTGRES_USER:-veriface}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-veriface}
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-veriface} -d ${POSTGRES_DB:-veriface}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    ports:
-      - "${POSTGRES_PORT:-15432}:5432"
-
   # 一次性把 OCR 模型从数据镜像复制到共享卷，后续 OCR/face 复用。
   ocr-models:
     image: ${VERIFACE_OCR_MODELS_IMAGE:-veriface-ocr-models:local}
@@ -38,26 +21,33 @@ services:
   app:
     image: ${VERIFACE_APP_IMAGE:-veriface-app:local}
     restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-      ocr:
-        condition: service_healthy
+    # 镜像不含数据库；必须从环境变量传入外部 PostgreSQL。
+    # macOS/Windows Docker Desktop 用 host.docker.internal；Linux 由 extra_hosts 映射。
     environment:
-      UDPAY_ADDR: ":3001"
-      DATABASE_URL: "postgresql://${POSTGRES_USER:-veriface}:${POSTGRES_PASSWORD:-veriface}@postgres:5432/${POSTGRES_DB:-veriface}?sslmode=disable"
+      PORT: "3001"
+      DATABASE_URL: "${DATABASE_URL:?DATABASE_URL is required, e.g. postgresql://user:pass@host.docker.internal:5432/veriface?sslmode=disable}"
       FACE_MODEL_DIR: "/app/models/face"
       OCR_BASE_URL: "http://ocr:18499/v1"
       UDPAY_STATIC_DIR: "/app/web/identity-face/dist"
-      UDPAY_AUTO_MIGRATE: "1"
+      UDPAY_AUTO_MIGRATE: "${UDPAY_AUTO_MIGRATE:-1}"
       FRONTEND_URL: "${FRONTEND_URL:-http://localhost:3001}"
-      UDPAY_API_KEY_AUTH_MODE: "${UDPAY_API_KEY_AUTH_MODE:-platform}"
+      UDPAY_API_KEY_AUTH_MODE: "${UDPAY_API_KEY_AUTH_MODE:-static}"
       DEFAULT_API_KEY: "${DEFAULT_API_KEY:-}"
       DEFAULT_TENANT_ID: "${DEFAULT_TENANT_ID:-}"
       ENCRYPTION_KEY: "${ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef}"
-      SECURITY_API_KEY_SECRET: "${SECURITY_API_KEY_SECRET:-local-dev-api-key-secret}"
+      ENCRYPTION_KEY_PREVIOUS: "${ENCRYPTION_KEY_PREVIOUS:-}"
+      # idswyft 证件号指纹口径；直连 idswyft 档案时必填
+      API_KEY_SECRET: "${API_KEY_SECRET:-local-dev-api-key-secret-32chars}"
       IDENTITY_FACE_WEBHOOK_API_KEY: "${IDENTITY_FACE_WEBHOOK_API_KEY:-}"
-      UDPAY_CORS_ALLOW_ORIGINS: "${UDPAY_CORS_ALLOW_ORIGINS:-}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
+      RATE_LIMIT_ENABLED: "${RATE_LIMIT_ENABLED:-}"
+      # 直接复用 idswyft 变量名（启动日志显示生效来源）
+      IDENTITY_FACE_WEBHOOK_HOST: "${IDENTITY_FACE_WEBHOOK_HOST:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      ocr:
+        condition: service_healthy
     ports:
       - "${VERIFACE_HTTP_PORT:-3001}:3001"
 
@@ -100,5 +90,4 @@ services:
       - "${A2A_PORT:-8090}:8090"
 
 volumes:
-  pgdata:
   ocr_models:

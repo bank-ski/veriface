@@ -10,7 +10,7 @@
 #   docker buildx build --platform linux/arm64 --load -f Dockerfile.app -t veriface-app:local .
 # 构建（bfnew amd64）：
 #   docker buildx build --platform linux/amd64 --push -f Dockerfile.app \
-#     -t bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-app:<TAG> .
+#     -t bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/idswyft-api:<TAG> .
 
 # ── 采集页前端 ─────────────────────────────────────
 FROM node:22-bookworm-slim AS frontend
@@ -25,6 +25,9 @@ RUN cd web/identity-face && npm run build
 
 # ── Go 二进制（CGO + 项目内 ONNX 头文件） ──────────
 FROM golang:1.27.4-bookworm AS build
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_DATE=unknown
 RUN apt-get update && apt-get install -y --no-install-recommends \
       gcc libc6-dev ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -34,7 +37,9 @@ COPY third_party ./third_party
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/udpay ./cmd/udpay \
+RUN CGO_ENABLED=1 go build -trimpath \
+      -ldflags="-s -w -X main.buildVersion=${VERSION} -X main.buildRevision=${REVISION}" \
+      -o /out/udpay ./cmd/udpay \
  && CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/face-server ./cmd/face-server \
  && CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/a2a-server ./cmd/a2a-server
 
@@ -47,6 +52,16 @@ RUN python -m pip install --no-cache-dir --target=/opt/onnxruntime onnxruntime==
 
 # ── 运行镜像（纯 Debian，无 Python） ────────────────
 FROM debian:bookworm-slim AS runtime
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="veriface-app" \
+      org.opencontainers.image.description="UDPay identity adapter, face ONNX engine and identity capture page" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="https://github.com/bambuo/veriface" \
+      org.opencontainers.image.licenses="MIT"
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libgomp1 libstdc++6 ca-certificates tzdata wget \
     && rm -rf /var/lib/apt/lists/*
@@ -64,12 +79,12 @@ RUN chown -R app:app /app
 ENV ORT_LIB_PATH=/opt/onnxruntime \
     FACE_MODEL_DIR=/app/models/face \
     UDPAY_STATIC_DIR=/app/web/identity-face/dist \
-    UDPAY_ADDR=:8095 \
+    PORT=3001 \
     OCR_BASE_URL=http://ocr:18499/v1
 
-EXPOSE 8095 8092 8090
+EXPOSE 3001 8092 8090
 USER app
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-  CMD wget -qO- "http://127.0.0.1:${UDPAY_ADDR##*:}/health/live" || exit 1
+  CMD p="${PORT:-3001}"; p="${p##*:}"; wget -qO- "http://127.0.0.1:${p}/health/live" || exit 1
 
 ENTRYPOINT ["/app/bin/udpay"]

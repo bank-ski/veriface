@@ -5,8 +5,18 @@
 # 构建：
 #   docker buildx build --platform linux/arm64 --load -f Dockerfile.ocr -t veriface-ocr:local .
 #   docker buildx build --platform linux/amd64 --push -f Dockerfile.ocr \
-#     -t bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-ocr:<TAG> .
+#     -t bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/idswyft-engine:<TAG> .
 FROM ghcr.io/ggml-org/llama.cpp:server
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="veriface-ocr" \
+      org.opencontainers.image.description="MiniCPM-OCR llama.cpp server" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="https://github.com/bambuo/veriface" \
+      org.opencontainers.image.licenses="MIT"
 
 # 官方镜像没有 wget；从 busybox 复制静态二进制供 compose/k8s 健康检查。
 COPY --from=busybox:1.36 /bin/wget /usr/local/bin/wget

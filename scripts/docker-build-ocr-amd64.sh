@@ -6,8 +6,12 @@ set -euo pipefail
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TAG="${1:?TAG is required}"
 REGISTRY="${REGISTRY:-bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew}"
-IMAGE="${IMAGE:-${REGISTRY}/veriface-ocr:${TAG}}"
+IMAGE="${IMAGE:-${REGISTRY}/idswyft-engine:${TAG}}"
+
+REVISION="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 docker buildx build --platform linux/amd64 --progress=plain --push \
+  --build-arg VERSION="${TAG}" --build-arg REVISION="${REVISION}" --build-arg BUILD_DATE="${BUILD_DATE}" \
   -f Dockerfile.ocr -t "${IMAGE}" .
 printf 'pushed %s\n' "${IMAGE}"

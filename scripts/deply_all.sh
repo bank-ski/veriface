@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# 构建 veriface-app / veriface-ocr / veriface-ocr-models 三个 amd64 镜像，
-# 输出 tar.gz + sha256 并推送到 bfnew registry。
+# 构建 udpay 适配层（app）/ OCR（engine）/ OCR 模型数据三个 amd64 镜像，
+# 输出 tar.gz + sha256 并推送到 udpay registry。
+# 镜像/tag 沿用 idswyft 的 K8s 通道：<registry>/idswyft:<service>-<TAG>-amd64，
+# 现网 Deployment 只改版本号即可替换。
 # 用法：bash scripts/deply_all.sh [TAG]
 #
-# 首次先：docker login bfnew-registry.us-east-1.cr.aliyuncs.com
+# 首次先：docker login udpay-registry.us-east-1.cr.aliyuncs.com
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,9 +16,12 @@ if [[ ! $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,111}$ ]]; then
   exit 2
 fi
 
-REGISTRY="${REGISTRY:-bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew}"
+REGISTRY="${REGISTRY:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay}"
+REPOSITORY="${REPOSITORY:-idswyft}"
 PLATFORM="linux/amd64"
 RELEASE_DIR="${RELEASE_DIR:-${PWD}/.deploy-release}"
+REVISION="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 mkdir -p "${RELEASE_DIR}"
 if command -v sha256sum >/dev/null 2>&1; then
   SHA256=(sha256sum)
@@ -29,19 +34,26 @@ declare -A DOCKERFILE=(
   [ocr]="Dockerfile.ocr"
   [ocr-models]="Dockerfile.ocr-models"
 )
+# idswyft K8s 通道的服务名：api / engine / engine-models。
+declare -A SERVICETAG=(
+  [app]="api"
+  [ocr]="engine"
+  [ocr-models]="engine-models"
+)
 
 for service in app ocr ocr-models; do
-  image="${REGISTRY}/veriface-${service}:${TAG}"
+  image="${REGISTRY}/${REPOSITORY}:${SERVICETAG[$service]}-${TAG}-amd64"
   printf '\nBuilding %s (%s)\n' "${image}" "${PLATFORM}"
   docker buildx build --platform "${PLATFORM}" --load --progress=plain \
+    --build-arg VERSION="${TAG}" --build-arg REVISION="${REVISION}" --build-arg BUILD_DATE="${BUILD_DATE}" \
     -f "${DOCKERFILE[$service]}" -t "${image}" .
   actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${image}")
   [[ $actual == "${PLATFORM}" ]] || { printf 'Expected %s, got %s\n' "${PLATFORM}" "${actual}" >&2; exit 1; }
 done
 
 for service in app ocr ocr-models; do
-  image="${REGISTRY}/veriface-${service}:${TAG}"
-  archive="udpay-veriface-${service}-${TAG}-amd64.tar.gz"
+  image="${REGISTRY}/${REPOSITORY}:${SERVICETAG[$service]}-${TAG}-amd64"
+  archive="udpay-${REPOSITORY}-${SERVICETAG[$service]}-${TAG}-amd64.tar.gz"
   printf '\nPackaging %s\n' "${image}"
   docker image save --platform "${PLATFORM}" "${image}" | gzip -1 > "${RELEASE_DIR}/${archive}.partial"
   gzip -t "${RELEASE_DIR}/${archive}.partial"
@@ -50,7 +62,7 @@ for service in app ocr ocr-models; do
 done
 
 for service in app ocr ocr-models; do
-  image="${REGISTRY}/veriface-${service}:${TAG}"
+  image="${REGISTRY}/${REPOSITORY}:${SERVICETAG[$service]}-${TAG}-amd64"
   printf '\nPushing %s\n' "${image}"
   docker push "${image}"
 done
