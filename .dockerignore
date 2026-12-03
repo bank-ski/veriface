@@ -1,0 +1,17 @@
+.git
+.github
+bin
+testdata
+*.log
+results_*.json
+.DS_Store
+.idea
+.openidea
+.mimosa
+web/identity-face/node_modules
+web/shared/node_modules
+web/identity-face/dist
+web/shared/dist
+deploy/*.env
+!deploy/*.env.example
+models/*.gguf

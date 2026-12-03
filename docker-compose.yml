@@ -1,0 +1,104 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-veriface}
+      POSTGRES_USER: ${POSTGRES_USER:-veriface}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-veriface}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-veriface} -d ${POSTGRES_DB:-veriface}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_PORT:-15432}:5432"
+
+  # 一次性把 OCR 模型从数据镜像复制到共享卷，后续 OCR/face 复用。
+  ocr-models:
+    image: ${VERIFACE_OCR_MODELS_IMAGE:-veriface-ocr-models:local}
+    command: ["sh", "-c", "cp -a /models/. /target/"]
+    volumes:
+      - ocr_models:/target
+    restart: "no"
+
+  ocr:
+    image: ${VERIFACE_OCR_IMAGE:-veriface-ocr:local}
+    restart: unless-stopped
+    depends_on:
+      ocr-models:
+        condition: service_completed_successfully
+    volumes:
+      - ocr_models:/models:ro
+    ports:
+      - "${OCR_PORT:-18499}:18499"
+
+  app:
+    image: ${VERIFACE_APP_IMAGE:-veriface-app:local}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ocr:
+        condition: service_healthy
+    environment:
+      UDPAY_ADDR: ":3001"
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-veriface}:${POSTGRES_PASSWORD:-veriface}@postgres:5432/${POSTGRES_DB:-veriface}?sslmode=disable"
+      FACE_MODEL_DIR: "/app/models/face"
+      OCR_BASE_URL: "http://ocr:18499/v1"
+      UDPAY_STATIC_DIR: "/app/web/identity-face/dist"
+      UDPAY_AUTO_MIGRATE: "1"
+      FRONTEND_URL: "${FRONTEND_URL:-http://localhost:3001}"
+      UDPAY_API_KEY_AUTH_MODE: "${UDPAY_API_KEY_AUTH_MODE:-platform}"
+      DEFAULT_API_KEY: "${DEFAULT_API_KEY:-}"
+      DEFAULT_TENANT_ID: "${DEFAULT_TENANT_ID:-}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef}"
+      SECURITY_API_KEY_SECRET: "${SECURITY_API_KEY_SECRET:-local-dev-api-key-secret}"
+      IDENTITY_FACE_WEBHOOK_API_KEY: "${IDENTITY_FACE_WEBHOOK_API_KEY:-}"
+      UDPAY_CORS_ALLOW_ORIGINS: "${UDPAY_CORS_ALLOW_ORIGINS:-}"
+    ports:
+      - "${VERIFACE_HTTP_PORT:-3001}:3001"
+
+  # 可选：人脸 HTTP 服务（udpay 已内置 CoreEngine，默认不需要）
+  face:
+    profiles: ["face"]
+    image: ${VERIFACE_APP_IMAGE:-veriface-app:local}
+    restart: unless-stopped
+    depends_on:
+      ocr:
+        condition: service_healthy
+    entrypoint: ["/app/bin/face-server"]
+    command:
+      - "-listen"
+      - "0.0.0.0:8092"
+      - "-model-dir"
+      - "/app/models/face"
+      - "-ocr-url"
+      - "http://ocr:18499/v1"
+      - "-web-dir"
+      - "/app/web/face"
+    ports:
+      - "${FACE_PORT:-8092}:8092"
+
+  # 可选：A2A 智能体
+  a2a:
+    profiles: ["a2a"]
+    image: ${VERIFACE_APP_IMAGE:-veriface-app:local}
+    restart: unless-stopped
+    depends_on:
+      ocr:
+        condition: service_healthy
+    entrypoint: ["/app/bin/a2a-server"]
+    command:
+      - "-listen"
+      - "0.0.0.0:8090"
+      - "-ocr-url"
+      - "http://ocr:18499/v1"
+    ports:
+      - "${A2A_PORT:-8090}:8090"
+
+volumes:
+  pgdata:
+  ocr_models:
