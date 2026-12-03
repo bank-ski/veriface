@@ -80,9 +80,123 @@ func TestKIEPrompt(t *testing.T) {
 	}
 }
 
+func TestLayoutPrompt(t *testing.T) {
+	// 每个版式一个独立文件；字段集复用基础预设。
+	versions := map[string]string{
+		"br_cin_2022":   "br_cin",
+		"br_rg_sp_1983": "br_rg",
+		"br_rg_2018":    "br_rg",
+		"br_cnh_2025":   "br_cnh",
+	}
+	for version, base := range versions {
+		prompt, ok := LayoutPrompt(version)
+		if !ok {
+			t.Fatalf("LayoutPrompt(%q) missing", version)
+		}
+		for _, field := range PresetFields[base] {
+			if !strings.Contains(prompt, `"`+field+`"`) {
+				t.Fatalf("%s layout prompt missing field %q", version, field)
+			}
+		}
+		for _, want := range []string{"Extract the", "JSON object", `"###"`} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("%s layout prompt missing %q", version, want)
+			}
+		}
+	}
+	// 旧 API 模式继续工作，并映射到明确版本。
+	for alias, version := range map[string]string{
+		"br_cin": "br_cin_2022",
+		"br_rg":  "br_rg_sp_1983",
+		"br_cnh": "br_cnh_2025",
+	} {
+		want, _ := LayoutPrompt(version)
+		got, ok := LayoutPrompt(alias)
+		if !ok || got != want {
+			t.Fatalf("LayoutPrompt(%q) must equal %q", alias, version)
+		}
+	}
+	// 没有版式文件的预设继续走通用 KIE 模板。
+	for _, documentType := range []string{"passport", "national_id", "cn_resident_id", "../prompts/br_cin_2022"} {
+		if _, ok := LayoutPrompt(documentType); ok {
+			t.Fatalf("LayoutPrompt(%q) should not exist", documentType)
+		}
+	}
+}
+
+func TestPromptForPresetUsesLayout(t *testing.T) {
+	for _, documentType := range []string{
+		"br_cin", "br_rg", "br_cnh",
+		"br_cin_2022", "br_rg_sp_1983", "br_rg_2018", "br_cnh_2025",
+	} {
+		want, ok := LayoutPrompt(documentType)
+		if !ok {
+			t.Fatalf("LayoutPrompt(%q) missing", documentType)
+		}
+		got, isKIE := PromptFor(documentType, "")
+		if !isKIE || got != want {
+			t.Fatalf("PromptFor(%q) must use layout prompt", documentType)
+		}
+	}
+}
+
+func TestParseJSONObjectRepairsInvalidUnicode(t *testing.T) {
+	// 模型把 "ÇA" 写成 "\u CA"：坏转义不能拖垮整个对象。
+	got := ParseJSONObject(`{"name":"MARIA DE FRAN\u CA TESTE","cpf":"52998224725"}`)
+	if got == nil || got["cpf"] != "52998224725" {
+		t.Fatalf("invalid escape lost fields: %v", got)
+	}
+	valid := ParseJSONObject(`{"name":"FRAN\u00c7A"}`)
+	if valid == nil || valid["name"] != "FRANÇA" {
+		t.Fatalf("valid escape changed: %v", valid)
+	}
+}
+
+func TestNormalizeCPF(t *testing.T) {
+	cases := map[string]string{
+		"529982247/25":     "52998224725",
+		"529.982.247-25":   "52998224725",
+		"52998224725":      "52998224725",
+		" 529.982.247-25 ": "52998224725",
+		"529 982 247 25":   "52998224725",
+		"###":              "###",
+		"":                 "",
+		"529.982.247-25 x": "52998224725x",
+	}
+	for raw, want := range cases {
+		if got := NormalizeCPF(raw); got != want {
+			t.Fatalf("NormalizeCPF(%q) = %q want %q", raw, got, want)
+		}
+	}
+}
+
+func TestNormalizeRG(t *testing.T) {
+	if got := NormalizeRG("41.524.005-0"); got != "415240050" {
+		t.Fatalf("NormalizeRG = %q", got)
+	}
+}
+
+func TestValidateRG(t *testing.T) {
+	for _, valid := range []string{"41.524.005-0", "50.523.451-8", "12.345.678-9", "12345678X"} {
+		if !ValidateRG(valid) {
+			t.Fatalf("valid RG %q rejected", valid)
+		}
+	}
+	// 前导州级控制号、手写号、过短号码都不是 RG。
+	for _, invalid := range []string{"8600-9", "8400-4", "7637737A", "123"} {
+		if ValidateRG(invalid) {
+			t.Fatalf("invalid RG %q accepted", invalid)
+		}
+	}
+}
+
 func TestValidateCPF(t *testing.T) {
-	if !ValidateCPF("126.341.446-01") {
+	if !ValidateCPF("529.982.247-25") {
 		t.Fatal("valid CPF rejected")
+	}
+	// 1983 SP RG prints the CPF with a slash: the same 11 digits must validate.
+	if !ValidateCPF("529982247/25") {
+		t.Fatal("slash-format CPF rejected")
 	}
 	if ValidateCPF("111.111.111-11") || ValidateCPF("123.456.789-00") || ValidateCPF("123") {
 		t.Fatal("invalid CPF accepted")

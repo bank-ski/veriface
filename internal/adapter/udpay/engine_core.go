@@ -39,9 +39,13 @@ type coreExtraction struct {
 // 不分国家/版式路由（模型直接读图）。字段集统一由 internal/core/ocr 维护。
 func (e *CoreEngine) readFields(ctx context.Context, documentType string, front []byte) (*coreExtraction, error) {
 	fields := ocr.DocumentPreset(documentType)
+	prompt := ocr.KIEPrompt(fields)
+	if layout, ok := ocr.LayoutPrompt(documentType); ok {
+		prompt = layout
+	}
 	// 请求时用 response_format(json_schema) 约束输出：键集固定、必须是合法 JSON，
 	// 缺失项仍按提示词要求填 "###"。
-	result, err := e.OCR.ChatJSON(ctx, front, ocr.KIEPrompt(fields), coreKIEMaxTokens, fields)
+	result, err := e.OCR.ChatJSON(ctx, front, prompt, coreKIEMaxTokens, fields)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +68,7 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 	case "passport":
 		out.docNumber = coreField(parsed, "passport_number")
 	case "br_cin":
-		out.docNumber = coreField(parsed, "cpf")
+		out.docNumber = validCPFValue(coreField(parsed, "cpf"))
 	case "br_rg":
 		out.docNumber = coreField(parsed, "rg_number")
 	case "br_cnh":
@@ -340,21 +344,14 @@ func coreCPF(fields map[string]any) string {
 	return validCPFValue(coreField(fields, "cpf"))
 }
 
-// validCPFValue 是 coreCPF 的纯值版本：校验位通过返回 11 位纯数字，否则空串。
+// validCPFValue 是 coreCPF 的纯值版本：去掉版式分隔符后校验位通过返回 11 位
+// 纯数字，否则空串。
 func validCPFValue(raw string) string {
-	if raw == "" || !ocr.ValidateCPF(raw) {
+	normalized := ocr.NormalizeCPF(raw)
+	if normalized == "" || normalized == "###" || !ocr.ValidateCPF(normalized) {
 		return ""
 	}
-	digits := make([]byte, 0, 11)
-	for i := 0; i < len(raw); i++ {
-		if raw[i] >= '0' && raw[i] <= '9' {
-			digits = append(digits, raw[i])
-		}
-	}
-	if len(digits) != 11 {
-		return ""
-	}
-	return string(digits)
+	return normalized
 }
 
 func coreField(fields map[string]any, keys ...string) string {

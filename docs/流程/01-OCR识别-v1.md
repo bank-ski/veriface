@@ -24,7 +24,7 @@ llama-server、face-server `/ocr` 代理、A2A/CLI 调用。
 flowchart TD
     A["图片 + 模式"] --> B{"模式"}
     B -->|text/table/formula/seal/chart| C["官方固定提示词"]
-    B -->|br_cin/br_rg/br_cnh| D["预设字段 → KIE 模板"]
+    B -->|br_cin/br_rg/br_cnh| D["版式提示词<br/>（无版式文件时回退 KIE 模板）"]
     B -->|custom| E{"字段列表为空?"}
     E -->|是| C
     E -->|否| D
@@ -81,6 +81,7 @@ sequenceDiagram
 | 事实 | 位置 |
 | --- | --- |
 | 官方提示词 / 别名 / 预设 | `internal/core/ocr/prompts.go` |
+| BR 版式提示词 | `internal/core/ocr/prompts/br_{cin_2022,rg_sp_1983,rg_2018,cnh_2025}.txt` |
 | 请求与响应解析 | `internal/core/ocr/client.go` |
 | JSON / CPF 解析 | `internal/core/ocr/fields.go` |
 | `/ocr` 处理器 | `cmd/face-server/main.go` `handleOCR` |

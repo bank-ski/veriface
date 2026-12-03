@@ -148,16 +148,22 @@ func TestPreviewHTTPWithCPayStyleUpload(t *testing.T) {
 
 func TestParseExtraction(t *testing.T) {
 	// 截断输出即使前缀是合法 JSON，也整段丢弃。
-	truncated := parseExtraction(`{"name":"MARIA","cpf":"126.341.446-01"}`, true, "br_cin")
+	truncated := parseExtraction(`{"name":"MARIA","cpf":"529.982.247-25"}`, true, "br_cin")
 	if !truncated.truncated || truncated.fullName != "" || truncated.docNumber != "" || truncated.cpf != "" {
 		t.Fatalf("截断应判为不可读: %+v", truncated)
 	}
 
-	read := parseExtraction(`{"name":"MARIA SOUZA","cpf":"126.341.446-01","valid_until":"20/06/2035"}`,
+	read := parseExtraction(`{"name":"MARIA SOUZA","cpf":"529.982.247-25","valid_until":"20/06/2035"}`,
 		false, "br_cin")
-	if read.fullName != "MARIA SOUZA" || read.docNumber != "126.341.446-01" ||
-		read.cpf != "12634144601" || read.isExpired {
+	if read.fullName != "MARIA SOUZA" || read.docNumber != "52998224725" ||
+		read.cpf != "52998224725" || read.isExpired {
 		t.Fatalf("unexpected extraction: %+v", read)
+	}
+
+	// 1983 SP RG 的斜杠 CPF 也要归一化为纯数字，并作为 CIN 的证件号。
+	slash := parseExtraction(`{"name":"MARIA SOUZA","cpf":"529982247/25"}`, false, "br_cin")
+	if slash.docNumber != "52998224725" || slash.cpf != "52998224725" {
+		t.Fatalf("slash CPF not normalized: %+v", slash)
 	}
 
 	// 校验位错误的 CPF 不回传，避免与用户输入比对时误打回。

@@ -458,11 +458,23 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 	}
 	if isKIE {
 		if fields := ocr.ParseJSONObject(out.Text); fields != nil {
-			out.Fields = fields
-			if cpf, ok := fields["cpf"].(string); ok && cpf != "" && cpf != "###" {
-				valid := ocr.ValidateCPF(cpf)
-				out.CPFValid = &valid
+			if raw, ok := fields["cpf"].(string); ok {
+				cpf := ocr.NormalizeCPF(raw)
+				if cpf != "" && cpf != "###" {
+					valid := ocr.ValidateCPF(cpf)
+					out.CPFValid = &valid
+					if !valid {
+						cpf = "###"
+					}
+				}
+				fields["cpf"] = cpf
 			}
+			if mode == "br_rg" || mode == "br_rg_sp_1983" || mode == "br_rg_2018" {
+				if raw, ok := fields["rg_number"].(string); ok && !ocr.ValidateRG(raw) {
+					fields["rg_number"] = "###"
+				}
+			}
+			out.Fields = fields
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

@@ -53,6 +53,13 @@ A2A 服务额外接受中文别名（`文本识别`、`表格识别`、`公式�
 提示词常量、中文别名、KIE 模板、文档预设（CIN/RG/CNH）与 CPF 校验统一由 `internal/core/ocr` 维护；
 face-server、A2A、批量 CLI、udpay 的 `CoreEngine` 共用同一份实现，不再各自复制。
 
+巴西证件按**在用版式**拆分为独立提示词文件：
+`internal/core/ocr/prompts/br_cin_2022.txt`（CIN 2022）、`br_rg_sp_1983.txt`（SP 1983 RG）、
+`br_rg_2018.txt`（2018 纸质 RG）、`br_cnh_2025.txt`（CNH 2025）。
+`mode=br_cin|br_rg|br_cnh` 是别名，分别指向 2022 CIN、SP 1983、2025 CNH；2018 版请显式使用 `br_rg_2018`。
+`ocr.DetectLayout` 可按 OCR 文本识别版本；没有版式文件的证件类型（passport、national_id、cn_resident_id）
+回退到通用 KIE 模板。CPF 在卡面可能带 `. - /`，`ocr.NormalizeCPF` 会统一为 11 位数字。
+
 ### 重复输出保护
 
 1.3B 小模型在温度 0 下遇到分布外提示词时可能陷入 token 重复退化。两层防护：
@@ -333,7 +340,7 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... dbname=... sslmode=disable" \
 本机验证（Docker Postgres 16）：
 
 - `TestUdpayIntegrationFlow` 通过（建档/幂等/HMAC/会话/回调/状态机/删除全链）
-- `br_cin` 证件：`ALISSON RODRIGUES DE SOUZA` / `126.341.446-01`，embedding 128 维
+- `br_cin` 证件：`MARIA EXEMPLO TESTE` / `529.982.247-25`，embedding 128 维
 - 打印证件照送活体：score 0.0048 → `liveness_passed=false`
 
 > 上线前必须用真实业务样本重新校准 `SIMILARITY_THRESHOLD`（默认 0.65）与
