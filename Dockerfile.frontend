@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1.7
+# 采集页前端镜像（仅 cpay-app 嵌入用）：nginx-unprivileged 托管 dist，
+# /api 反代到 veriface API（API_UPSTREAM，缺省 http://app:3001）。
+# 构建：
+#   docker buildx build --platform linux/amd64 --push -f Dockerfile.frontend \
+#     -t udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:frontend-<TAG>-amd64 .
+FROM node:22-bookworm-slim AS build
+WORKDIR /src
+COPY web/identity-face/package.json web/identity-face/package-lock.json ./web/identity-face/
+COPY web/shared/package.json web/shared/tsconfig.json ./web/shared/
+RUN cd web/identity-face && npm ci --no-audit --no-fund \
+ && cd /src/web/shared && npm install --no-audit --no-fund
+COPY web/identity-face ./web/identity-face
+COPY web/shared ./web/shared
+RUN cd web/identity-face && npm run build
+
+FROM nginxinc/nginx-unprivileged:alpine
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="veriface-frontend" \
+      org.opencontainers.image.description="UDPay identity capture page for cpay-app embedding" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="https://github.com/bambuo/veriface" \
+      org.opencontainers.image.licenses="MIT"
+ENV API_UPSTREAM=http://app:3001
+COPY deploy/nginx/frontend.conf.template /etc/nginx/templates/default.conf.template
+COPY --from=build /src/web/identity-face/dist /usr/share/nginx/html
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1

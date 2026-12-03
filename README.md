@@ -353,18 +353,19 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... dbname=... sslmode=disable" \
 
 ## 7. 容器镜像
 
-仓库提供三份镜像定义：
+仓库提供四份镜像定义：
 
 | 镜像/发布名 | 对应 idswyft 组件 | 内容 | 端口 |
 | --- | --- | --- | --- |
-| `idswyft-api`（bfnew）/ `idswyft:api-<TAG>-amd64`（K8s） | api | `udpay` + `face-server` + `a2a-server` + 人脸 ONNX + 采集页 | 3001 |
-| `idswyft-engine`（bfnew）/ `idswyft:engine-<TAG>-amd64`（K8s） | engine | `llama-server` + OCR 工作台 | 18499 |
-| `idswyft-engine-models`（bfnew）/ `idswyft:engine-models-<TAG>-amd64`（K8s） | 新增 | 两个 GGUF 模型的数据镜像 | — |
+| `veriface-frontend` / `idswyft:frontend-<TAG>-nginx-amd64`（K8s） | frontend | nginx 静态采集页（仅 cpay-app 嵌入），`/api` 反代 API_UPSTREAM | 8080 |
+| `idswyft:api-<TAG>-go-amd64`（K8s）/ `idswyft-api:<TAG>`（bfnew 覆盖） | api | `udpay` + `face-server` + `a2a-server` + 人脸 ONNX + 采集页 | 3001 |
+| `idswyft:engine-<TAG>-minicpm-ocr-1.0-amd64`（K8s）/ `idswyft-engine:<TAG>`（bfnew 覆盖） | engine | `llama-server` + OCR 工作台 | 18499 |
+| `idswyft:engine-models-minicpm-ocr-1.0-amd64` | 新增 | 两个 GGUF 模型的数据镜像（models 不随日期变化） | — |
 
 本地 arm64 测试：
 
 ```bash
-bash scripts/build_local_arm64.sh local
+bash scripts/build_local_arm64.sh local   # 四个本地镜像（含 veriface-frontend:local）
 cp deploy/docker.env.example .env   # 填外部 PostgreSQL 的 DATABASE_URL
 docker compose up -d
 curl http://127.0.0.1:3001/health/ready
@@ -374,12 +375,16 @@ curl http://127.0.0.1:3001/health/ready
 `host.docker.internal`，K8s 用 Service DNS；详见
 [功能/06-容器化镜像](docs/功能/06-容器化镜像.md)。
 
-amd64 推送（镜像名沿用 idswyft，现网只改 tag）：
+amd64 推送（脚本默认 K8s/udpay 命名，现网只改 tag）：
 
 ```bash
-# bfnew 通道：idswyft-api / idswyft-engine / idswyft-engine-models
+# 单镜像（K8s 命名）：api-<TAG>-go-amd64 / engine-<TAG>-minicpm-ocr-1.0-amd64 / frontend-<TAG>-nginx-amd64
 bash scripts/docker-build-app-amd64.sh <TAG>
-# K8s 通道（tar.gz + sha256，推 udpay-registry）：idswyft:api|engine|engine-models-<TAG>-amd64
+bash scripts/docker-build-ocr-amd64.sh <TAG>
+bash scripts/docker-build-frontend-amd64.sh <TAG>
+# bfnew 通道：用 IMAGE=bfnew-registry.../bfnew/idswyft-api:<TAG> 等覆盖
+# 四镜像 + tar.gz + sha256：frontend-<TAG>-nginx-amd64、api-<TAG>-go-amd64、
+# engine-<TAG>-minicpm-ocr-1.0-amd64、engine-models-minicpm-ocr-1.0-amd64
 bash scripts/deply_all.sh <TAG>
 ```
 
