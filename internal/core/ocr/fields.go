@@ -108,6 +108,25 @@ func isHex4(s string) bool {
 	return true
 }
 
+// RecoverCNHCPF handles a rotated CNH where the model swaps 4d CPF with
+// 5 Nº REGISTRO: when cpf is missing or invalid and register_number carries a
+// CPF-shaped, checksum-valid value, move it to cpf and clear register_number.
+// Only dotted/dashed or slash forms are accepted; a bare 11-digit registration
+// number is left untouched to avoid false positives.
+func RecoverCNHCPF(cpf, register string) (string, string) {
+	normalized := NormalizeCPF(cpf)
+	if normalized != "" && normalized != "###" && ValidateCPF(normalized) {
+		return normalized, register
+	}
+	trimmed := strings.TrimSpace(register)
+	cpfShaped := (strings.Contains(trimmed, ".") && strings.Contains(trimmed, "-")) || strings.Contains(trimmed, "/")
+	candidate := NormalizeCPF(trimmed)
+	if cpfShaped && ValidateCPF(candidate) {
+		return candidate, "###"
+	}
+	return normalized, register
+}
+
 // ValidateCPF checks the two mod-11 check digits of a Brazilian CPF.
 func ValidateCPF(raw string) bool {
 	digits := make([]int, 0, 11)

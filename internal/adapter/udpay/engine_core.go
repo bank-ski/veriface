@@ -80,6 +80,12 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 		out.docNumber = coreField(parsed, "cpf", "rg_number", "register_number", "passport_number", "document_number")
 	}
 	out.cpf = coreCPF(parsed)
+	if documentType == "br_cnh" && out.cpf == "" {
+		// 旋转 CNH 可能把 CPF 放进 register_number；只接受 CPF 形状且校验通过的值。
+		if cpf, _ := ocr.RecoverCNHCPF(coreField(parsed, "cpf"), coreField(parsed, "register_number")); ocr.ValidateCPF(cpf) {
+			out.cpf = cpf
+		}
+	}
 	out.isExpired = coreExpired(coreField(parsed, "valid_until", "expiry_date", "expiry"))
 	return out
 }
