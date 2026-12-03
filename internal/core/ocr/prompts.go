@@ -1,9 +1,75 @@
 package ocr
 
 import (
+	"embed"
 	"strconv"
 	"strings"
 )
+
+// layoutPrompts holds one prompt file per document layout version. Keep the
+// field list in each file in sync with PresetFields; prompts_test.go enforces this.
+// Versions are separate files because 1983 SP paper, 2018 paper and CIN 2022 are
+// all still in circulation and print different labels.
+//
+//go:embed prompts/*.txt
+var layoutPrompts embed.FS
+
+// layoutPromptFiles maps a layout version to its embedded prompt file.
+var layoutPromptFiles = map[string]string{
+	"br_cin_2022":   "prompts/br_cin_2022.txt",
+	"br_rg_sp_1983": "prompts/br_rg_sp_1983.txt",
+	"br_rg_2018":    "prompts/br_rg_2018.txt",
+	"br_cnh_2025":   "prompts/br_cnh_2025.txt",
+}
+
+// layoutAliases keeps the existing API modes working while each version gets its
+// own prompt file. br_rg maps to the 1983 SP paper layout; 2018 callers should
+// pass br_rg_2018 explicitly.
+var layoutAliases = map[string]string{
+	"br_cin": "br_cin_2022",
+	"br_rg":  "br_rg_sp_1983",
+	"br_cnh": "br_cnh_2025",
+}
+
+// layoutBase maps a layout version or alias to the shared preset field set.
+var layoutBase = map[string]string{
+	"br_cin":        "br_cin",
+	"br_cin_2022":   "br_cin",
+	"br_rg":         "br_rg",
+	"br_rg_sp_1983": "br_rg",
+	"br_rg_2018":    "br_rg",
+	"br_cnh":        "br_cnh",
+	"br_cnh_2025":   "br_cnh",
+}
+
+// layoutKey resolves an alias or version key to a prompt file key.
+func layoutKey(documentType string) (string, bool) {
+	key := strings.ToLower(strings.TrimSpace(documentType))
+	if alias, ok := layoutAliases[key]; ok {
+		key = alias
+	}
+	_, ok := layoutPromptFiles[key]
+	return key, ok
+}
+
+// LayoutPrompt returns the embedded layout prompt for a document version or
+// alias. The second return value reports whether a layout file exists; callers
+// fall back to KIEPrompt when it does not.
+func LayoutPrompt(documentType string) (string, bool) {
+	key, ok := layoutKey(documentType)
+	if !ok {
+		return "", false
+	}
+	raw, err := layoutPrompts.ReadFile(layoutPromptFiles[key])
+	if err != nil {
+		return "", false
+	}
+	prompt := strings.TrimSpace(string(raw))
+	if prompt == "" {
+		return "", false
+	}
+	return prompt, true
+}
 
 // modePrompts are the official MiniCPM-OCR task prompts.
 var modePrompts = map[string]string{
@@ -32,11 +98,15 @@ var documentPresets = map[string][]string{
 	"cn_resident_id": {"name", "document_number", "expiry_date"},
 }
 
-// DocumentPreset returns a copy of the KIE field list for a document type.
-// MiniCPM-OCR is a visual model: it reads the image directly, so there is no
-// country/format routing like the legacy ONNX pipeline.
+// DocumentPreset returns a copy of the KIE field list for a document type or
+// layout version. MiniCPM-OCR is a visual model: it reads the image directly, so
+// there is no country/format routing like the legacy ONNX pipeline.
 func DocumentPreset(documentType string) []string {
-	fields, ok := documentPresets[strings.ToLower(strings.TrimSpace(documentType))]
+	key := strings.ToLower(strings.TrimSpace(documentType))
+	if base, ok := layoutBase[key]; ok {
+		key = base
+	}
+	fields, ok := documentPresets[key]
 	if !ok {
 		fields = []string{"name", "document_number", "expiry_date"}
 	}
@@ -56,6 +126,11 @@ func PromptFor(mode, custom string) (string, bool) {
 		return modePrompts["text"], false
 	}
 	mode = strings.ToLower(strings.TrimSpace(mode))
+	if _, ok := layoutKey(mode); ok {
+		if prompt, ok := LayoutPrompt(mode); ok {
+			return prompt, true
+		}
+	}
 	if fields, ok := PresetFields[mode]; ok {
 		return KIEPrompt(fields), true
 	}

@@ -105,6 +105,9 @@ func main() {
 
 		if *mode == "kie" || *mode == "both" {
 			prompt := ocr.KIEPrompt(fieldsForDocType(docType))
+			if layout, ok := ocr.LayoutPrompt(docType); ok {
+				prompt = layout
+			}
 			r := client.RecognizeFile(ctx, path, prompt)
 			r.File = rel
 			outcome.KIE = &r
