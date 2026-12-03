@@ -190,6 +190,28 @@ func TestValidateRG(t *testing.T) {
 	}
 }
 
+func TestRecoverCNHCPF(t *testing.T) {
+	// 旋转 CNH：CPF 被放进 register_number，cpf 位置是左侧竖排序列号。
+	cpf, reg := RecoverCNHCPF("2799762112", "529.982.247-25")
+	if cpf != "52998224725" || reg != "###" {
+		t.Fatalf("recover dotted CPF: %q %q", cpf, reg)
+	}
+	cpf, reg = RecoverCNHCPF("###", "529982247/25")
+	if cpf != "52998224725" || reg != "###" {
+		t.Fatalf("recover slash CPF: %q %q", cpf, reg)
+	}
+	// 裸 11 位登记号不当作 CPF，避免误收。
+	cpf, reg = RecoverCNHCPF("###", "12345678901")
+	if cpf != "###" || reg != "12345678901" {
+		t.Fatalf("bare register must stay: %q %q", cpf, reg)
+	}
+	// 已有合法 CPF 时不动。
+	cpf, reg = RecoverCNHCPF("529.982.247-25", "12345678901")
+	if cpf != "52998224725" || reg != "12345678901" {
+		t.Fatalf("valid cpf must stay: %q %q", cpf, reg)
+	}
+}
+
 func TestValidateCPF(t *testing.T) {
 	if !ValidateCPF("529.982.247-25") {
 		t.Fatal("valid CPF rejected")

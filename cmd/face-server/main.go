@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -411,6 +412,89 @@ type ocrResponse struct {
 	Model     string         `json:"model,omitempty"`
 	ElapsedMs int64          `json:"elapsed_ms"`
 	Truncated bool           `json:"truncated,omitempty"`
+	Rotation  int            `json:"rotation_degrees,omitempty"`
+}
+
+// recognizeOriented retries portrait card photos at 90/270 degrees when the
+// first KIE pass misses the name or a valid CPF. The accepted result always
+// comes from the orientation that produced the strongest field evidence.
+func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt, mode string, isKIE bool) (ocr.Result, int, error) {
+	result, err := s.ocr.Chat(ctx, raw, prompt, 4096)
+	if err != nil || !isKIE || !ocr.IsPortrait(raw) {
+		return result, 0, err
+	}
+	fields := ocr.ParseJSONObject(result.Text)
+	if !kfiNeedsOrientationRetry(mode, fields) {
+		return result, 0, nil
+	}
+	best, bestRot, bestScore := result, 0, kfiFieldScore(mode, fields)
+	for _, deg := range []int{90, 270} {
+		rotated, rerr := ocr.RotateImage(raw, deg)
+		if rerr != nil {
+			continue
+		}
+		r2, err2 := s.ocr.Chat(ctx, rotated, prompt, 4096)
+		if err2 != nil {
+			continue
+		}
+		if sc := kfiFieldScore(mode, ocr.ParseJSONObject(r2.Text)); sc > bestScore && sc >= 5 {
+			best, bestRot, bestScore = r2, deg, sc
+		}
+	}
+	return best, bestRot, nil
+}
+
+func kfiNeedsOrientationRetry(mode string, fields map[string]any) bool {
+	if fields == nil {
+		return true
+	}
+	name := stringValue(fields["name"])
+	cpf := ocr.NormalizeCPF(stringValue(fields["cpf"]))
+	switch mode {
+	case "br_cnh", "br_cnh_2025", "br_cin", "br_cin_2022":
+		return name == "" || name == "###" || !ocr.ValidateCPF(cpf)
+	case "br_rg", "br_rg_sp_1983", "br_rg_2018":
+		return (name == "" || name == "###") && (cpf == "" || cpf == "###")
+	}
+	return false
+}
+
+func kfiFieldScore(mode string, fields map[string]any) int {
+	if fields == nil {
+		return -1
+	}
+	score := 0
+	if name := stringValue(fields["name"]); name != "" && name != "###" {
+		score += 3
+	}
+	if ocr.ValidateCPF(ocr.NormalizeCPF(stringValue(fields["cpf"]))) {
+		score += 5
+	}
+	if ocr.ValidateCPF(ocr.NormalizeCPF(stringValue(fields["register_number"]))) {
+		score += 2
+	}
+	switch mode {
+	case "br_cnh", "br_cnh_2025":
+		if v := stringValue(fields["valid_until"]); v != "" && v != "###" {
+			score++
+		}
+		if v := stringValue(fields["category"]); v != "" && v != "###" {
+			score++
+		}
+	case "br_rg", "br_rg_sp_1983", "br_rg_2018":
+		if v := stringValue(fields["rg_number"]); v != "" && v != "###" {
+			score++
+		}
+		if v := stringValue(fields["issue_date"]); v != "" && v != "###" {
+			score++
+		}
+	}
+	return score
+}
+
+func stringValue(v any) string {
+	s, _ := v.(string)
+	return strings.TrimSpace(s)
 }
 
 func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
@@ -438,7 +522,7 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 		writeFaceError(w, err)
 		return
 	}
-	result, err := s.ocr.Chat(r.Context(), raw, prompt, 4096)
+	result, rotation, err := s.recognizeOriented(r.Context(), raw, prompt, mode, isKIE)
 	if err != nil {
 		code := "OCR_ERROR"
 		if strings.Contains(err.Error(), "unavailable") {
@@ -455,20 +539,28 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 		Model:     result.Model,
 		ElapsedMs: result.Elapsed.Milliseconds(),
 		Truncated: result.Truncated(),
+		Rotation:  rotation,
 	}
 	if isKIE {
 		if fields := ocr.ParseJSONObject(out.Text); fields != nil {
-			if raw, ok := fields["cpf"].(string); ok {
-				cpf := ocr.NormalizeCPF(raw)
-				if cpf != "" && cpf != "###" {
-					valid := ocr.ValidateCPF(cpf)
-					out.CPFValid = &valid
-					if !valid {
-						cpf = "###"
-					}
+			cpf, _ := fields["cpf"].(string)
+			// 旋转 CNH 上 4d CPF 与 5 Nº REGISTRO 常被对调；把 CPF 形状的
+			// register_number 收回到 cpf，避免“图上有 CPF、结果却缺 CPF”。
+			if mode == "br_cnh" || mode == "br_cnh_2025" {
+				if reg, ok := fields["register_number"].(string); ok {
+					cpf, reg = ocr.RecoverCNHCPF(cpf, reg)
+					fields["register_number"] = reg
 				}
-				fields["cpf"] = cpf
 			}
+			cpf = ocr.NormalizeCPF(cpf)
+			if cpf != "" && cpf != "###" {
+				valid := ocr.ValidateCPF(cpf)
+				out.CPFValid = &valid
+				if !valid {
+					cpf = "###"
+				}
+			}
+			fields["cpf"] = cpf
 			if mode == "br_rg" || mode == "br_rg_sp_1983" || mode == "br_rg_2018" {
 				if raw, ok := fields["rg_number"].(string); ok && !ocr.ValidateRG(raw) {
 					fields["rg_number"] = "###"
