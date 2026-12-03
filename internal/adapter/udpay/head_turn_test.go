@@ -3,7 +3,7 @@ package udpay
 import (
 	"testing"
 
-	"minicpm-ocr-demo/internal/core/face"
+	"veriface/internal/core/face"
 )
 
 func challengeFrames(startYaw, peakYaw, returnYaw float64) []challengeFrame {

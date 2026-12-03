@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"minicpm-ocr-demo/internal/agent/ocragent"
-	"minicpm-ocr-demo/internal/core/ocr"
+	"veriface/internal/agent/ocragent"
+	"veriface/internal/core/ocr"
 )
 
 type batchReport struct {

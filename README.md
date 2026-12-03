@@ -346,6 +346,33 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... dbname=... sslmode=disable" \
 > 上线前必须用真实业务样本重新校准 `SIMILARITY_THRESHOLD`（默认 0.65）与
 > `LIVENESS_THRESHOLD`（默认 0.50），并替换示例密钥。
 
+## 7. 容器镜像
+
+仓库提供三份镜像定义：
+
+| 镜像 | 内容 | 端口 |
+| --- | --- | --- |
+| `veriface-app` | `udpay` + `face-server` + `a2a-server` + 人脸 ONNX + 采集页 | 8095（Compose 用 3001） |
+| `veriface-ocr` | `llama-server` + OCR 工作台 | 18499 |
+| `veriface-ocr-models` | 两个 GGUF 模型的数据镜像 | — |
+
+本地 arm64 测试：
+
+```bash
+bash scripts/build_local_arm64.sh local
+docker compose up -d
+curl http://127.0.0.1:3001/health/live
+```
+
+bfnew amd64 推送：
+
+```bash
+bash scripts/docker-build-app-amd64.sh <TAG>
+```
+
+> 正确脚本名为 `scripts/docker-build-*-amd64.sh`；完整说明见
+> [功能/06-容器化镜像](docs/功能/06-容器化镜像.md)。
+
 ## 架构：核心库 / 薄 API / 自包含适配器
 
 ```

@@ -1,0 +1,4 @@
+# 模型数据镜像只带两个 GGUF
+*
+!models/MiniCPM-OCR-1_0-Q4_K_M.gguf
+!models/mmproj-model-f16-4x.gguf

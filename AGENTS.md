@@ -32,8 +32,12 @@ internal/agent/ocragent ADK LLMAgent 封装
 internal/adapter/udpay    UDPay 适配层（Engine 端口 + CoreEngine）
 web/            OCR 工作台；web/face/ 体验页与三语语音；web/identity-face/ 人脸采集页前端源码（构建产物由 udpay 托管）
 models/           模型（不入库）；testdata/ 测试证件（含 PII，不入库）
-deploy/           环境变量模板
-scripts/          启动脚本
+deploy/           环境变量模板（含 docker.env.example）
+scripts/          启动脚本与镜像构建脚本
+docker-compose.yml 本地冒烟编排
+Dockerfile.app    UDPay 应用镜像（Go + CGO + ONNX）
+Dockerfile.ocr    llama.cpp OCR 推理镜像
+Dockerfile.ocr-models  OCR GGUF 数据镜像
 docs/             文档体系
 ```
 

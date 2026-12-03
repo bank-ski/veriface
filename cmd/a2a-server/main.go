@@ -27,7 +27,7 @@ import (
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 
-	"minicpm-ocr-demo/internal/core/ocr"
+	"veriface/internal/core/ocr"
 )
 
 const (

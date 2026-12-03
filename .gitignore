@@ -1,6 +1,8 @@
 # 构建产物
 /bin/
 *.log
+.env
+.deploy-release/
 # 人脸采集页前端（源码入库；依赖与构建产物不入库）
 /web/identity-face/node_modules/
 /web/identity-face/dist/

@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1.7
+# MiniCPM-OCR 推理服务（llama.cpp server）。
+# 模型不放进本镜像：由 veriface-ocr-models 数据镜像或 PVC 挂载到 /models。
+#
+# 构建：
+#   docker buildx build --platform linux/arm64 --load -f Dockerfile.ocr -t veriface-ocr:local .
+#   docker buildx build --platform linux/amd64 --push -f Dockerfile.ocr \
+#     -t bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-ocr:<TAG> .
+FROM ghcr.io/ggml-org/llama.cpp:server
+
+# 官方镜像没有 wget；从 busybox 复制静态二进制供 compose/k8s 健康检查。
+COPY --from=busybox:1.36 /bin/wget /usr/local/bin/wget
+COPY web/index.html /app/web/index.html
+
+# 非 root；/models 由 volume 以只读方式挂载。
+USER 65534:65534
+EXPOSE 18499
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD ["wget", "-qO-", "http://127.0.0.1:18499/health"]
+
+ENTRYPOINT ["/app/llama-server"]
+CMD ["--model", "/models/MiniCPM-OCR-1_0-Q4_K_M.gguf", \
+     "--mmproj", "/models/mmproj-model-f16-4x.gguf", \
+     "--path", "/app/web", \
+     "--alias", "minicpm-ocr", \
+     "--host", "0.0.0.0", \
+     "--port", "18499", \
+     "--ctx-size", "8192", \
+     "--n-gpu-layers", "0", \
+     "--parallel", "1", \
+     "--jinja", \
+     "--reasoning", "off", \
+     "--repeat-penalty", "1.1", \
+     "--repeat-last-n", "256"]
