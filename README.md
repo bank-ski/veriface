@@ -57,8 +57,14 @@ face-server、A2A、批量 CLI、udpay 的 `CoreEngine` 共用同一份实现，
 `internal/core/ocr/prompts/br_cin_2022.txt`（CIN 2022）、`br_rg_sp_1983.txt`（SP 1983 RG）、
 `br_rg_2018.txt`（2018 纸质 RG）、`br_cnh_2025.txt`（CNH 2025）。
 `mode=br_cin|br_rg|br_cnh` 是别名，分别指向 2022 CIN、SP 1983、2025 CNH；2018 版请显式使用 `br_rg_2018`。
-`ocr.DetectLayout` 可按 OCR 文本识别版本；没有版式文件的证件类型（passport、national_id、cn_resident_id）
-回退到通用 KIE 模板。CPF 在卡面可能带 `. - /`，`ocr.NormalizeCPF` 会统一为 11 位数字。
+`ocr.DetectLayout` 可按 OCR 文本识别版本，但**未接入 udpay 引擎**；udpay 的版式由调用方 `document_type` 决定，默认走通用 KIE。
+没有版式文件的证件类型（passport、national_id、cn_resident_id）回退到通用 KIE 模板。CPF 在卡面可能带 `. - /`，`ocr.NormalizeCPF` 会统一为 11 位数字。
+
+### udpay OCR 模式
+
+- `OCR_IMAGE_MODE=multi`（默认）：正反面一次请求；`single`：正面优先 + 90/270 重试 + 缺字段补背面。
+- `OCR_PROMPT_MODE=generic`（默认）：仅 `name`/`cpf`，`document_number=CPF`；`layout`：完整版式字段。
+- 提示词经 `go:embed` 编入二进制，改 `.txt` 需重新构建；性能对比必须 `--no-cache-prompt`。
 
 ### 重复输出保护
 
@@ -298,11 +304,11 @@ curl -s -X POST http://127.0.0.1:8092/liveness \
 的 Go 复刻），业务契约保持不变：
 
 - 13 个 `/api/v2/identities/*` 端点（含 `documents/preview` 预识别）、抓拍会话、face-kyc 双向回调
-- 档案直连复用 idswyft：原地读写 `public.identity_profiles`（IDSW 信封 + `ENCRYPTION_KEY`），
-  存量档案无需迁移，udpay/idswyft 双方可互读；会话/历史/回调事件在 `udpay` schema
-- X-API-Key 鉴权（`static` 默认，保留 `platform` / `hybrid`）；证件号沿用 idswyft 指纹口径，
+- 身份档案由本服务直接管理：原地读写 `public.identity_profiles`（IDSW 信封 + `ENCRYPTION_KEY`），
+  存量档案无需迁移，兼容既有身份服务读取；会话/历史/回调事件在 `udpay` schema
+- X-API-Key 鉴权（`static` 默认，保留 `platform` / `hybrid`）；证件号沿用既有指纹口径，
   全平台唯一
-- 人脸向量不落库：认证时解密证件照/认证照实时抽嵌入比对（idswyft 行为）
+- 人脸向量不落库：认证时解密证件照/认证照实时抽嵌入比对（身份认证既有行为）
 - 引擎固定为进程内 `CoreEngine`：ONNX 人脸 + MiniCPM-OCR
 
 ### 依赖与启动
@@ -315,9 +321,9 @@ cp deploy/udpay.env.example deploy/udpay.env   # 填 DATABASE_URL / 密钥
 ```
 
 首次启动会创建 `udpay` schema 并 AutoMigrate（`UDPAY_AUTO_MIGRATE=1`）；
-`public.identity_profiles` 由 idswyft 迁移负责创建，本服务不会重建它。
-`DATABASE_URL` 指向现有 idswyft 数据库；默认鉴权 `static`（`DEFAULT_API_KEY` +
-`DEFAULT_TENANT_ID`，后者等于 CPay 调用 Key 所属的 idswyft `developer_id`）；
+`public.identity_profiles` 由既有迁移负责创建，本服务不会重建它。
+`DATABASE_URL` 指向现有身份数据库；默认鉴权 `static`（`DEFAULT_API_KEY` +
+`DEFAULT_TENANT_ID`，后者等于 CPay 调用 Key 所属的租户 `developer_id`）；
 直连档案还要求 `API_KEY_SECRET`（证件号指纹口径），读取旧档案可配 `ENCRYPTION_KEY_PREVIOUS`。
 适配器固定使用进程内 `CoreEngine`，只需保证 OCR 后端（18499）在跑。
 
@@ -355,11 +361,11 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... dbname=... sslmode=disable" \
 
 仓库提供四份镜像定义：
 
-| 镜像/发布名 | 对应 idswyft 组件 | 内容 | 端口 |
+| 镜像/发布名 | 对应组件 | 内容 | 端口 |
 | --- | --- | --- | --- |
 | `veriface-frontend` / `idswyft:frontend-<TAG>-nginx-amd64`（K8s） | frontend | nginx 静态采集页（仅 cpay-app 嵌入），`/api` 反代 API_UPSTREAM | 8080 |
 | `idswyft:api-<TAG>-go-amd64`（K8s）/ `idswyft-api:<TAG>`（bfnew 覆盖） | api | `udpay` + `face-server` + `a2a-server` + 人脸 ONNX + 采集页 | 3001 |
-| `idswyft:engine-<TAG>-minicpm-ocr-1.0-amd64`（K8s）/ `idswyft-engine:<TAG>`（bfnew 覆盖） | engine | `llama-server` + OCR 工作台 | 18499 |
+| `idswyft:engine-<TAG>-minicpm-ocr-1.0-amd64`（K8s）/ `idswyft-engine:<TAG>`（bfnew 覆盖）/ `...-cuda-amd64`（GPU） | engine | `llama-server` + OCR 工作台 | 18499 |
 | `idswyft:engine-models-minicpm-ocr-1.0-amd64` | 新增 | 两个 GGUF 模型的数据镜像（models 不随日期变化） | — |
 
 本地 arm64 测试：
@@ -369,6 +375,14 @@ bash scripts/build_local_arm64.sh local   # 四个本地镜像（含 veriface-fr
 cp deploy/docker.env.example .env   # 填外部 PostgreSQL 的 DATABASE_URL
 docker compose up -d
 curl http://127.0.0.1:3001/health/ready
+```
+
+本机想用 Apple GPU（Metal）时，OCR 在宿主机原生运行，容器调用它：
+
+```bash
+bash scripts/start_ocr_native.sh
+docker compose stop ocr
+OCR_BASE_URL=http://host.docker.internal:18499/v1 docker compose up -d --no-deps app frontend
 ```
 
 镜像不含数据库：`DATABASE_URL` 必须指向外部 PostgreSQL。Docker Desktop 用
@@ -381,6 +395,7 @@ amd64 推送（脚本默认 K8s/udpay 命名，现网只改 tag）：
 # 单镜像（K8s 命名）：api-<TAG>-go-amd64 / engine-<TAG>-minicpm-ocr-1.0-amd64 / frontend-<TAG>-nginx-amd64
 bash scripts/docker-build-app-amd64.sh <TAG>
 bash scripts/docker-build-ocr-amd64.sh <TAG>
+bash scripts/docker-build-ocr-cuda-amd64.sh <TAG>   # GPU 版本（server-cuda，-cuda-amd64）
 bash scripts/docker-build-frontend-amd64.sh <TAG>
 # bfnew 通道：用 IMAGE=bfnew-registry.../bfnew/idswyft-api:<TAG> 等覆盖
 # 四镜像 + tar.gz + sha256：frontend-<TAG>-nginx-amd64、api-<TAG>-go-amd64、

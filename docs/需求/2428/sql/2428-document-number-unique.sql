@@ -1,5 +1,5 @@
--- 2428 身份服务替换：补齐 idswyft migration 80 的证件号唯一约束
--- 适用：目标库存在 public.identity_profiles（idswyft 档案表），但缺少
+-- 2428 身份服务替换：补齐证件号唯一约束
+-- 适用：目标库存在 public.identity_profiles（身份档案表），但缺少
 --       identity_profiles_document_number_bound / identity_profiles_document_number_unique。
 -- 执行前建议备份；脚本可重复执行（约束/索引/迁移记录均做了存在性判断）。
 BEGIN;
@@ -38,7 +38,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS identity_profiles_document_number_unique
   ON public.identity_profiles (document_number_fingerprint)
   WHERE document_number_fingerprint IS NOT NULL;
 
--- 5) 记录迁移版本，避免 idswyft 迁移器重复执行 80
+-- 5) 记录迁移版本，避免迁移器重复执行 80
 INSERT INTO public._migrations (name)
 VALUES ('80_identity_document_numbers.sql')
 ON CONFLICT (name) DO NOTHING;

@@ -84,6 +84,7 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 ## 测试与验证
 
 - 改核心库：至少跑 `go test ./internal/core/ocr`（新增用例覆盖提示词/解析）；
+- 改 OCR 模式/提示词：跑 `go test ./internal/core/ocr ./internal/adapter/udpay`；性能对比必须让 llama-server 带 `--no-cache-prompt`；`OCR_IMAGE_MODE`/`OCR_PROMPT_MODE` 未知值应启动失败；
 - 改适配层：跑 `go test ./internal/adapter/udpay`，涉及状态/存档时跑集成测试；
 - 改 HTTP：用真实 curl 验证 `/verify`、`/liveness`、`/action`、`/ocr`；
 - 改体验页：用浏览器实测采集流程，不接受只改代码不验证；
