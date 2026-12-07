@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # 构建并推送 amd64 GPU（CUDA）版 OCR 推理镜像。
-# 基础镜像 ghcr.io/ggml-org/llama.cpp:server-cuda；llama-server 默认 --n-gpu-layers auto，
-# 运行需 NVIDIA 驱动 + NVIDIA Container Toolkit（docker run --gpus all / K8s nvidia.com/gpu）。
+# 基础镜像固定为 scripts/ocr-runtime.env 中的 OCR runtime；运行需 NVIDIA 驱动 +
+# NVIDIA Container Toolkit（docker run --gpus all / K8s nvidia.com/gpu）。
+# 发版镜像只新增 wget/web 等业务层，不重建 CUDA/llama 基础层。
 # 用法：bash scripts/docker-build-ocr-cuda-amd64.sh <TAG>
-# 示例：bash scripts/docker-build-ocr-cuda-amd64.sh 20261203-1
-#   推送 idswyft:engine-20261203-1-minicpm-ocr-1.0-cuda-amd64
+# 示例：bash scripts/docker-build-ocr-cuda-amd64.sh 20261207-1
+#   推送 idswyft:engine-20261207-1-minicpm-ocr-1.0-cuda-amd64
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/ocr-runtime.env
+source scripts/ocr-runtime.env
 TAG="${1:?TAG is required}"
 if [[ ! $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,111}$ ]]; then
   printf 'Invalid tag: %s\n' "$TAG" >&2
@@ -17,7 +20,18 @@ REGISTRY="${REGISTRY:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay}"
 REPOSITORY="${REPOSITORY:-idswyft}"
 IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:engine-${TAG}-minicpm-ocr-1.0-cuda-amd64}"
 PLATFORM="linux/amd64"
-BASE_IMAGE="${BASE_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}"
+BASE_IMAGE="${BASE_IMAGE:-${OCR_RUNTIME_IMAGE}}"
+if [[ -z "$BASE_IMAGE" ]]; then
+  printf 'BASE_IMAGE 不能为空；请检查 scripts/ocr-runtime.env\n' >&2
+  exit 2
+fi
+if [[ "$BASE_IMAGE" == "$OCR_RUNTIME_IMAGE" ]]; then
+  docker buildx imagetools inspect "$BASE_IMAGE" >/dev/null 2>&1 || {
+    printf 'OCR runtime 不存在或无法访问：%s\n' "$BASE_IMAGE" >&2
+    printf '请先 docker login，并执行 bash scripts/docker-build-ocr-runtime-amd64.sh\n' >&2
+    exit 1
+  }
+fi
 
 REVISION="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

@@ -1,4 +1,4 @@
-# App 镜像只需要的源码与静态资源
+# App 镜像只需要的 API 源码
 *
 !go.mod
 !go.sum
@@ -8,16 +8,7 @@
 !internal/**
 !third_party/
 !third_party/**
-!web/
-!web/**
-!models/
-!models/face/
-!models/face/**
 
-# 前端依赖与构建产物在镜像内生成
-web/identity-face/node_modules/
-web/shared/node_modules/
-web/identity-face/dist/
-web/shared/dist/
-web/identity-face/.vite/
-web/identity-face/.env*
+# 模型、采集页、face 体验页均由独立镜像/数据镜像提供
+models/
+web/

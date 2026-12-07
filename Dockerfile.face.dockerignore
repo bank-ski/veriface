@@ -1,0 +1,17 @@
+# Face 镜像只需要的源码与 web/face
+*
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+!third_party/
+!third_party/**
+!web/
+!web/**
+
+# 模型由 face-models 数据镜像提供；采集页与采集页依赖不进入 face 镜像
+models/
+web/identity-face/
+web/shared/

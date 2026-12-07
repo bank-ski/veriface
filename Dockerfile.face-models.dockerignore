@@ -1,0 +1,6 @@
+# 人脸模型数据镜像只带 models/face 下的模型与说明
+*
+!models/
+!models/face/
+!models/face/*.onnx
+!models/face/README.md

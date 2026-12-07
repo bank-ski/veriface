@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1.7
+# 人脸 ONNX 模型数据镜像：只放 models/face 下的模型与校验说明，
+# 供 k8s initContainer 复制到共享卷，或作为 compose 数据卷来源。
+# 运行时镜像 Dockerfile.app 不再内置 ONNX 模型。
+#
+# 构建（本地 arm64）：
+#   docker build --platform linux/arm64 -f Dockerfile.face-models -t veriface-face-models:local .
+# 构建（线上 amd64）：
+#   docker buildx build --platform linux/amd64 --push -f Dockerfile.face-models \
+#     -t <registry>/<repo>:engine-face-models-<TAG>-amd64 .
+FROM busybox:1.36
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="veriface-face-models" \
+      org.opencontainers.image.description="ONNX face detection / recognition / liveness models for veriface" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="https://github.com/bambuo/veriface"
+COPY models/face /models/face
+VOLUME ["/models"]
+CMD ["sh"]

@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1.7
+# A2A 智能体镜像（仅 a2a-server，不含 ONNX/人脸）。
+# a2a-server 通过 OpenAI 兼容接口调用外部 OCR 服务（默认 http://ocr:18499/v1），
+# 不依赖 CGO、ONNX Runtime 或模型文件，因此使用 CGO_ENABLED=0 构建。
+#
+# 构建（本地 arm64）：
+#   docker buildx build --platform linux/arm64 --load -f Dockerfile.a2a -t veriface-a2a:local .
+# 构建（线上 amd64）：
+#   docker buildx build --platform linux/amd64 --push -f Dockerfile.a2a \
+#     -t <registry>/<repo>:a2a-<TAG>-go-amd64 .
+FROM golang:1.27.4-bookworm AS build
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_DATE=unknown
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY go.mod go.sum ./
+# go.mod 的 replace 指向项目内 ONNX 绑定，go mod download 需要该目录存在；
+# 构建 a2a 不会编译 face 包，运行镜像也不带 ONNX。
+COPY third_party ./third_party
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+RUN CGO_ENABLED=0 go build -trimpath \
+      -ldflags="-s -w" \
+      -o /out/a2a-server ./cmd/a2a-server
+
+FROM debian:bookworm-slim AS runtime
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="veriface-a2a" \
+      org.opencontainers.image.description="MiniCPM-OCR A2A agent server for veriface" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="https://github.com/bambuo/veriface" \
+      org.opencontainers.image.licenses="MIT"
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates tzdata wget \
+    && rm -rf /var/lib/apt/lists/* \
+ && groupadd -r -g 10001 app && useradd -r -u 10001 -g app -s /sbin/nologin app
+
+WORKDIR /app
+COPY --from=build --chown=app:app /out /app/bin
+
+EXPOSE 8090
+USER app
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8090/health || exit 1
+
+ENTRYPOINT ["/app/bin/a2a-server"]
+CMD ["-listen", "0.0.0.0:8090", "-ocr-url", "http://ocr:18499/v1"]

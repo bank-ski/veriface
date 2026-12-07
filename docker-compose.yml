@@ -8,6 +8,14 @@ services:
       - ocr_models:/target
     restart: "no"
 
+  # 一次性把人脸 ONNX 模型从数据镜像复制到共享卷；应用镜像不再内置模型。
+  face-models:
+    image: ${VERIFACE_FACE_MODELS_IMAGE:-veriface-face-models:local}
+    command: ["sh", "-c", "cp -a /models/face/. /target/"]
+    volumes:
+      - face_models:/target
+    restart: "no"
+
   ocr:
     image: ${VERIFACE_OCR_IMAGE:-veriface-ocr:local}
     restart: unless-stopped
@@ -29,10 +37,8 @@ services:
       DATABASE_URL: "${DATABASE_URL:?DATABASE_URL is required, e.g. postgresql://user:pass@host.docker.internal:5432/veriface?sslmode=disable}"
       FACE_MODEL_DIR: "/app/models/face"
       OCR_BASE_URL: "${OCR_BASE_URL:-http://ocr:18499/v1}"
-      UDPAY_STATIC_DIR: "/app/web/identity-face/dist"
       UDPAY_AUTO_MIGRATE: "${UDPAY_AUTO_MIGRATE:-1}"
-      FRONTEND_URL: "${FRONTEND_URL:-http://localhost:3001}"
-      UDPAY_API_KEY_AUTH_MODE: "${UDPAY_API_KEY_AUTH_MODE:-static}"
+      FRONTEND_URL: "${FRONTEND_URL:-http://localhost:8080}"
       DEFAULT_API_KEY: "${DEFAULT_API_KEY:-}"
       DEFAULT_TENANT_ID: "${DEFAULT_TENANT_ID:-}"
       ENCRYPTION_KEY: "${ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef}"
@@ -49,12 +55,15 @@ services:
     depends_on:
       ocr:
         condition: service_healthy
+      face-models:
+        condition: service_completed_successfully
+    volumes:
+      - face_models:/app/models/face:ro
     ports:
       - "${VERIFACE_HTTP_PORT:-3001}:3001"
 
-  # 可选：人脸 HTTP 服务（udpay 已内置 CoreEngine，默认不需要）
+  # 采集页前端：固定部署，app 只提供 API，embed_url 指向此服务。
   frontend:
-    profiles: [frontend]
     image: ${VERIFACE_FRONTEND_IMAGE:-veriface-frontend:local}
     depends_on:
       app:
@@ -67,12 +76,15 @@ services:
 
   face:
     profiles: ["face"]
-    image: ${VERIFACE_APP_IMAGE:-veriface-app:local}
+    image: ${VERIFACE_FACE_IMAGE:-veriface-face:local}
     restart: unless-stopped
     depends_on:
       ocr:
         condition: service_healthy
-    entrypoint: ["/app/bin/face-server"]
+      face-models:
+        condition: service_completed_successfully
+    volumes:
+      - face_models:/app/models/face:ro
     command:
       - "-listen"
       - "0.0.0.0:8092"
@@ -85,15 +97,14 @@ services:
     ports:
       - "${FACE_PORT:-8092}:8092"
 
-  # 可选：A2A 智能体
+  # 可选：A2A 智能体（独立镜像，仅 a2a-server）
   a2a:
     profiles: ["a2a"]
-    image: ${VERIFACE_APP_IMAGE:-veriface-app:local}
+    image: ${VERIFACE_A2A_IMAGE:-veriface-a2a:local}
     restart: unless-stopped
     depends_on:
       ocr:
         condition: service_healthy
-    entrypoint: ["/app/bin/a2a-server"]
     command:
       - "-listen"
       - "0.0.0.0:8090"
@@ -104,3 +115,4 @@ services:
 
 volumes:
   ocr_models:
+  face_models:

@@ -1,0 +1,63 @@
+# syntax=docker/dockerfile:1.7
+# 人脸 HTTP 体验/调试服务镜像（face-server + web/face）。
+# 模型由 Dockerfile.face-models 数据镜像/共享卷提供，本镜像不内置模型。
+# 该服务无鉴权，仅用于本机回环或受信内网，不要暴露公网。
+#
+# 构建（本地 arm64）：
+#   docker build --platform linux/arm64 -f Dockerfile.face -t veriface-face:local .
+# 构建（线上 amd64）：
+#   docker buildx build --platform linux/amd64 --push -f Dockerfile.face \
+#     -t <registry>/<repo>:face-<TAG>-go-amd64 .
+FROM golang:1.27.4-bookworm AS build
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_DATE=unknown
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      gcc libc6-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY third_party ./third_party
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+RUN CGO_ENABLED=1 go build -trimpath \
+      -ldflags="-s -w -X main.buildVersion=${VERSION}" \
+      -o /out/face-server ./cmd/face-server
+
+# ONNX Runtime 共享库（官方 PyPI wheel，版本与 Dockerfile.app 保持一致）
+FROM python:3.12-slim AS ort
+RUN python -m pip install --no-cache-dir --target=/opt/onnxruntime onnxruntime==1.22.0
+
+FROM debian:bookworm-slim AS runtime
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="veriface-face" \
+      org.opencontainers.image.description="Standalone face/liveness HTTP service for veriface" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="https://github.com/bambuo/veriface" \
+      org.opencontainers.image.licenses="MIT"
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libgomp1 libstdc++6 ca-certificates tzdata wget \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ort /opt/onnxruntime/onnxruntime/capi/libonnxruntime.so.1.22.0 /opt/onnxruntime/
+RUN ln -sf /opt/onnxruntime/libonnxruntime.so.1.22.0 /opt/onnxruntime/libonnxruntime.so \
+ && groupadd -r -g 10001 app && useradd -r -u 10001 -g app -s /sbin/nologin app
+
+WORKDIR /app
+COPY --from=build --chown=app:app /out /app/bin
+COPY --chown=app:app web/face /app/web/face
+
+ENV ORT_LIB_PATH=/opt/onnxruntime \
+    FACE_MODEL_DIR=/app/models/face
+
+EXPOSE 8092
+USER app
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8092/health || exit 1
+
+ENTRYPOINT ["/app/bin/face-server"]
+CMD ["-listen", "0.0.0.0:8092", "-model-dir", "/app/models/face", "-web-dir", "/app/web/face"]
