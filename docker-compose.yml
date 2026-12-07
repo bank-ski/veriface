@@ -28,7 +28,7 @@ services:
       PORT: "3001"
       DATABASE_URL: "${DATABASE_URL:?DATABASE_URL is required, e.g. postgresql://user:pass@host.docker.internal:5432/veriface?sslmode=disable}"
       FACE_MODEL_DIR: "/app/models/face"
-      OCR_BASE_URL: "http://ocr:18499/v1"
+      OCR_BASE_URL: "${OCR_BASE_URL:-http://ocr:18499/v1}"
       UDPAY_STATIC_DIR: "/app/web/identity-face/dist"
       UDPAY_AUTO_MIGRATE: "${UDPAY_AUTO_MIGRATE:-1}"
       FRONTEND_URL: "${FRONTEND_URL:-http://localhost:3001}"

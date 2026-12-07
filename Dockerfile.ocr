@@ -6,7 +6,9 @@
 #   docker buildx build --platform linux/arm64 --load -f Dockerfile.ocr -t veriface-ocr:local .
 #   docker buildx build --platform linux/amd64 --push -f Dockerfile.ocr \
 #     -t bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/idswyft-engine:<TAG> .
-FROM ghcr.io/ggml-org/llama.cpp:server
+# 基础镜像可选：默认 CPU；GPU 构建传 --build-arg BASE_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda。
+ARG BASE_IMAGE=ghcr.io/ggml-org/llama.cpp:server
+FROM ${BASE_IMAGE}
 ARG VERSION=dev
 ARG REVISION=unknown
 ARG BUILD_DATE=unknown
@@ -37,7 +39,6 @@ CMD ["--model", "/models/MiniCPM-OCR-1_0-Q4_K_M.gguf", \
      "--host", "0.0.0.0", \
      "--port", "18499", \
      "--ctx-size", "8192", \
-     "--n-gpu-layers", "0", \
      "--parallel", "1", \
      "--jinja", \
      "--reasoning", "off", \
