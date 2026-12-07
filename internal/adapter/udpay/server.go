@@ -119,6 +119,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /health/ready", s.handleReady)
 	mux.HandleFunc("GET /api/health/ready", s.handleReady)
 	mux.HandleFunc("POST /api/v2/identities/documents", s.withError(s.handleDocuments))
+	mux.HandleFunc("POST /api/v2/identities/documents/verify", s.withError(s.handleDocumentsVerify))
 	mux.HandleFunc("POST /api/v2/identities/documents/preview", s.withError(s.handleDocumentsPreview))
 	mux.HandleFunc("POST /api/v2/identities/passport", s.withError(s.handlePassport))
 	mux.HandleFunc("POST /api/v2/identities/profile", s.withError(s.authJSON(s.handleProfile)))
@@ -376,9 +377,18 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) *APIErr
 		operationID = &parsed
 	}
 
+	var verificationID *uuid.UUID
+	if raw := strings.TrimSpace(r.Header.Get("X-Identity-Verification-ID")); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			return NewError("IDENTITY_VERIFICATION_INVALID")
+		}
+		verificationID = &parsed
+	}
+
 	processingStart := time.Now()
 	response, apiErr := s.Service.SaveDocument(r.Context(), caller, userID, documentType,
-		front, frontType, back, backType, operationID,
+		front, frontType, back, backType, verificationID, operationID,
 		r.Header.Get("X-Identity-Operation-ID"), r.Header.Get("X-Identity-Include-Document-Fields"))
 	if apiErr != nil {
 		return apiErr
@@ -426,6 +436,45 @@ func (s *Server) handleDocumentsPreview(w http.ResponseWriter, r *http.Request) 
 	return nil
 }
 
+// handleDocumentsVerify 对应 CPay 提交前的只读核验：完成证件判定并签发短期票据，不建档。
+func (s *Server) handleDocumentsVerify(w http.ResponseWriter, r *http.Request) *APIError {
+	caller, apiErr := s.authenticate(w, r)
+	if apiErr != nil {
+		return apiErr
+	}
+	form, files, apiErr := parseMultipart(w, r)
+	if apiErr != nil {
+		return apiErr
+	}
+	userID, apiErr := ValidateUserID(formValue(form, "user_id"))
+	if apiErr != nil {
+		return apiErr
+	}
+	documentType := strings.TrimSpace(formValue(form, "document_type"))
+	if !allowedDocumentTypes[documentType] {
+		return NewError("IDENTITY_INVALID")
+	}
+	front, frontType, apiErr := readImage(files["front"])
+	if apiErr != nil {
+		return apiErr
+	}
+	var back []byte
+	var backType string
+	if files["back"] != nil {
+		back, backType, apiErr = readImage(files["back"])
+		if apiErr != nil {
+			return apiErr
+		}
+	}
+	response, apiErr := s.Service.VerifyDocument(r.Context(), caller, userID, documentType,
+		front, frontType, back, backType)
+	if apiErr != nil {
+		return apiErr
+	}
+	writeJSONStatus(w, http.StatusOK, response)
+	return nil
+}
+
 func (s *Server) handlePassport(w http.ResponseWriter, r *http.Request) *APIError {
 	caller, apiErr := s.authenticate(w, r)
 	if apiErr != nil {
@@ -444,7 +493,7 @@ func (s *Server) handlePassport(w http.ResponseWriter, r *http.Request) *APIErro
 		return apiErr
 	}
 	response, apiErr := s.Service.SaveDocument(r.Context(), caller, userID, "passport",
-		passport, passportType, nil, "", nil, "", "")
+		passport, passportType, nil, "", nil, nil, "", "")
 	if apiErr != nil {
 		return apiErr
 	}

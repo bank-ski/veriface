@@ -29,11 +29,32 @@ type DocumentFields struct {
 	CPF            string `json:"cpf,omitempty"`
 }
 
+// documentNumberOptional 表示证件号可缺省的类型：护照与外国身份证的卡面号码
+// 并非所有国家都会印刷，业务只要求清晰人像与姓名；空缺时不阻断建档，仅跳过号码查重。
+func documentNumberOptional(documentType string) bool {
+	return documentType == "passport" || documentType == "national_id"
+}
+
+// resolveDocumentNumber 归一化证件号；可缺省类型在缺失或格式非法时按空号码处理，
+// 由调用方跳过指纹查重；其余类型保持原有 REQUIRED / INVALID 打回。
+func resolveDocumentNumber(documentType, raw string) (string, *APIError) {
+	if normalized, ok := NormalizeDocumentNumber(raw); ok {
+		return normalized, nil
+	}
+	if documentNumberOptional(documentType) {
+		return "", nil
+	}
+	if strings.TrimSpace(raw) == "" {
+		return "", NewError("IDENTITY_DOCUMENT_NUMBER_REQUIRED")
+	}
+	return "", NewError("IDENTITY_DOCUMENT_NUMBER_INVALID")
+}
+
 // SaveDocument 复刻 SaveDocumentAsync：HMAC 字段回执校验 → 幂等重放 → 引擎提取 →
 // 过期/号码校验 → 同证件号去重 → 档案 upsert + 历史与幂等快照。
 func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 	userID, documentType string, front []byte, frontContentType string,
-	back []byte, backContentType string, operationID *uuid.UUID, rawOperationID,
+	back []byte, backContentType string, verificationID, operationID *uuid.UUID, rawOperationID,
 	includeFieldsHeader string) (map[string]any, *APIError) {
 	includeFields := strings.TrimSpace(includeFieldsHeader) != ""
 	if includeFields {
@@ -84,35 +105,31 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		}
 	}
 
-	extracted, engineErr := s.Engine.ExtractDocument(ctx, documentType, front, frontContentType, back, backContentType)
-	if engineErr != nil {
-		return nil, NewError("FACE_DEMO_UNAVAILABLE")
-	}
-	if !extracted.Success {
-		return nil, NewError(extracted.ErrorCode)
-	}
-	if extracted.IsExpired {
-		if documentType == "passport" {
-			return nil, NewError("IDENTITY_PASSPORT_EXPIRED")
+	var extracted *DocumentExtractionOutcome
+	var verification *IdentityVerification
+	if verificationID != nil {
+		loaded, record, apiErr := s.loadVerification(ctx, caller.TenantID, *verificationID, userID, documentType, front, back, time.Now().UTC())
+		if apiErr != nil {
+			return nil, apiErr
 		}
-		return nil, NewError("IDENTITY_DOCUMENT_EXPIRED")
-	}
-	normalizedDocNumber, ok := NormalizeDocumentNumber(extracted.DocumentNumber)
-	if !ok {
-		if strings.TrimSpace(extracted.DocumentNumber) == "" {
-			return nil, NewError("IDENTITY_DOCUMENT_NUMBER_REQUIRED")
+		extracted, verification = loaded, record
+	} else {
+		outcome, engineErr := s.Engine.ExtractDocument(ctx, documentType, front, frontContentType, back, backContentType)
+		if engineErr != nil {
+			return nil, NewError("FACE_DEMO_UNAVAILABLE")
 		}
-		return nil, NewError("IDENTITY_DOCUMENT_NUMBER_INVALID")
+		extracted = outcome
 	}
-	if includeFields && strings.TrimSpace(extracted.FullName) == "" {
-		return nil, NewError("IDENTITY_DOCUMENT_FIELDS_UNREADABLE")
+	normalizedDocNumber, apiErr := s.validateExtraction(documentType, extracted, includeFields)
+	if apiErr != nil {
+		return nil, apiErr
 	}
-
-	fingerprint := IdswyftDocumentNumberFingerprint(s.Config.APIKeySecret, normalizedDocNumber)
-	if existing, findErr := s.Profiles.FindByFingerprint(ctx, fingerprint); findErr == nil && existing != nil {
-		return nil, NewError("IDENTITY_DOCUMENT_ALREADY_RECORDED")
-	} else if findErr != nil && !isDBNotFound(findErr) {
-		return nil, NewError("IDENTITY_UNAVAILABLE")
+	if apiErr := s.checkFingerprint(ctx, normalizedDocNumber); apiErr != nil {
+		return nil, apiErr
+	}
+	fingerprint := ""
+	if normalizedDocNumber != "" {
+		fingerprint = IdswyftDocumentNumberFingerprint(s.Config.APIKeySecret, normalizedDocNumber)
 	}
 
 	now := time.Now().UTC()
@@ -164,6 +181,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 	if err := s.DB.WithContext(ctx).Create(&history).Error; err != nil {
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
+	s.consumeVerification(ctx, verification)
 
 	var responseFields *DocumentFields
 	if includeFields {

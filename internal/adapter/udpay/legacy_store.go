@@ -144,12 +144,17 @@ func (s *LegacyProfiles) BindDocument(ctx context.Context, row *LegacyIdentityRo
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 
+	// 护照/外国身份证未识别到号码时不写空串，唯一索引与 CHECK 约束只接受 NULL 或合法指纹。
+	var fingerprint *string
+	if binding.Fingerprint != "" {
+		fingerprint = &binding.Fingerprint
+	}
 	revision := uuid.NewString()
 	updates := map[string]any{
 		"document_type": binding.DocumentType, "passport_digest": binding.Digest,
 		"passport_ciphertext": frontEnc, "document_back_ciphertext": backEnc,
 		"passport_fields_ciphertext":  fieldsEnc,
-		"document_number_fingerprint": binding.Fingerprint,
+		"document_number_fingerprint": fingerprint,
 		"lifecycle_revision":          revision,
 	}
 	result := s.DB.WithContext(ctx).Model(&LegacyIdentityRow{}).
@@ -168,7 +173,7 @@ func (s *LegacyProfiles) BindDocument(ctx context.Context, row *LegacyIdentityRo
 	row.PassportDigest = &binding.Digest
 	row.PassportCiphertext = &frontEnc
 	row.PassportFieldsCiphertext = &fieldsEnc
-	row.DocumentNumberFingerprint = &binding.Fingerprint
+	row.DocumentNumberFingerprint = fingerprint
 	row.LifecycleRevision = &revision
 	if backEnc != nil {
 		row.DocumentBackCiphertext = backEnc

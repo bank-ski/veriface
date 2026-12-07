@@ -16,6 +16,7 @@ import (
 	"net/textproto"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,10 +46,12 @@ type engineStub struct {
 	fullName          string
 	docNumber         string
 	noFace            bool
+	extractCalls      atomic.Int32
 }
 
 func (e *engineStub) ExtractDocument(_ context.Context, documentType string,
 	_ []byte, _ string, _ []byte, _ string) (*DocumentExtractionOutcome, error) {
+	e.extractCalls.Add(1)
 	out := &DocumentExtractionOutcome{FullName: e.fullName, DocumentNumber: e.docNumber, IsExpired: e.expired}
 	if e.noFace {
 		out.ErrorCode = "IDENTITY_DOCUMENT_NO_FACE"
@@ -736,6 +739,47 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	}
 	if _, has := body["requestId"]; !has {
 		t.Fatalf("错误体缺 requestId: %v", body)
+	}
+}
+
+// TestUdpayVerifyTicketReuse 钉住只读核验与票据复用：verify 跑一次引擎，enroll 不再推理，
+// 票据消费后不可跨用户或重复使用。
+func TestUdpayVerifyTicketReuse(t *testing.T) {
+	g := newIntegration(t)
+	userID := "verify-user-" + uuid.NewString()
+	files := map[string][]byte{"front": pngBytes(), "back": append(pngBytes(), 1)}
+	form := func() *formPayload {
+		return buildForm(t, map[string]string{"user_id": userID, "document_type": "br_rg"}, files)
+	}
+	status, body := g.do(t, http.MethodPost, "/api/v2/identities/documents/verify", form(), nil)
+	if status != http.StatusOK {
+		t.Fatalf("verify: %d %v", status, body)
+	}
+	ticket, _ := body["verification_id"].(string)
+	if ticket == "" || g.engine.extractCalls.Load() != 1 {
+		t.Fatalf("verify ticket=%q extract=%d", ticket, g.engine.extractCalls.Load())
+	}
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents", form(),
+		map[string]string{"X-Identity-Verification-ID": ticket})
+	if status != http.StatusCreated || body["status"] != "document_saved" {
+		t.Fatalf("enroll: %d %v", status, body)
+	}
+	if g.engine.extractCalls.Load() != 1 {
+		t.Fatalf("enroll re-ran extraction: %d", g.engine.extractCalls.Load())
+	}
+	// 票据已消费：换用户重放必须拒绝。
+	otherUser := "verify-user-" + uuid.NewString()
+	reuse := buildForm(t, map[string]string{"user_id": otherUser, "document_type": "br_rg"}, files)
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents", reuse,
+		map[string]string{"X-Identity-Verification-ID": ticket})
+	if status != http.StatusConflict || body["code"] != "IDENTITY_VERIFICATION_INVALID" {
+		t.Fatalf("reused ticket: %d %v", status, body)
+	}
+	// 未知票据同样拒绝。
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents", form(),
+		map[string]string{"X-Identity-Verification-ID": uuid.NewString()})
+	if status != http.StatusConflict || body["code"] != "IDENTITY_VERIFICATION_INVALID" {
+		t.Fatalf("unknown ticket: %d %v", status, body)
 	}
 }
 

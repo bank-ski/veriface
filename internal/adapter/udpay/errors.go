@@ -25,6 +25,8 @@ var errorCatalog = map[string]struct {
 	"IDENTITY_DOCUMENT_ALREADY_RECORDED":  {409, "此身份证信息已被录入过，如有疑问请联系客服"},
 	"IDENTITY_ALREADY_AUTHENTICATED":      {409, "此人信息已被录入过，如有疑问请联系客服"},
 	"IDENTITY_NOT_AUTHENTICATED":          {409, "请先完成该用户的人脸录入。"},
+	"IDENTITY_VERIFICATION_INVALID":       {409, "核验票据无效或与本次提交不一致，请重新提交。"},
+	"IDENTITY_VERIFICATION_EXPIRED":       {410, "核验票据已过期，请重新提交。"},
 	"IDENTITY_SESSION_USED":               {409, "此会话已完成，如需再次验证请创建新会话。"},
 	"FACE_EMBED_BUSY":                     {409, "正在处理一次人脸采集，请等待完成。"},
 	"IDENTITY_CHANGED":                    {412, "处理期间身份档案发生变化，请重新创建会话。"},

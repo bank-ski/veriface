@@ -82,10 +82,26 @@ type CallbackEvent struct {
 
 func (CallbackEvent) TableName() string { return "udpay.callback_events" }
 
+// IdentityVerification 映射 udpay.identity_verifications：证件核验票据。
+// 仅保存加密的识别字段与人脸向量及正反面摘要，enroll 复用后即删除；不保存图片。
+type IdentityVerification struct {
+	ID               uuid.UUID `gorm:"column:id;type:uuid;primaryKey"`
+	TenantID         uuid.UUID `gorm:"column:tenant_id;type:uuid;not null;index:ix_udpay_verifications_tenant_user,priority:1"`
+	UserID           string    `gorm:"column:user_id;type:varchar(256);not null;index:ix_udpay_verifications_tenant_user,priority:2"`
+	DocumentType     string    `gorm:"column:document_type;type:varchar(32);not null"`
+	FrontDigest      string    `gorm:"column:front_digest;type:varchar(64);not null"`
+	BackDigest       string    `gorm:"column:back_digest;type:varchar(64);not null"`
+	FieldsCiphertext string    `gorm:"column:fields_ciphertext;type:text;not null"`
+	ExpiresAt        time.Time `gorm:"column:expires_at;type:timestamptz;not null;index:ix_udpay_verifications_expires"`
+	CreatedAt        time.Time `gorm:"column:created_at;type:timestamptz;not null;autoCreateTime:false"`
+}
+
+func (IdentityVerification) TableName() string { return "udpay.identity_verifications" }
+
 // AllModels 返回 AutoMigrate 模型清单。
 // 档案表直连 idswyft 的 public.identity_profiles，不在本 schema 维护。
 func AllModels() []any {
-	return []any{&IdentityOperation{}, &EmbedSession{}, &IdentityHistory{}, &CallbackEvent{}}
+	return []any{&IdentityOperation{}, &EmbedSession{}, &IdentityHistory{}, &CallbackEvent{}, &IdentityVerification{}}
 }
 
 // PartialIndexes 保留迁移钩子；档案唯一性沿用 idswyft 的
