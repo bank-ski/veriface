@@ -42,7 +42,9 @@ flowchart TD
     G -->|是| H["422 IDENTITY_DOCUMENT_EXPIRED"]
     G -->|否| I["规范化证件号"]
     I --> J{"号码合法?"}
-    J -->|否| K["422 NUMBER_REQUIRED / INVALID"]
+    J -->|否| K{"护照 / 外国身份证?"}
+    K -->|是| N
+    K -->|否| K2["422 NUMBER_REQUIRED / INVALID"]
     J -->|是| L{"租户内已存在同号?"}
     L -->|是| M["409 ALREADY_RECORDED"]
     L -->|否| N["加密字段/嵌入/照片"]
@@ -50,6 +52,11 @@ flowchart TD
     O --> P["写 history + 幂等快照"]
     P --> Q["201 document_saved"]
 ```
+
+护照与外国身份证（`national_id`）允许未识别到证件号：跳过号码查重，档案指纹写 `NULL`；
+巴西 CIN/RG/CNH 仍要求号码，缺失/非法分别返回 `IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `INVALID`。
+所有类型证件照片的人像与姓名仍为强校验：人像缺失返回 `IDENTITY_DOCUMENT_NO_FACE` / `IDENTITY_PASSPORT_INVALID`，
+姓名不可读返回 `IDENTITY_DOCUMENT_FIELDS_UNREADABLE`。
 
 ## 预识别流程
 
@@ -71,6 +78,30 @@ flowchart TD
 - 不写 profile、历史、失败计数，不带 `user_id`。
 - `cpf` 仅在巴西证件识别出校验位有效的印刷 CPF 时非空。
 - `issuing_country` 是旧 ONNX 版式路由的遗留字段；MiniCPM-OCR 直接读图，适配器接受但忽略，不传给引擎。
+
+## 只读核验与票据复用
+
+```mermaid
+flowchart TD
+    A["POST /documents/verify<br/>X-API-Key + user_id + document_type + front/back"] --> B["类型/正反面/去重规则"]
+    B --> C["Engine.ExtractDocument（OCR + 人像）"]
+    C --> D{"成功、未过期、号码与姓名可读?"}
+    D -->|否| E["422 / 409 打回"]
+    D -->|是| F{"证件号已录入 / 用户已绑定?"}
+    F -->|是| G["409"]
+    F -->|否| H["加密保存字段与人脸向量，签发 10 分钟票据"]
+    H --> I["返回识别字段 + verification_id"]
+    I --> J["POST /documents + X-Identity-Verification-ID"]
+    J --> K["校验租户/用户/类型/图片摘要/有效期"]
+    K --> L["复用票据免推理，原子查重后建档"]
+    L --> M["消费票据"]
+```
+
+要点：
+
+- `verify` 与建档使用同一套判定，但不写 profile、历史与失败计数；票据只冻结推理结果，数据库查重仍在 `enroll` 事务内重做。
+- 票据绑定租户、`user_id`、`document_type` 与正反面 SHA-256；重复使用、跨用户或图片变化返回 `IDENTITY_VERIFICATION_INVALID`（409）。
+- 票据过期返回 `IDENTITY_VERIFICATION_EXPIRED`（410），调用方应重新核验；无票据的 `/documents` 行为与原来一致。
 
 ### 与 MiniCPM-OCR 的交互方式
 
@@ -154,7 +185,7 @@ UDPay 专属映射留在适配器内：`document_type` → OCR 字段、证件�
 | 活体 metadata 非法 | `LIVENESS_METADATA_INVALID` | 400 |
 | 证件无人像 | `IDENTITY_DOCUMENT_NO_FACE` | 422 |
 | 证件过期 | `IDENTITY_DOCUMENT_EXPIRED` / `IDENTITY_PASSPORT_EXPIRED` | 422 |
-| 号码不可读 | `IDENTITY_DOCUMENT_NUMBER_REQUIRED` | 422 |
+| 号码不可读（巴西 CIN/RG/CNH；护照/外国身份证可缺省） | `IDENTITY_DOCUMENT_NUMBER_REQUIRED` | 422 |
 | 同号已录入 | `IDENTITY_DOCUMENT_ALREADY_RECORDED` | 409 |
 | 用户已绑定其他证件 | `IDENTITY_EXISTS` | 409 |
 | 未完成人脸录入 | `IDENTITY_NOT_AUTHENTICATED` | 409 |
