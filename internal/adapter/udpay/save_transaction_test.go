@@ -1,7 +1,9 @@
 package udpay
 
 import (
+	"encoding/json"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -88,5 +90,119 @@ FOR EACH ROW EXECUTE FUNCTION reject_identity_history()`).Error; err != nil {
 	g.db.Model(&LegacyIdentityRow{}).Where("external_user_id = ?", userID).Count(&profiles)
 	if profiles != 0 {
 		t.Fatalf("profile not deleted: %d", profiles)
+	}
+}
+
+type documentResult struct {
+	status int
+	body   map[string]any
+	err    error
+}
+
+// postDocumentRaw 供并发用例使用：不调用 t.Fatal，避免在 goroutine 中提前退出。
+func postDocumentRaw(g *integration, userID, operationID string, form *formPayload) documentResult {
+	request, err := http.NewRequest(http.MethodPost, g.ts.URL+"/api/v2/identities/documents", form.body)
+	if err != nil {
+		return documentResult{err: err}
+	}
+	request.Header.Set("X-API-Key", g.server.Config.DefaultAPIKey)
+	request.Header.Set("Content-Type", form.contentType)
+	request.Header.Set("X-Identity-Operation-ID", operationID)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return documentResult{err: err}
+	}
+	defer response.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(response.Body).Decode(&body)
+	return documentResult{status: response.StatusCode, body: body}
+}
+
+func TestConcurrentSameOperationIsIdempotent(t *testing.T) {
+	g := newIntegration(t)
+	const workers = 10
+	userID := "concurrent-same-op"
+	opID := uuid.NewString()
+	forms := make([]*formPayload, workers)
+	for i := range forms {
+		forms[i] = buildForm(t, map[string]string{"user_id": userID, "document_type": "br_rg"},
+			map[string][]byte{"front": pngBytes(), "back": append(pngBytes(), 1)})
+	}
+	results := make(chan documentResult, workers)
+	var wg sync.WaitGroup
+	for _, form := range forms {
+		wg.Add(1)
+		go func(form *formPayload) {
+			defer wg.Done()
+			results <- postDocumentRaw(g, userID, opID, form)
+		}(form)
+	}
+	wg.Wait()
+	close(results)
+
+	profileID, revision := "", ""
+	for result := range results {
+		if result.err != nil || result.status != http.StatusCreated {
+			t.Fatalf("concurrent same operation: status=%d err=%v body=%v", result.status, result.err, result.body)
+		}
+		id, _ := result.body["profile_id"].(string)
+		rev, _ := result.body["profile_revision"].(string)
+		if profileID == "" {
+			profileID, revision = id, rev
+		}
+		if id != profileID || rev != revision {
+			t.Fatalf("concurrent responses diverged: %v vs %s/%s", result.body, profileID, revision)
+		}
+	}
+	var profiles, operations, histories int64
+	g.db.Model(&LegacyIdentityRow{}).Where("external_user_id = ?", userID).Count(&profiles)
+	g.db.Model(&IdentityOperation{}).Where("operation_id = ?", opID).Count(&operations)
+	g.db.Model(&IdentityHistory{}).Where("user_id = ?", userID).Count(&histories)
+	if profiles != 1 || operations != 1 || histories != 1 {
+		t.Fatalf("concurrent writes duplicated: profiles=%d operations=%d histories=%d", profiles, operations, histories)
+	}
+}
+
+func TestConcurrentFingerprintOnlyOneWins(t *testing.T) {
+	g := newIntegration(t)
+	type request struct {
+		userID string
+		opID   string
+		form   *formPayload
+	}
+	requests := []request{
+		{userID: "fingerprint-user-a", opID: uuid.NewString()},
+		{userID: "fingerprint-user-b", opID: uuid.NewString()},
+	}
+	for i := range requests {
+		requests[i].form = buildForm(t, map[string]string{"user_id": requests[i].userID, "document_type": "br_rg"},
+			map[string][]byte{"front": pngBytes(), "back": append(pngBytes(), 1)})
+	}
+	results := make(chan documentResult, len(requests))
+	var wg sync.WaitGroup
+	for _, req := range requests {
+		wg.Add(1)
+		go func(req request) {
+			defer wg.Done()
+			results <- postDocumentRaw(g, req.userID, req.opID, req.form)
+		}(req)
+	}
+	wg.Wait()
+	close(results)
+
+	statuses := map[int]int{}
+	for result := range results {
+		if result.err != nil {
+			t.Fatalf("concurrent fingerprint: %v", result.err)
+		}
+		statuses[result.status]++
+	}
+	if statuses[http.StatusCreated] != 1 || statuses[http.StatusConflict] != 1 {
+		t.Fatalf("concurrent fingerprint statuses: %v", statuses)
+	}
+	var bound int64
+	g.db.Model(&LegacyIdentityRow{}).Where("passport_digest IS NOT NULL").Count(&bound)
+	if bound != 1 {
+		t.Fatalf("fingerprint binding count: %d", bound)
 	}
 }

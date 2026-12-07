@@ -215,7 +215,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			}
 			row, findErr = profiles.Ensure(ctx, caller.TenantID, userID, preferredID)
 			if findErr != nil {
-				txAPIErr = NewError("IDENTITY_UNAVAILABLE")
+				// 并发同用户/同 operation 可能由另一事务先创建；回滚后统一回读并归类。
 				return errRollback
 			}
 		}
@@ -251,7 +251,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 				UserID: userID, ProfileID: row.ID, ResponseSnapshotEnc: snapshotEnc, CreatedAt: now,
 			}
 			if err := tx.WithContext(ctx).Create(&operation).Error; err != nil {
-				txAPIErr = NewError("IDENTITY_UNAVAILABLE")
+				// operation 唯一冲突通常来自同 operation 并发首建；回滚后读取已提交快照。
 				return errRollback
 			}
 		}
@@ -262,6 +262,27 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		return nil, txAPIErr
 	}
 	if err != nil {
+		// 并发首建冲突后，优先返回另一事务已提交的同一 operation 快照。
+		if operationID != nil {
+			var existing IdentityOperation
+			if findErr := s.DB.WithContext(ctx).
+				Where("tenant_id = ? AND operation_id = ?", caller.TenantID, *operationID).
+				Take(&existing).Error; findErr == nil {
+				snapshot, decErr := decryptOperationSnapshot(s.Crypto, caller.TenantID, &existing)
+				if decErr == nil {
+					if got, _ := snapshot["user_id"].(string); got == userID {
+						if !includeFields {
+							delete(snapshot, "document_fields")
+						}
+						return snapshot, nil
+					}
+				}
+			}
+		}
+		// 同用户不同 operation 并发时，另一个事务可能已绑定档案。
+		if row, findErr := s.Profiles.Find(ctx, caller.TenantID, userID); findErr == nil && row.PassportDigest != nil {
+			return nil, NewError("IDENTITY_EXISTS")
+		}
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	return response, nil
