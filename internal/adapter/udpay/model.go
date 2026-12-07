@@ -8,7 +8,7 @@ import (
 
 // 实体复刻 C# UdpayEntities（schema=udpay，表名与列与 C# InitialUdpay 迁移一致）。
 
-// IdentityOperation 映射 udpay.identity_operations（幂等快照）。
+// IdentityOperation 映射 public.identity_operations（幂等快照）。
 type IdentityOperation struct {
 	ID                  uuid.UUID `gorm:"column:id;type:uuid;primaryKey"`
 	TenantID            uuid.UUID `gorm:"column:tenant_id;type:uuid;not null;uniqueIndex:ux_udpay_operations_tenant_op"`
@@ -19,9 +19,9 @@ type IdentityOperation struct {
 	CreatedAt           time.Time `gorm:"column:created_at;type:timestamptz;not null;autoCreateTime:false"`
 }
 
-func (IdentityOperation) TableName() string { return "udpay.identity_operations" }
+func (IdentityOperation) TableName() string { return "identity_operations" }
 
-// EmbedSession 映射 udpay.embed_sessions。
+// EmbedSession 映射 public.embed_sessions。
 type EmbedSession struct {
 	ID              uuid.UUID `gorm:"column:id;type:uuid;primaryKey"`
 	TenantID        uuid.UUID `gorm:"column:tenant_id;type:uuid;not null;index:ix_udpay_sessions_tenant_user"`
@@ -42,9 +42,9 @@ type EmbedSession struct {
 	CreatedAt           time.Time `gorm:"column:created_at;type:timestamptz;not null;autoCreateTime:false"`
 }
 
-func (EmbedSession) TableName() string { return "udpay.embed_sessions" }
+func (EmbedSession) TableName() string { return "embed_sessions" }
 
-// IdentityHistory 映射 udpay.identity_history。
+// IdentityHistory 映射 public.identity_history。
 type IdentityHistory struct {
 	SeqID         int64      `gorm:"column:seq_id;type:bigserial;primaryKey"`
 	RecordID      uuid.UUID  `gorm:"column:record_id;type:uuid;not null;uniqueIndex:ux_udpay_history_record"`
@@ -62,9 +62,9 @@ type IdentityHistory struct {
 	CompletedAt   *time.Time `gorm:"column:completed_at;type:timestamptz"`
 }
 
-func (IdentityHistory) TableName() string { return "udpay.identity_history" }
+func (IdentityHistory) TableName() string { return "identity_history" }
 
-// CallbackEvent 映射 udpay.callback_events。
+// CallbackEvent 映射 public.callback_events。
 type CallbackEvent struct {
 	EventID        uuid.UUID  `gorm:"column:event_id;type:uuid;primaryKey"`
 	EmbedSessionID uuid.UUID  `gorm:"column:embed_session_id;type:uuid;not null;index:ix_udpay_callbacks_session_created"`
@@ -80,9 +80,9 @@ type CallbackEvent struct {
 	CompletedAt    *time.Time `gorm:"column:completed_at;type:timestamptz"`
 }
 
-func (CallbackEvent) TableName() string { return "udpay.callback_events" }
+func (CallbackEvent) TableName() string { return "callback_events" }
 
-// IdentityVerification 映射 udpay.identity_verifications：证件核验票据。
+// IdentityVerification 映射 public.identity_verifications：证件核验票据。
 // 仅保存加密的识别字段与人脸向量及正反面摘要，enroll 复用后即删除；不保存图片。
 type IdentityVerification struct {
 	ID               uuid.UUID `gorm:"column:id;type:uuid;primaryKey"`
@@ -96,7 +96,7 @@ type IdentityVerification struct {
 	CreatedAt        time.Time `gorm:"column:created_at;type:timestamptz;not null;autoCreateTime:false"`
 }
 
-func (IdentityVerification) TableName() string { return "udpay.identity_verifications" }
+func (IdentityVerification) TableName() string { return "identity_verifications" }
 
 // AllModels 返回 AutoMigrate 模型清单。
 // 档案表直连 idswyft 的 public.identity_profiles，不在本 schema 维护。

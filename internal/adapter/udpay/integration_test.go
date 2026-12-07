@@ -138,11 +138,9 @@ func newIntegration(t *testing.T) *integration {
 			_ = sqlDB.Close()
 		}
 	})
-	if err := db.Exec(`DROP SCHEMA IF EXISTS udpay CASCADE`).Error; err != nil {
-		t.Fatalf("drop schema: %v", err)
-	}
-	if err := db.Exec(`CREATE SCHEMA udpay`).Error; err != nil {
-		t.Fatalf("create schema: %v", err)
+	if err := db.Exec(`DROP TABLE IF EXISTS public.identity_operations, public.embed_sessions,
+		public.identity_history, public.callback_events, public.identity_verifications CASCADE`).Error; err != nil {
+		t.Fatalf("drop adapter tables: %v", err)
 	}
 	if err := db.AutoMigrate(AllModels()...); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -199,7 +197,6 @@ func newIntegration(t *testing.T) *integration {
 	t.Cleanup(webhook.server.Close)
 
 	cfg := Config{
-		AuthMode:                   AuthModeStatic,
 		DefaultAPIKey:              "ik_" + strings.Repeat("a1", 32),
 		DefaultTenantID:            testTenant,
 		APIKeySecret:               "test-api-key-secret",

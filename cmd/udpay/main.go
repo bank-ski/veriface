@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -87,10 +88,7 @@ func main() {
 
 	server := &udpay.Server{
 		Config: cfg,
-		Auth: &udpay.Authenticator{
-			Config: cfg,
-			DB:     db,
-		},
+		Auth:   &udpay.Authenticator{Config: cfg},
 		Service: &udpay.Service{
 			DB:       db,
 			Crypto:   udpay.NewCrypto(cfg.EncryptionKey),
@@ -104,7 +102,7 @@ func main() {
 		Revision:   buildRevision,
 	}
 	slog.Info("UDPay 适配层已启动", "addr", cfg.ListenAddr, "engine", "core(onnx+ocr)",
-		"frontend", cfg.FrontendURL, "auth_mode", int(cfg.AuthMode), "profile_store", "idswyft",
+		"frontend", cfg.FrontendURL, "auth", "static", "profile_store", "identity_profiles",
 		"addr_source", cfg.AddrSource,
 		"ocr_image_mode", cfg.OCRImageMode,
 		"ocr_prompt_mode", cfg.OCRPromptMode,
@@ -146,9 +144,6 @@ func openDatabase(dsn string) (*gorm.DB, error) {
 // validateSecrets 在启动时拒绝缺失的关键密钥，避免 Pod 起来后才在请求路径
 // 报错，或加密密钥随机生成导致重启后旧数据无法解密。
 func validateSecrets(cfg udpay.Config) error {
-	if cfg.AuthModeInvalid != "" {
-		return fmt.Errorf("UDPAY_API_KEY_AUTH_MODE 仅支持 static/platform/hybrid，当前为 %q", cfg.AuthModeInvalid)
-	}
 	if cfg.OCRImageModeInvalid != "" {
 		return fmt.Errorf("OCR_IMAGE_MODE 仅支持 multi/single，当前为 %q", cfg.OCRImageModeInvalid)
 	}
@@ -158,18 +153,14 @@ func validateSecrets(cfg udpay.Config) error {
 	if len(strings.TrimSpace(cfg.EncryptionKey)) < 32 {
 		return fmt.Errorf("ENCRYPTION_KEY 必须至少 32 字符")
 	}
-	if cfg.AuthMode == udpay.AuthModePlatform || cfg.AuthMode == udpay.AuthModeHybrid {
-		if strings.TrimSpace(cfg.PlatformKeySecret) == "" {
-			return fmt.Errorf("平台鉴权模式需要 API_KEY_SECRET")
-		}
+	if strings.TrimSpace(cfg.DefaultAPIKey) == "" || strings.TrimSpace(cfg.DefaultTenantID) == "" {
+		return fmt.Errorf("需要 DEFAULT_API_KEY 与 DEFAULT_TENANT_ID")
 	}
-	if cfg.AuthMode == udpay.AuthModeStatic {
-		if strings.TrimSpace(cfg.DefaultAPIKey) == "" || strings.TrimSpace(cfg.DefaultTenantID) == "" {
-			return fmt.Errorf("静态鉴权模式需要 DEFAULT_API_KEY 与 DEFAULT_TENANT_ID")
-		}
+	if _, err := uuid.Parse(strings.TrimSpace(cfg.DefaultTenantID)); err != nil {
+		return fmt.Errorf("DEFAULT_TENANT_ID 必须是 UUID")
 	}
 	if strings.TrimSpace(cfg.APIKeySecret) == "" {
-		return fmt.Errorf("直连 idswyft 档案需要 API_KEY_SECRET（证件号指纹口径）")
+		return fmt.Errorf("证件号指纹需要 API_KEY_SECRET")
 	}
 	return nil
 }
@@ -180,9 +171,6 @@ func migrate(ctx context.Context, db *gorm.DB) error {
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`SELECT pg_advisory_xact_lock(?)`, migrationLockKey).Error; err != nil {
 			return fmt.Errorf("获取迁移锁: %w", err)
-		}
-		if err := tx.Exec(`CREATE SCHEMA IF NOT EXISTS udpay`).Error; err != nil {
-			return fmt.Errorf("创建 udpay schema: %w", err)
 		}
 		if err := tx.AutoMigrate(udpay.AllModels()...); err != nil {
 			return fmt.Errorf("UDPay 表迁移: %w", err)

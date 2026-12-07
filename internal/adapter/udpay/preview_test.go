@@ -103,7 +103,7 @@ func TestPreviewDocument(t *testing.T) {
 // TestPreviewHTTPWithCPayStyleUpload 用 cpay-api 相同的 multipart.CreateFormFile
 // （文件部位为 application/octet-stream）走完整鉴权 + 路由 + 预识别链路。
 func TestPreviewHTTPWithCPayStyleUpload(t *testing.T) {
-	cfg := Config{AuthMode: AuthModeStatic, DefaultAPIKey: "ik_test", DefaultTenantID: uuid.NewString(),
+	cfg := Config{DefaultAPIKey: "ik_test", DefaultTenantID: uuid.NewString(),
 		RateLimitPerMinute: 120}
 	server := &Server{
 		Config: cfg,

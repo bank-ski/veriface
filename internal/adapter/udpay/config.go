@@ -10,23 +10,9 @@ import (
 	"time"
 )
 
-// AuthMode 是 X-API-Key 鉴权模式（对应 C# ApiKeyAuthMode）。
-type AuthMode int
-
-const (
-	// AuthModePlatform 按平台 Key 表解析租户。
-	AuthModePlatform AuthMode = iota
-	// AuthModeStatic 固定 Key + 固定租户。
-	AuthModeStatic
-	// AuthModeHybrid 先平台后静态。
-	AuthModeHybrid
-)
-
 // Config 是适配层配置（全部来自环境变量，不写入任何凭据字面量）。
 type Config struct {
-	AuthMode AuthMode
-
-	// DefaultAPIKey / DefaultTenantID：静态模式凭据（DEFAULT_API_KEY / DEFAULT_TENANT_ID）。
+	// DefaultAPIKey 是唯一鉴权凭据；DefaultTenantID 是档案加密作用域使用的固定租户 UUID。
 	DefaultAPIKey         string
 	DefaultTenantID       string
 	FaceWebhookKey        string // IDENTITY_FACE_WEBHOOK_API_KEY
@@ -35,8 +21,7 @@ type Config struct {
 	FaceModelDir          string // FACE_MODEL_DIR，默认 models/face
 	OCRBaseURL            string // OCR_BASE_URL，默认 http://127.0.0.1:18499/v1
 	DatabaseURL           string // DATABASE_URL
-	PlatformKeySecret     string // 平台 Key 哈希口径：直接复用 idswyft 的 API_KEY_SECRET
-	APIKeySecret          string // API_KEY_SECRET：证件号指纹与平台 Key 哈希共用（idswyft 口径）
+	APIKeySecret          string // API_KEY_SECRET：证件号指纹口径
 	EncryptionKeyPrevious string // ENCRYPTION_KEY_PREVIOUS：idswyft 旧主密钥（读取回退）
 
 	EmbedSessionTTL   time.Duration // 默认 180s，clamp 30s–1h
@@ -71,13 +56,10 @@ type Config struct {
 	OCRPromptModeInvalid string
 
 	// 以下为启动日志展示的生效来源（只有变量名，不含值）。
-	AddrSource           string
-	PlatformSecretSource string
-	CORSOriginsSource    string
-	RateLimitSource      string
-	WebhookHostSource    string
-	// AuthModeInvalid 非空表示 UDPAY_API_KEY_AUTH_MODE 配了未支持的值，启动时拒绝。
-	AuthModeInvalid string
+	AddrSource        string
+	CORSOriginsSource string
+	RateLimitSource   string
+	WebhookHostSource string
 }
 
 // envSlice 读取逗号分隔的列表环境变量，去空项与首尾空白。
@@ -125,7 +107,6 @@ func LoadConfig() Config {
 		OCRBaseURL:                 envStr("OCR_BASE_URL", "http://127.0.0.1:18499/v1"),
 		DatabaseURL:                os.Getenv("DATABASE_URL"),
 		APIKeySecret:               os.Getenv("API_KEY_SECRET"),
-		PlatformKeySecret:          os.Getenv("API_KEY_SECRET"),
 		EncryptionKeyPrevious:      os.Getenv("ENCRYPTION_KEY_PREVIOUS"),
 		EmbedSessionTTL:            time.Duration(envInt("EMBED_SESSION_TTL_SECONDS", 180)) * time.Second,
 		CallbackLease:              time.Duration(envInt("CALLBACK_LEASE_SECONDS", 65)) * time.Second,
@@ -168,18 +149,6 @@ func LoadConfig() Config {
 		cfg.WebhookHostSource = "unset"
 	}
 
-	authModeRaw := strings.ToLower(strings.TrimSpace(envStr("UDPAY_API_KEY_AUTH_MODE", "static")))
-	switch authModeRaw {
-	case "static":
-		cfg.AuthMode = AuthModeStatic
-	case "platform":
-		cfg.AuthMode = AuthModePlatform
-	case "hybrid":
-		cfg.AuthMode = AuthModeHybrid
-	default:
-		cfg.AuthMode = AuthModeStatic
-		cfg.AuthModeInvalid = authModeRaw
-	}
 	return cfg
 }
 
