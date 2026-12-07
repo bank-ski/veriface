@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -85,6 +86,9 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			if json.Unmarshal([]byte(snapshotJSON), &snapshot) != nil {
 				return nil, NewError("IDENTITY_UNAVAILABLE")
 			}
+			if got, _ := snapshot["user_id"].(string); got != userID {
+				return nil, NewError("IDENTITY_INVALID")
+			}
 			if !includeFields {
 				delete(snapshot, "document_fields")
 			}
@@ -124,33 +128,12 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 	if apiErr != nil {
 		return nil, apiErr
 	}
-	if apiErr := s.checkFingerprint(ctx, normalizedDocNumber); apiErr != nil {
-		return nil, apiErr
-	}
 	fingerprint := ""
 	if normalizedDocNumber != "" {
 		fingerprint = IdswyftDocumentNumberFingerprint(s.Config.APIKeySecret, normalizedDocNumber)
 	}
 
 	now := time.Now().UTC()
-	row, findErr := s.Profiles.Find(ctx, caller.TenantID, userID)
-	switch {
-	case findErr == nil && row.PassportDigest != nil:
-		return nil, NewError("IDENTITY_EXISTS")
-	case findErr != nil && !isDBNotFound(findErr):
-		return nil, NewError("IDENTITY_UNAVAILABLE")
-	}
-	if isDBNotFound(findErr) {
-		var preferredID *uuid.UUID
-		if operationID != nil {
-			preferredID = operationID
-		}
-		row, findErr = s.Profiles.Ensure(ctx, caller.TenantID, userID, preferredID)
-		if findErr != nil {
-			return nil, NewError("IDENTITY_UNAVAILABLE")
-		}
-	}
-
 	docFields := DocumentFields{FullName: strings.TrimSpace(extracted.FullName),
 		DocumentNumber: normalizedDocNumber, CPF: strings.TrimSpace(extracted.CPF)}
 	binding := LegacyDocumentBinding{
@@ -158,11 +141,6 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		Digest:      IdswyftDocumentDigest(documentType, front, back),
 		Fingerprint: fingerprint, Fields: docFields,
 	}
-	row, bindErr := s.Profiles.BindDocument(ctx, row, binding)
-	if bindErr != nil {
-		return nil, bindErr
-	}
-
 	archivePhotos := []FacePhoto{
 		{Type: "document_front", MimeType: frontContentType, Timestamp: now.UnixMilli(), Base64: base64Std(front)},
 	}
@@ -178,28 +156,128 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		PhotoCount: len(archivePhotos), PhotosEnc: &photosEnc,
 		CreatedAt: now, CompletedAt: &now,
 	}
-	if err := s.DB.WithContext(ctx).Create(&history).Error; err != nil {
+
+	var response map[string]any
+	var txAPIErr *APIError
+	errRollback := errors.New("save document rollback")
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		profiles := *s.Profiles
+		profiles.DB = tx
+		// 事务内再次检查操作快照，兼容并发重放：命中即返回首次结果。
+		if operationID != nil {
+			var existing IdentityOperation
+			findErr := tx.WithContext(ctx).
+				Where("tenant_id = ? AND operation_id = ?", caller.TenantID, *operationID).
+				Take(&existing).Error
+			switch {
+			case findErr == nil:
+				snapshot, decErr := decryptOperationSnapshot(s.Crypto, caller.TenantID, &existing)
+				if decErr != nil {
+					txAPIErr = NewError("IDENTITY_UNAVAILABLE")
+					return errRollback
+				}
+				if got, _ := snapshot["user_id"].(string); got != userID {
+					txAPIErr = NewError("IDENTITY_INVALID")
+					return errRollback
+				}
+				if !includeFields {
+					delete(snapshot, "document_fields")
+				}
+				response = snapshot
+				return nil
+			case !isDBNotFound(findErr):
+				txAPIErr = NewError("IDENTITY_UNAVAILABLE")
+				return errRollback
+			}
+		}
+		if normalizedDocNumber != "" {
+			if existing, findErr := profiles.FindByFingerprint(ctx, fingerprint); findErr == nil && existing != nil {
+				txAPIErr = NewError("IDENTITY_DOCUMENT_ALREADY_RECORDED")
+				return errRollback
+			} else if findErr != nil && !isDBNotFound(findErr) {
+				txAPIErr = NewError("IDENTITY_UNAVAILABLE")
+				return errRollback
+			}
+		}
+		row, findErr := profiles.Find(ctx, caller.TenantID, userID)
+		switch {
+		case findErr == nil && row.PassportDigest != nil:
+			txAPIErr = NewError("IDENTITY_EXISTS")
+			return errRollback
+		case findErr != nil && !isDBNotFound(findErr):
+			txAPIErr = NewError("IDENTITY_UNAVAILABLE")
+			return errRollback
+		}
+		if isDBNotFound(findErr) {
+			var preferredID *uuid.UUID
+			if operationID != nil {
+				preferredID = operationID
+			}
+			row, findErr = profiles.Ensure(ctx, caller.TenantID, userID, preferredID)
+			if findErr != nil {
+				txAPIErr = NewError("IDENTITY_UNAVAILABLE")
+				return errRollback
+			}
+		}
+		row, bindErr := profiles.BindDocument(ctx, row, binding)
+		if bindErr != nil {
+			txAPIErr = bindErr
+			return errRollback
+		}
+		if err := tx.WithContext(ctx).Create(&history).Error; err != nil {
+			txAPIErr = NewError("IDENTITY_UNAVAILABLE")
+			return errRollback
+		}
+		if verification != nil {
+			// 票据删除失败不影响档案事务；过期清理会兜底。
+			_ = tx.WithContext(ctx).Delete(&IdentityVerification{}, "id = ?", verification.ID).Error
+		}
+		var responseFields *DocumentFields
+		if includeFields {
+			responseFields = &docFields
+		}
+		fullResponse := legacyProfileResponse(row, responseFields, nil)
+		fullResponse["profile_revision"] = legacyRevision(row)
+		if operationID != nil {
+			snapshotWithFields := legacyProfileResponse(row, &docFields, nil)
+			snapshotWithFields["profile_revision"] = legacyRevision(row)
+			snapshotEnc, encErr := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(snapshotWithFields)))
+			if encErr != nil {
+				txAPIErr = NewError("IDENTITY_UNAVAILABLE")
+				return errRollback
+			}
+			operation := IdentityOperation{
+				ID: uuid.New(), TenantID: caller.TenantID, OperationID: *operationID,
+				UserID: userID, ProfileID: row.ID, ResponseSnapshotEnc: snapshotEnc, CreatedAt: now,
+			}
+			if err := tx.WithContext(ctx).Create(&operation).Error; err != nil {
+				txAPIErr = NewError("IDENTITY_UNAVAILABLE")
+				return errRollback
+			}
+		}
+		response = fullResponse
+		return nil
+	})
+	if txAPIErr != nil {
+		return nil, txAPIErr
+	}
+	if err != nil {
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
-	s.consumeVerification(ctx, verification)
+	return response, nil
+}
 
-	var responseFields *DocumentFields
-	if includeFields {
-		responseFields = &docFields
+// decryptOperationSnapshot 解密幂等快照，供 SaveDocument 的首次/事务内重放共用。
+func decryptOperationSnapshot(crypto *Crypto, tenantID uuid.UUID, operation *IdentityOperation) (map[string]any, error) {
+	snapshotJSON, err := crypto.Decrypt(tenantID, operation.ResponseSnapshotEnc)
+	if err != nil {
+		return nil, err
 	}
-	fullResponse := legacyProfileResponse(row, responseFields, nil)
-	if operationID != nil {
-		snapshotWithFields := legacyProfileResponse(row, &docFields, nil)
-		snapshotEnc, _ := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(snapshotWithFields)))
-		operation := IdentityOperation{
-			ID: uuid.New(), TenantID: caller.TenantID, OperationID: *operationID,
-			UserID: userID, ProfileID: row.ID, ResponseSnapshotEnc: snapshotEnc, CreatedAt: now,
-		}
-		if err := s.DB.WithContext(ctx).Create(&operation).Error; err != nil {
-			return nil, NewError("IDENTITY_UNAVAILABLE")
-		}
+	var snapshot map[string]any
+	if json.Unmarshal([]byte(snapshotJSON), &snapshot) != nil {
+		return nil, errors.New("snapshot invalid")
 	}
-	return fullResponse, nil
+	return snapshot, nil
 }
 
 // PreviewDocument 是仅识别不建档的预识别：不写 profile、历史、失败计数。

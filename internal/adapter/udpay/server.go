@@ -659,7 +659,7 @@ func (s *Server) handleProfileDelete(w http.ResponseWriter, r *http.Request, cal
 	if apiErr != nil {
 		return apiErr
 	}
-	if apiErr := s.Service.DeleteProfile(r.Context(), caller.TenantID, userID, r.Header.Get("If-Match")); apiErr != nil {
+	if apiErr := s.Service.DeleteProfile(r.Context(), caller.TenantID, userID, r.Header.Get("If-Match"), r.Header.Get("X-Identity-Profile-Revision")); apiErr != nil {
 		return apiErr
 	}
 	w.WriteHeader(http.StatusNoContent)

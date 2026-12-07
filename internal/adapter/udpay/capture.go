@@ -215,15 +215,19 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 			s.resetSession(ctx, session.ID, "active")
 			return nil, NewError("FACE_DEMO_UNAVAILABLE")
 		}
-		if _, certErr := s.Profiles.Certify(ctx, row, selfie, snapshots); certErr != nil {
+		certified, certErr := s.Profiles.Certify(ctx, row, selfie, snapshots)
+		if certErr != nil {
 			s.resetSession(ctx, session.ID, "active")
 			return nil, certErr
 		}
+		// 认证会轮换档案 revision；同步到会话，结果查询不能再用旧版本判定冲突。
+		session.ProfileRevisionUUID = legacyRevision(certified)
 	}
 
 	finalResult := buildResult(matched, failureCode)
 	if err := s.DB.WithContext(ctx).Model(&EmbedSession{}).Where("id = ?", session.ID).
-		Updates(map[string]any{"status": "completed", "result_json": jsonString(mustJSON(finalResult))}).Error; err != nil {
+		Updates(map[string]any{"status": "completed", "result_json": jsonString(mustJSON(finalResult)),
+			"profile_revision_uuid": session.ProfileRevisionUUID}).Error; err != nil {
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 
@@ -246,7 +250,7 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 
 // DeleteProfile 复刻 idswyft 语义：If-Match 仅允许删除未认证的初始档案（否则 412），
 // 无 If-Match 时幂等整档删除；墓碑由 idswyft 表触发器写入。
-func (s *Service) DeleteProfile(ctx context.Context, tenantID uuid.UUID, userID, ifMatchHeader string) *APIError {
+func (s *Service) DeleteProfile(ctx context.Context, tenantID uuid.UUID, userID, ifMatchHeader, revisionHeader string) *APIError {
 	var expectedProfileID *uuid.UUID
 	if strings.TrimSpace(ifMatchHeader) != "" {
 		trimmed := strings.TrimSpace(ifMatchHeader)
@@ -259,6 +263,15 @@ func (s *Service) DeleteProfile(ctx context.Context, tenantID uuid.UUID, userID,
 		}
 		expectedProfileID = &parsed
 	}
+	var expectedRevision *string
+	if strings.TrimSpace(revisionHeader) != "" {
+		parsed, err := uuid.Parse(strings.TrimSpace(revisionHeader))
+		if err != nil {
+			return NewError("IDENTITY_INVALID")
+		}
+		normalized := parsed.String()
+		expectedRevision = &normalized
+	}
 	var existingID *uuid.UUID
 	if expectedProfileID == nil {
 		row, findErr := s.Profiles.Find(ctx, tenantID, userID)
@@ -270,7 +283,7 @@ func (s *Service) DeleteProfile(ctx context.Context, tenantID uuid.UUID, userID,
 			return NewError("IDENTITY_UNAVAILABLE")
 		}
 	}
-	if apiErr := s.Profiles.Delete(ctx, tenantID, userID, expectedProfileID); apiErr != nil {
+	if apiErr := s.Profiles.Delete(ctx, tenantID, userID, expectedProfileID, expectedRevision); apiErr != nil {
 		return apiErr
 	}
 	cleanupID := expectedProfileID

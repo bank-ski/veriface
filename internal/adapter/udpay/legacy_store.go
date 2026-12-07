@@ -275,12 +275,17 @@ func (s *LegacyProfiles) UnlinkFace(ctx context.Context, developerID uuid.UUID, 
 
 // Delete 物理删除档案（墓碑由 idswyft 触发器写入）。
 // 带 expectedProfileID 时只允许删除未认证且仍是初始版本的档案，否则 412。
-func (s *LegacyProfiles) Delete(ctx context.Context, developerID uuid.UUID, userID string, expectedProfileID *uuid.UUID) *APIError {
+func (s *LegacyProfiles) Delete(ctx context.Context, developerID uuid.UUID, userID string, expectedProfileID *uuid.UUID, expectedRevision *string) *APIError {
 	query := s.DB.WithContext(ctx).
 		Where("developer_id = ? AND external_user_id = ?", developerID, userID)
 	if expectedProfileID != nil {
+		// 指定 revision 时允许删除本次 enroll 刚绑定的档案；未指定时保留旧的“仅删除初始档案”语义。
+		revision := IdswyftInitialRevision
+		if expectedRevision != nil {
+			revision = *expectedRevision
+		}
 		result := query.
-			Where("id = ? AND authenticated_at IS NULL AND lifecycle_revision = ?", *expectedProfileID, IdswyftInitialRevision).
+			Where("id = ? AND authenticated_at IS NULL AND lifecycle_revision = ?", *expectedProfileID, revision).
 			Delete(&LegacyIdentityRow{})
 		if result.Error != nil {
 			return NewError("IDENTITY_UNAVAILABLE")
