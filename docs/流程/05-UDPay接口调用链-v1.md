@@ -102,7 +102,7 @@ flowchart TD
     K --> L["OCR 字段 + ONNX 人像存在性"]
     L --> M["IDSW 加密 front/back/fields"]
     M --> N[("public.identity_profiles")]
-    N --> O["udpay.identity_history + 幂等快照"]
+    N --> O["public.identity_history + 幂等快照"]
     O --> P["cpay-api 同步账本回写"]
 ```
 
@@ -161,13 +161,13 @@ flowchart TD
     C --> D["校验 parent_origin 同源"]
     D --> E["校验 callback_host（SSRF/私网）"]
     E --> F["校验档案/认证状态"]
-    F --> G[("udpay.embed_sessions + token 哈希")]
+    F --> G[("public.embed_sessions + token 哈希")]
     G --> H["返回 embed_url + session"]
     A --> I["udpay POST /session-info"]
     A --> J["udpay GET /sessions/{id}/callback"]
     A --> R["udpay GET /sessions/{id}/result"]
     I --> G
-    J --> K[("udpay.callback_events")]
+    J --> K[("public.callback_events")]
     R --> G
 ```
 
@@ -289,7 +289,7 @@ sequenceDiagram
 flowchart LR
     A["调用方 X-API-Key"] --> B["udpay /profile /photos /history /history/detail"]
     B --> C["鉴权 → 租户"]
-    C --> D[("identity_profiles + udpay.identity_history")]
+    C --> D[("identity_profiles + identity_history")]
     D --> E["解密 IDSW 字段/照片"]
     E --> F["返回档案/照片/历史 DTO"]
 ```
@@ -393,7 +393,7 @@ sequenceDiagram
 
 ## 调用链共性
 
-- 鉴权：`X-API-Key`（static/platform/hybrid），所有业务链路先解析租户；
+- 鉴权：`X-API-Key`（仅 `DEFAULT_API_KEY`），所有业务链路使用固定 `DEFAULT_TENANT_ID`；
 - 回调：udpay → 业务方 `/w/v1/webhooks/face-kyc/{approved,failed}`，`X-API-Key` + JSON code=200 才算确认；
 - 加密：证件/人脸/字段 IDSW 信封，scope=`developer_id:profile_id:kind`；向量不落库；
 - 幂等：建档指纹/operation_id、会话状态机、回调事件；

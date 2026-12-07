@@ -305,9 +305,8 @@ curl -s -X POST http://127.0.0.1:8092/liveness \
 
 - 13 个 `/api/v2/identities/*` 端点（含 `documents/preview` 预识别）、抓拍会话、face-kyc 双向回调
 - 身份档案由本服务直接管理：原地读写 `public.identity_profiles`（IDSW 信封 + `ENCRYPTION_KEY`），
-  存量档案无需迁移，兼容既有身份服务读取；会话/历史/回调事件在 `udpay` schema
-- X-API-Key 鉴权（`static` 默认，保留 `platform` / `hybrid`）；证件号沿用既有指纹口径，
-  全平台唯一
+  存量档案按 IDSW 信封直接读取；会话/历史/回调事件在 `public` schema
+- X-API-Key 静态鉴权（`DEFAULT_API_KEY` + 固定 `DEFAULT_TENANT_ID`，不查询 Key/租户表）；证件号沿用既有指纹口径
 - 人脸向量不落库：认证时解密证件照/认证照实时抽嵌入比对（身份认证既有行为）
 - 引擎固定为进程内 `CoreEngine`：ONNX 人脸 + MiniCPM-OCR
 
@@ -320,8 +319,8 @@ cp deploy/udpay.env.example deploy/udpay.env   # 填 DATABASE_URL / 密钥
 ./scripts/start_udpay.sh                       # 适配层，默认 127.0.0.1:8095
 ```
 
-首次启动会创建 `udpay` schema 并 AutoMigrate（`UDPAY_AUTO_MIGRATE=1`）；
-`public.identity_profiles` 由既有迁移负责创建，本服务不会重建它。
+首次启动会 AutoMigrate 适配器表到 `public`（`UDPAY_AUTO_MIGRATE=1`）；
+`public.identity_profiles`、`identity_profile_tombstones` 由配套 SQL 维护，本服务不会重建它们。
 `DATABASE_URL` 指向现有身份数据库；默认鉴权 `static`（`DEFAULT_API_KEY` +
 `DEFAULT_TENANT_ID`，后者等于 CPay 调用 Key 所属的租户 `developer_id`）；
 直连档案还要求 `API_KEY_SECRET`（证件号指纹口径），读取旧档案可配 `ENCRYPTION_KEY_PREVIOUS`。
