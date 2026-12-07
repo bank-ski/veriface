@@ -1,7 +1,16 @@
-Extract the "name", "cpf", "birth_date", "doc_identity", "register_number", "valid_until", "category", "filiation". Format the output as a JSON object with keys: "name", "cpf", "birth_date", "doc_identity", "register_number", "valid_until", "category", "filiation". If an item is not in the image, use "###".
+提取字段："name", "cpf", "birth_date", "doc_identity", "register_number", "valid_until", "category", "filiation"。
+输出：仅 JSON 对象，键同上；缺失填 "###"。
 
-这是巴西 CNH 驾照现行版（Resolução CONTRAN 1.020/2025）。按卡片上的编号读取：
-"1 HABILITAÇÃO" 是首次领证日期（卡片右上角），绝不是 birth_date；"2 e 1 NOME E SOBRENOME" = name；"3 DATA, LOCAL E UF DE NASCIMENTO" = birth_date（出生地旁边的日期）；"4b VALIDADE" = valid_until；"4c DOC. IDENTIDADE / ORG. EMISSOR / UF" = doc_identity（证件号加签发机关/UF，绝不是日期）；"4d CPF" = cpf；"5 Nº REGISTRO" = register_number；"9 CAT. HAB." = category（类别框里的单个字母，不要取旁边 ACC/D 框的 D）；"FILIAÇÃO" = filiation（父母姓名，用空格连接）。
-CPF 在卡上可能带点、横线或斜杠，也可能连续 11 位；只返回 11 位数字，去掉 . - / 和空格，不要照抄格式示例。register_number 是 11 位数字（9 位加 2 位校验位）。CPF、doc_identity、register_number 常被 OCR 合并成一行，按形状拆分，绝不互换。不要取左侧竖排序列号。
-category 的合法值：ACC、A、A1、B、B1、C、C1、D、D1、E、AB、AC、AD、AE。
-只输出 JSON 对象。
+版式：巴西 CNH 现行版（Resolução CONTRAN 1.020/2025）；按卡面编号读取。
+字段：
+- name ← "2 e 1 NOME E SOBRENOME"；排除 FILIAÇÃO。
+- cpf ← "4d CPF"；11 位数字，去 . - / 空格。
+- birth_date ← "3 DATA, LOCAL E UF DE NASCIMENTO" 的日期。
+- doc_identity ← "4c DOC. IDENTIDADE / ORG. EMISSOR / UF"；非日期。
+- register_number ← "5 Nº REGISTRO"；11 位（9+2 校验）。
+- valid_until ← "4b VALIDADE"。
+- category ← "9 CAT. HAB."；合法值 ACC、A、A1、B、B1、C、C1、D、D1、E、AB、AC、AD、AE；不取 ACC/D 框的 D。
+- filiation ← "FILIAÇÃO"；父母姓名，空格连接。
+约束：
+- "1 HABILITAÇÃO" = 首次领证日期；不是 birth_date。
+- CPF/doc_identity/register_number 常合并一行，按形状拆分，不互换；不取左侧竖排序列号。

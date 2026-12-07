@@ -2,19 +2,31 @@ package ocr
 
 import (
 	"embed"
-	"strconv"
+	"fmt"
 	"strings"
 )
 
-// layoutPrompts holds one prompt file per document layout version. Keep the
-// field list in each file in sync with PresetFields; prompts_test.go enforces this.
-// Versions are separate files because 1983 SP paper, 2018 paper and CIN 2022 are
-// all still in circulation and print different labels.
+// layoutPrompts 保存每个版式版本的提示词文件；字段清单需与 PresetFields 保持一致
+// （prompts_test.go 校验）。1983 SP 纸版、2018 纸版与 CIN 2022 仍在流通且印刷标签不同，
+// 因此按版本拆文件。
 //
 //go:embed prompts/*.txt
 var layoutPrompts embed.FS
 
-// layoutPromptFiles maps a layout version to its embedded prompt file.
+// genericKIEPromptFile 是通用字段抽取模板；{{fields}} 会替换为带引号的字段列表。
+const genericKIEPromptFile = "prompts/generic_kie.txt"
+
+var genericKIEPrompt = mustReadPrompt(genericKIEPromptFile)
+
+func mustReadPrompt(path string) string {
+	raw, err := layoutPrompts.ReadFile(path)
+	if err != nil {
+		panic(fmt.Sprintf("embedded prompt %s: %v", path, err))
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// layoutPromptFiles 映射版式版本到嵌入的提示词文件。
 var layoutPromptFiles = map[string]string{
 	"br_cin_2022":   "prompts/br_cin_2022.txt",
 	"br_rg_sp_1983": "prompts/br_rg_sp_1983.txt",
@@ -22,16 +34,15 @@ var layoutPromptFiles = map[string]string{
 	"br_cnh_2025":   "prompts/br_cnh_2025.txt",
 }
 
-// layoutAliases keeps the existing API modes working while each version gets its
-// own prompt file. br_rg maps to the 1983 SP paper layout; 2018 callers should
-// pass br_rg_2018 explicitly.
+// layoutAliases 保持既有 API 模式可用，同时为每个版本提供独立提示词文件；
+// br_rg 映射到 1983 SP 纸版，2018 调用方需显式传 br_rg_2018。
 var layoutAliases = map[string]string{
 	"br_cin": "br_cin_2022",
 	"br_rg":  "br_rg_sp_1983",
 	"br_cnh": "br_cnh_2025",
 }
 
-// layoutBase maps a layout version or alias to the shared preset field set.
+// layoutBase 映射版式版本或别名到共享预设字段集。
 var layoutBase = map[string]string{
 	"br_cin":        "br_cin",
 	"br_cin_2022":   "br_cin",
@@ -42,7 +53,7 @@ var layoutBase = map[string]string{
 	"br_cnh_2025":   "br_cnh",
 }
 
-// layoutKey resolves an alias or version key to a prompt file key.
+// layoutKey 将别名或版本解析为提示词文件 key。
 func layoutKey(documentType string) (string, bool) {
 	key := strings.ToLower(strings.TrimSpace(documentType))
 	if alias, ok := layoutAliases[key]; ok {
@@ -52,9 +63,8 @@ func layoutKey(documentType string) (string, bool) {
 	return key, ok
 }
 
-// LayoutPrompt returns the embedded layout prompt for a document version or
-// alias. The second return value reports whether a layout file exists; callers
-// fall back to KIEPrompt when it does not.
+// LayoutPrompt 返回文档版本或别名对应的嵌入提示词；第二个返回值表示是否存在
+// 版式文件，不存在时调用方回退 KIEPrompt。
 func LayoutPrompt(documentType string) (string, bool) {
 	key, ok := layoutKey(documentType)
 	if !ok {
@@ -71,7 +81,7 @@ func LayoutPrompt(documentType string) (string, bool) {
 	return prompt, true
 }
 
-// modePrompts are the official MiniCPM-OCR task prompts.
+// modePrompts 是 MiniCPM-OCR 官方任务提示词。
 var modePrompts = map[string]string{
 	"text":    "Text Recognition:",
 	"table":   "Table Recognition:",
@@ -80,7 +90,7 @@ var modePrompts = map[string]string{
 	"chart":   "Chart to Table:",
 }
 
-// PresetFields are shared document presets used by the OCR UI/API.
+// PresetFields 是 OCR UI/API 共享的证件预设字段。
 var PresetFields = map[string][]string{
 	"br_rg":  {"name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date"},
 	"br_cin": {"name", "cpf", "birth_date", "sex", "nationality", "naturalidade", "valid_until"},
@@ -98,9 +108,8 @@ var documentPresets = map[string][]string{
 	"cn_resident_id": {"name", "document_number", "expiry_date"},
 }
 
-// DocumentPreset returns a copy of the KIE field list for a document type or
-// layout version. MiniCPM-OCR is a visual model: it reads the image directly, so
-// there is no country/format routing like the legacy ONNX pipeline.
+// DocumentPreset 返回证件类型或版式版本的 KIE 字段副本。MiniCPM-OCR 是视觉模型，
+// 直接读图，因此不像旧 ONNX 管线那样按国家/版式路由。
 func DocumentPreset(documentType string) []string {
 	key := strings.ToLower(strings.TrimSpace(documentType))
 	if base, ok := layoutBase[key]; ok {
@@ -113,8 +122,7 @@ func DocumentPreset(documentType string) []string {
 	return append([]string(nil), fields...)
 }
 
-// PromptFor maps a UI/API mode to the trained prompt. The second return value
-// reports whether the prompt is a structured KIE extraction.
+// PromptFor 将 UI/API 模式映射到训练提示词；第二个返回值表示是否为结构化 KIE 抽取。
 func PromptFor(mode, custom string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", "text":
@@ -140,11 +148,10 @@ func PromptFor(mode, custom string) (string, bool) {
 	return modePrompts["text"], false
 }
 
-// TextPrompt is the default text-recognition instruction.
+// TextPrompt 是默认文本识别指令。
 func TextPrompt() string { return modePrompts["text"] }
 
-// promptAliases maps human-friendly names (Chinese and English) to the fixed
-// instructions MiniCPM-OCR was trained on.
+// promptAliases 将人类可读名称（中文和英文）映射到 MiniCPM-OCR 训练时的固定指令。
 var promptAliases = map[string]string{
 	"ocr":                 modePrompts["text"],
 	"text":                modePrompts["text"],
@@ -171,9 +178,8 @@ var promptAliases = map[string]string{
 	"图表识别":                modePrompts["chart"],
 }
 
-// CanonicalPrompt normalizes a free-form prompt: known aliases become the
-// official instruction, empty input becomes text recognition, anything else is
-// passed through unchanged (for KIE templates and custom instructions).
+// CanonicalPrompt 归一化自由提示词：已知别名转官方指令，空输入转文本识别，
+// 其余原样透传（用于 KIE 模板和自定义指令）。
 func CanonicalPrompt(text string) string {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -186,18 +192,33 @@ func CanonicalPrompt(text string) string {
 	return trimmed
 }
 
-// KIEPrompt builds the official key-information-extraction instruction.
+// KIEPrompt builds the official key-information-extraction instruction from
+// prompts/generic_kie.txt; only the {{fields}} placeholder is substituted.
 func KIEPrompt(fields []string) string {
 	quoted := make([]string, len(fields))
 	for i, field := range fields {
-		quoted[i] = strconv.Quote(field)
+		quoted[i] = `"` + field + `"`
 	}
-	list := strings.Join(quoted, ", ")
-	return "Extract the " + list + ". Format the output as a JSON object with keys: " + list +
-		`. If an item is not in the image, use "###".`
+	return strings.ReplaceAll(genericKIEPrompt, "{{fields}}", strings.Join(quoted, ", "))
 }
 
-// SplitFields splits a comma/semicolon separated field list.
+// MultiImagePrompt 在多图请求前补充图片角色说明；promptMode=generic 时
+// 跳过版式提示词，仅使用字段清单。
+func MultiImagePrompt(documentType string, fields []string, imageCount int, promptMode string) string {
+	base := ""
+	if !strings.EqualFold(strings.TrimSpace(promptMode), "generic") {
+		if layout, ok := LayoutPrompt(documentType); ok {
+			base = layout
+		}
+	}
+	if base == "" {
+		base = KIEPrompt(fields)
+	}
+	roles := fmt.Sprintf("共 %d 张：图片 1=正面，图片 2=背面。优先图 1；图 1 缺失/不可读时用图 2 补充；图 1 已有值不覆盖。", imageCount)
+	return roles + "\n\n" + base
+}
+
+// SplitFields 拆分逗号/分号分隔的字段列表。
 func SplitFields(raw string) []string {
 	parts := strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == '，' || r == ';' || r == '；'

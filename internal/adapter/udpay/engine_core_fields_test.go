@@ -1,0 +1,29 @@
+package udpay
+
+import "testing"
+
+func TestCoreEngineFieldsFor(t *testing.T) {
+	engine := &CoreEngine{PromptMode: "generic"}
+	generic := engine.fieldsFor("br_cin")
+	if len(generic) != 2 || generic[0] != "name" || generic[1] != "cpf" {
+		t.Fatalf("generic fields = %v", generic)
+	}
+	generic[0] = "mutated"
+	if engine.fieldsFor("br_cin")[0] != "name" {
+		t.Fatal("fieldsFor 必须返回副本")
+	}
+
+	engine.PromptMode = "layout"
+	layout := engine.fieldsFor("br_cin")
+	want := map[string]bool{"name": false, "cpf": false, "birth_date": false, "valid_until": false}
+	for _, field := range layout {
+		if _, ok := want[field]; ok {
+			want[field] = true
+		}
+	}
+	for field, found := range want {
+		if !found {
+			t.Fatalf("layout fields missing %q: %v", field, layout)
+		}
+	}
+}

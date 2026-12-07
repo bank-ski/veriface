@@ -419,7 +419,7 @@ type ocrResponse struct {
 // first KIE pass misses the name or a valid CPF. The accepted result always
 // comes from the orientation that produced the strongest field evidence.
 func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt, mode string, isKIE bool) (ocr.Result, int, error) {
-	result, err := s.ocr.Chat(ctx, raw, prompt, 4096)
+	result, err := s.ocr.Chat(ctx, [][]byte{raw}, prompt, 4096)
 	if err != nil || !isKIE || !ocr.IsPortrait(raw) {
 		return result, 0, err
 	}
@@ -433,7 +433,7 @@ func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt, mode
 		if rerr != nil {
 			continue
 		}
-		r2, err2 := s.ocr.Chat(ctx, rotated, prompt, 4096)
+		r2, err2 := s.ocr.Chat(ctx, [][]byte{rotated}, prompt, 4096)
 		if err2 != nil {
 			continue
 		}

@@ -106,6 +106,8 @@ func main() {
 	slog.Info("UDPay 适配层已启动", "addr", cfg.ListenAddr, "engine", "core(onnx+ocr)",
 		"frontend", cfg.FrontendURL, "auth_mode", int(cfg.AuthMode), "profile_store", "idswyft",
 		"addr_source", cfg.AddrSource,
+		"ocr_image_mode", cfg.OCRImageMode,
+		"ocr_prompt_mode", cfg.OCRPromptMode,
 		"cors_source", cfg.CORSOriginsSource, "rate_limit_source", cfg.RateLimitSource,
 		"webhook_host_source", cfg.WebhookHostSource, "container_runtime", cfg.InContainer,
 		"version", buildVersion, "revision", buildRevision)
@@ -146,6 +148,12 @@ func openDatabase(dsn string) (*gorm.DB, error) {
 func validateSecrets(cfg udpay.Config) error {
 	if cfg.AuthModeInvalid != "" {
 		return fmt.Errorf("UDPAY_API_KEY_AUTH_MODE 仅支持 static/platform/hybrid，当前为 %q", cfg.AuthModeInvalid)
+	}
+	if cfg.OCRImageModeInvalid != "" {
+		return fmt.Errorf("OCR_IMAGE_MODE 仅支持 multi/single，当前为 %q", cfg.OCRImageModeInvalid)
+	}
+	if cfg.OCRPromptModeInvalid != "" {
+		return fmt.Errorf("OCR_PROMPT_MODE 仅支持 layout/generic，当前为 %q", cfg.OCRPromptModeInvalid)
 	}
 	if len(strings.TrimSpace(cfg.EncryptionKey)) < 32 {
 		return fmt.Errorf("ENCRYPTION_KEY 必须至少 32 字符")
@@ -229,6 +237,7 @@ func buildEngine(cfg udpay.Config) (udpay.Engine, func(), error) {
 	}
 	// 模型别名固定为 MiniCPM OCR 服务启动时的 --alias（core/ocr 默认 minicpm-ocr）。
 	ocrClient := ocr.New(ocr.Config{BaseURL: cfg.OCRBaseURL, Timeout: 5 * time.Minute})
-	engine := &udpay.CoreEngine{Face: faceEngine, OCR: ocrClient}
+	engine := &udpay.CoreEngine{Face: faceEngine, OCR: ocrClient,
+		ImageMode: cfg.OCRImageMode, PromptMode: cfg.OCRPromptMode}
 	return engine, faceEngine.Close, nil
 }

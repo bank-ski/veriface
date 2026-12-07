@@ -45,7 +45,7 @@ func TestChatJSONSendsSchema(t *testing.T) {
 	defer server.Close()
 
 	client := New(Config{BaseURL: server.URL})
-	result, err := client.ChatJSON(context.Background(), testPNG(), "extract", 64, []string{"name", "cpf"})
+	result, err := client.ChatJSON(context.Background(), [][]byte{testPNG()}, "extract", 64, []string{"name", "cpf"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +68,43 @@ func TestChatJSONSendsSchema(t *testing.T) {
 	}
 }
 
+func TestChatSendsMultipleImages(t *testing.T) {
+	var captured map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &captured)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"finish_reason": "stop",
+				"message":       map[string]any{"content": `{"name":"MARIA"}`},
+			}},
+		})
+	}))
+	defer server.Close()
+
+	client := New(Config{BaseURL: server.URL})
+	second := append([]byte(nil), testPNG()...)
+	second[len(second)-1] = 7
+	if _, err := client.Chat(context.Background(), [][]byte{testPNG(), second}, "two images", 16); err != nil {
+		t.Fatal(err)
+	}
+	messages := captured["messages"].([]any)
+	content := messages[0].(map[string]any)["content"].([]any)
+	if len(content) != 3 {
+		t.Fatalf("expected 2 images + text, got %d items", len(content))
+	}
+	for i := 0; i < 2; i++ {
+		item := content[i].(map[string]any)
+		if item["type"] != "image_url" {
+			t.Fatalf("item %d type: %v", i, item)
+		}
+	}
+	text := content[2].(map[string]any)
+	if text["type"] != "text" || text["text"] != "two images" {
+		t.Fatalf("text item: %v", text)
+	}
+}
+
 func TestChatDoesNotForceJSON(t *testing.T) {
 	var captured map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +120,7 @@ func TestChatDoesNotForceJSON(t *testing.T) {
 	defer server.Close()
 
 	client := New(Config{BaseURL: server.URL})
-	if _, err := client.Chat(context.Background(), testPNG(), "Text Recognition:", 64); err != nil {
+	if _, err := client.Chat(context.Background(), [][]byte{testPNG()}, "Text Recognition:", 64); err != nil {
 		t.Fatal(err)
 	}
 	if _, has := captured["response_format"]; has {

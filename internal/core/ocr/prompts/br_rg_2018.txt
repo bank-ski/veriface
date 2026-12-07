@@ -1,12 +1,17 @@
-Extract the "name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date". Format the output as a JSON object with keys: "name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date". If an item is not in the image, use "###".
+提取字段："name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date"。
+输出：仅 JSON 对象，键同上；缺失填 "###"。
 
-这是巴西 2018 版纸质身份证（Decreto 9.278/2018）：正面为浅绿底、带 "REPÚBLICA FEDERATIVA DO BRASIL" 和州名，背面印 "LEI Nº 7.116 DE 29 DE AGOSTO DE 1983"。
-如果图片是正面（能看到 NOME、FILIAÇÃO、DATA NASCIMENTO、NATURALIDADE）：
-- NOME = name；FILIAÇÃO = filiation（父母姓名，两行用空格连接）；DATA NASCIMENTO = birth_date；NATURALIDADE = naturalidade（城市和 UF）；ORGÃO EXPEDIDOR、FATOR RH、OBSERVAÇÃO 不是所需字段。
-- 正面没有 CPF、没有 Registro Geral 号、没有签发日期，这些一律返回 "###"。
-如果图片是背面（能看到 CPF、REGISTRO GERAL、DATA DE EXPEDIÇÃO）：
-- CPF = cpf：卡上可能带点、横线或斜杠，也可能连续 11 位；只返回 11 位数字，去掉 . - / 和空格。DNI 不是 CPF，不要照抄格式示例。
-- REGISTRO GERAL = rg_number；DATA DE EXPEDIÇÃO = issue_date。
-- 背面没有姓名、出生日期、籍贯、父母，这些一律返回 "###"。
-2018 版规定 Registro Geral 使用 CPF：如果 REGISTRO GERAL 下是 11 位号码，它和 CPF 是同一个号码，cpf 与 rg_number 都填这 11 位。如果 REGISTRO GERAL 下是带点/横线的短州号，说明是 1983 旧版，不属于本版式。
-只输出 JSON 对象。
+版式：巴西 2018 纸质身份证（Decreto 9.278/2018）；浅绿底；背面印 LEI Nº 7.116/1983。
+正面：
+- name ← NOME；排除 FILIAÇÃO。
+- filiation ← FILIAÇÃO；父母姓名，空格连接。
+- birth_date ← DATA NASCIMENTO。
+- naturalidade ← NATURALIDADE（城市 + UF）。
+- ORGÃO EXPEDIDOR、FATOR RH、OBSERVAÇÃO 不取。
+- 正面无 CPF/RG/签发日期 → "###"。
+背面：
+- cpf ← CPF；11 位数字，去 . - / 空格；DNI 不是 CPF。
+- rg_number ← REGISTRO GERAL；2018 版等于 CPF（11 位），两字段同填。
+- issue_date ← DATA DE EXPEDIÇÃO。
+- 背面无姓名/出生日期/籍贯/父母 → "###"。
+- REGISTRO GERAL 为带点/横线短州号 → 1983 版，不属本版式。

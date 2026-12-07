@@ -1,7 +1,15 @@
-Extract the "name", "cpf", "birth_date", "sex", "nationality", "naturalidade", "valid_until". Format the output as a JSON object with keys: "name", "cpf", "birth_date", "sex", "nationality", "naturalidade", "valid_until". If an item is not in the image, use "###".
+提取字段："name", "cpf", "birth_date", "sex", "nationality", "naturalidade", "valid_until"。
+输出：仅 JSON 对象，键同上；缺失填 "###"。
 
-这是巴西 CIN 身份证 2022 年纸质版（Decreto 10.977/2022 Anexo I）。标题可能是 "CARTEIRA DE IDENTIDADE" 或 "CARTEIRA NACIONAL DE IDENTIDADE"，抬头是 "REPÚBLICA FEDERATIVA DO BRASIL / GOVERNO FEDERAL"。
-正面字段：Nome / Name = name（忽略 Nome Social / Social Name）；Registro Geral - CPF / Personal Number = cpf（CPF 就是全国统一的 Registro Geral）；Data de Nascimento / Date of Birth = birth_date；Sexo / Sex = sex；Nacionalidade / Nationality = nationality；Naturalidade / Place of Birth = naturalidade；Validade / Expiry 或 Data de Validade / Date of Expiry = valid_until。
-CPF 在卡上可能带点、横线或斜杠，也可能连续 11 位；只返回 11 位数字，去掉 . - / 和空格。不要照抄格式示例。
-背面只有 Filiação / Filiation、Órgão Expedidor / Card Issuer、Local / Place of Issue、Emissão / Issue；背面没有 CPF、出生日期、性别、国籍、籍贯、有效期。只给背面时，所有请求字段一律返回 "###"。不要用二维码、条码、签发日期或登记号当 CPF。
-只输出 JSON 对象。
+版式：巴西 CIN 2022 纸质版（Decreto 10.977/2022 Anexo I）；标题 CARTEIRA (NACIONAL) DE IDENTIDADE；抬头 REPÚBLICA FEDERATIVA DO BRASIL / GOVERNO FEDERAL。
+字段：
+- name ← Nome / Name；排除 Nome Social、Filiação、签发人。
+- cpf ← Registro Geral - CPF / Personal Number；11 位数字，去 . - / 空格；排除二维码、条码、签发日期、登记号。
+- birth_date ← Data de Nascimento / Date of Birth。
+- sex ← Sexo / Sex。
+- nationality ← Nacionalidade / Nationality。
+- naturalidade ← Naturalidade / Place of Birth。
+- valid_until ← Validade / Data de Validade / Date of Expiry。
+正反面：
+- 背面仅 Filiação、Órgão Expedidor、Local、Emissão；无 CPF/出生日期/性别/国籍/籍贯/有效期。
+- 仅背面：全部 "###"。

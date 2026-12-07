@@ -12,15 +12,63 @@ import (
 	"veriface/internal/core/ocr"
 )
 
-// CoreEngine implements the identity extraction port in-process: MiniCPM-OCR
-// for document fields and the local ONNX engine for faces and liveness.
-// Everything udpay-specific (document types, field mapping, expiry) stays here.
+// CoreEngine 在进程内实现身份提取端口：MiniCPM-OCR 读取证件字段，
+// 本地 ONNX 引擎负责人脸与活体；udpay 相关语义（证件类型、字段映射、过期）都留在本层。
 type CoreEngine struct {
 	Face *face.Engine
 	OCR  *ocr.Client
 
+	// ImageMode 控制 OCR 图片组织：multi（默认）正反面一次请求，single 保持
+	// 正面优先、缺字段再补背面。PromptMode 控制提示词：generic（默认）仅用
+	// 字段清单，layout 使用版式提示词。
+	ImageMode  string
+	PromptMode string
+
 	LivenessThreshold float64
 	LiveRatio         float64
+}
+
+func (e *CoreEngine) imageMode() string {
+	if e.ImageMode == "" {
+		return "multi"
+	}
+	return e.ImageMode
+}
+
+func (e *CoreEngine) promptMode() string {
+	if e.PromptMode == "" {
+		return "generic"
+	}
+	return e.PromptMode
+}
+
+// genericKIEFields 通用模式只请求姓名与 CPF；版式模式使用完整预设字段。
+var genericKIEFields = []string{"name", "cpf"}
+
+// genericMode 表示通用模式只请求 name/cpf。
+func (e *CoreEngine) genericMode() bool {
+	return strings.EqualFold(strings.TrimSpace(e.promptMode()), "generic")
+}
+
+// fieldsFor 按提示词模式选择字段集；generic 固定 name/cpf。
+func (e *CoreEngine) fieldsFor(documentType string) []string {
+	if e.genericMode() {
+		return append([]string(nil), genericKIEFields...)
+	}
+	return ocr.DocumentPreset(documentType)
+}
+
+// promptFor 选择单图/多图提示词；generic 模式跳过版式提示词。
+func (e *CoreEngine) promptFor(documentType string, fields []string, multi bool) string {
+	if multi {
+		return ocr.MultiImagePrompt(documentType, fields, 2, e.promptMode())
+	}
+	if !strings.EqualFold(strings.TrimSpace(e.promptMode()), "generic") {
+		if layout, ok := ocr.LayoutPrompt(documentType); ok {
+			return layout
+		}
+	}
+	return ocr.KIEPrompt(fields)
 }
 
 // coreKIEMaxTokens 只覆盖证件字段 JSON 的输出长度（通常 <300 tokens），
@@ -40,18 +88,36 @@ type coreExtraction struct {
 // readFields 以 MiniCPM-OCR 原生的 KIE 提示词交互：一张图 + 官方字段抽取指令，
 // 不分国家/版式路由（模型直接读图）。字段集统一由 internal/core/ocr 维护。
 func (e *CoreEngine) readFields(ctx context.Context, documentType string, front []byte) (*coreExtraction, error) {
-	fields := ocr.DocumentPreset(documentType)
-	prompt := ocr.KIEPrompt(fields)
-	if layout, ok := ocr.LayoutPrompt(documentType); ok {
-		prompt = layout
-	}
+	fields := e.fieldsFor(documentType)
+	prompt := e.promptFor(documentType, fields, false)
 	// 请求时用 response_format(json_schema) 约束输出：键集固定、必须是合法 JSON，
 	// 缺失项仍按提示词要求填 "###"。
-	result, err := e.OCR.ChatJSON(ctx, front, prompt, coreKIEMaxTokens, fields)
+	result, err := e.OCR.ChatJSON(ctx, [][]byte{front}, prompt, coreKIEMaxTokens, fields)
 	if err != nil {
 		return nil, err
 	}
-	return parseExtraction(result.Text, result.Truncated(), documentType), nil
+	read := parseExtraction(result.Text, result.Truncated(), documentType)
+	if e.genericMode() {
+		// 通用模式只认姓名/CPF；证件号统一取 CPF，忽略模型额外输出。
+		read.docNumber = read.cpf
+	}
+	return read, nil
+}
+
+// readFieldsMulti 把正反面放进同一次请求，由模型跨图取字段；多图模式不做
+// 旋转重试，也不单独补背面。
+func (e *CoreEngine) readFieldsMulti(ctx context.Context, documentType string, front, back []byte) (*coreExtraction, error) {
+	fields := e.fieldsFor(documentType)
+	prompt := e.promptFor(documentType, fields, true)
+	result, err := e.OCR.ChatJSON(ctx, [][]byte{front, back}, prompt, coreKIEMaxTokens, fields)
+	if err != nil {
+		return nil, err
+	}
+	read := parseExtraction(result.Text, result.Truncated(), documentType)
+	if e.genericMode() {
+		read.docNumber = read.cpf
+	}
+	return read, nil
 }
 
 // parseExtraction 解析模型输出。输出被截断时丢弃整段 JSON——半截 JSON 即使
@@ -93,10 +159,17 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 	return out
 }
 
-// ExtractDocument reads the document fields and the portrait embedding.
+// ExtractDocument 读取证件字段与人像嵌入。
 func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType string,
 	front []byte, _ string, back []byte, _ string) (*DocumentExtractionOutcome, error) {
-	read, err := e.readFieldsOriented(ctx, documentType, front)
+	multi := e.imageMode() == "multi" && len(back) > 0
+	var read *coreExtraction
+	var err error
+	if multi {
+		read, err = e.readFieldsMulti(ctx, documentType, front, back)
+	} else {
+		read, err = e.readFieldsOriented(ctx, documentType, front)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +177,9 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType string,
 		return &DocumentExtractionOutcome{Success: false,
 			ErrorCode: "IDENTITY_DOCUMENT_FIELDS_UNREADABLE"}, nil
 	}
-	e.mergeBackFields(ctx, documentType, back, read)
+	if !multi {
+		e.mergeBackFields(ctx, documentType, back, read)
+	}
 	fullName, docNumber, cpf, isExpired := read.fullName, read.docNumber, read.cpf, read.isExpired
 
 	embedding, _, faceErr := e.Face.Extract(front)
@@ -165,14 +240,23 @@ func (e *CoreEngine) readFieldsOriented(ctx context.Context, documentType string
 // 由 service 层决定是否降级为空字段。
 func (e *CoreEngine) ExtractPreview(ctx context.Context, documentType string,
 	front []byte, _ string, back []byte, _ string) (*DocumentPreviewOutcome, error) {
-	read, err := e.readFieldsOriented(ctx, documentType, front)
+	multi := e.imageMode() == "multi" && len(back) > 0
+	var read *coreExtraction
+	var err error
+	if multi {
+		read, err = e.readFieldsMulti(ctx, documentType, front, back)
+	} else {
+		read, err = e.readFieldsOriented(ctx, documentType, front)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if read.truncated {
 		return &DocumentPreviewOutcome{}, nil
 	}
-	e.mergeBackFields(ctx, documentType, back, read)
+	if !multi {
+		e.mergeBackFields(ctx, documentType, back, read)
+	}
 	return &DocumentPreviewOutcome{FullName: read.fullName, DocumentNumber: read.docNumber,
 		CPF: read.cpf, IsExpired: read.isExpired}, nil
 }

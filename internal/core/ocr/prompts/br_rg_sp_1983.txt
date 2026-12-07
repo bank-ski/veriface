@@ -1,13 +1,18 @@
-Extract the "name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date". Format the output as a JSON object with keys: "name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date". If an item is not in the image, use "###".
+提取字段："name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date"。
+输出：仅 JSON 对象，键同上；缺失填 "###"。
 
-这是巴西 SP 州 1983 版纸质 RG（Lei 7.116/1983、Decreto 89.250/1983）：浅绿色纸张、绿色印刷，背面印有 "LEI Nº 7.116 DE 29 DE AGOSTO DE 1983"。
-如果图片是背面（能看到 REGISTRO GERAL、CPF、DATA DE EXPEDIÇÃO）：
-- CPF = cpf：标签 CPF 后的 11 位号码，卡上可能带点、横线或斜杠，也可能连续 11 位；只返回 11 位数字，去掉 . - / 和空格。DNI 不是 CPF，不要照抄格式示例。
-- REGISTRO GERAL = rg_number：州登记号，通常 8 或 9 位数字加校验位，带点和横线。
-- DATA DE EXPEDIÇÃO = issue_date。
-- 背面没有姓名、出生日期、籍贯、父母，这些一律返回 "###"。
-如果图片是正面（能看到 NOME、FILIAÇÃO、DATA NASCIMENTO、NATURALIDADE）：
-- NOME = name；FILIAÇÃO = filiation（父母姓名，通常两行，用空格连接）；DATA NASCIMENTO = birth_date；NATURALIDADE = naturalidade（城市和 UF）。
-- 正面没有 CPF、没有 Registro Geral 号、没有签发日期，这些一律返回 "###"。右上角短号和底部手写号是州控制号，不是 RG，也不是 CPF。
-不要把签发日期当成出生日期，不要把 RG 号当成 CPF。
-只输出 JSON 对象。
+版式：巴西 SP 1983 纸质 RG（Lei 7.116/1983、Decreto 89.250/1983）；浅绿纸张绿色印刷；背面印 LEI Nº 7.116/1983。
+正面：
+- name ← NOME；排除 FILIAÇÃO。
+- filiation ← FILIAÇÃO；父母姓名，空格连接。
+- birth_date ← DATA NASCIMENTO。
+- naturalidade ← NATURALIDADE（城市 + UF）。
+- 正面无 CPF/RG/签发日期 → "###"。
+背面：
+- cpf ← CPF；11 位数字，去 . - / 空格；DNI 不是 CPF。
+- rg_number ← REGISTRO GERAL；8~9 位 + 校验位，可带点横线。
+- issue_date ← DATA DE EXPEDIÇÃO。
+- 背面无姓名/出生日期/籍贯/父母 → "###"。
+约束：
+- 签发日期 ≠ 出生日期；RG ≠ CPF。
+- 右上角短号/底部手写号 = 州控制号，不取。

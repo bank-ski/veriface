@@ -357,6 +357,42 @@ func (s *Service) GetSessionCallbackStatus(ctx context.Context, tenantID uuid.UU
 	}, nil
 }
 
+// GetSessionResult 复刻 GET /sessions/{id}/result：API Key 鉴权后按租户读取会话，
+// 校验档案 ID/用户/revision 未变化，返回会话信息与最近结果（未采集为 null）。
+func (s *Service) GetSessionResult(ctx context.Context, tenantID uuid.UUID, sessionID string) (map[string]any, *APIError) {
+	parsedID, err := uuid.Parse(strings.TrimSpace(sessionID))
+	if err != nil {
+		return nil, NewError("FACE_EMBED_EXPIRED")
+	}
+	var session EmbedSession
+	if err := s.DB.WithContext(ctx).
+		Where("tenant_id = ? AND id = ?", tenantID, parsedID).
+		Take(&session).Error; err != nil {
+		return nil, NewError("FACE_EMBED_EXPIRED")
+	}
+	if !session.ExpiresAt.After(time.Now().UTC()) {
+		return nil, NewError("FACE_EMBED_EXPIRED")
+	}
+	row, findErr := s.Profiles.FindByID(ctx, tenantID, session.ProfileID)
+	if findErr != nil {
+		if isDBNotFound(findErr) {
+			return nil, NewError("IDENTITY_NOT_FOUND")
+		}
+		return nil, NewError("IDENTITY_UNAVAILABLE")
+	}
+	if row.ID != session.ProfileID || row.ExternalUserID != session.UserID ||
+		legacyRevision(row) != session.ProfileRevisionUUID {
+		return nil, NewError("IDENTITY_CHANGED")
+	}
+	var result map[string]any
+	if session.ResultJSON != nil {
+		if err := json.Unmarshal([]byte(*session.ResultJSON), &result); err != nil {
+			return nil, NewError("IDENTITY_UNAVAILABLE")
+		}
+	}
+	return captureResponse(&session, result), nil
+}
+
 // CreateSession 复刻 CreateSessionAsync。
 func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 	userID, mode, parentOrigin, callbackHost string) (map[string]any, string, *APIError) {

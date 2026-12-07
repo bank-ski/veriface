@@ -128,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v2/identities/documents/unlink", s.withError(s.authJSON(s.handleDocumentsUnlink)))
 	mux.HandleFunc("POST /api/v2/identities/face/unlink", s.withError(s.authJSON(s.handleFaceUnlink)))
 	mux.HandleFunc("GET /api/v2/identities/sessions/{id}/callback", s.withError(s.authGet(s.handleSessionCallback)))
+	mux.HandleFunc("GET /api/v2/identities/sessions/{id}/result", s.withError(s.authGet(s.handleSessionResult)))
 	mux.HandleFunc("POST /api/v2/identities/sessions", s.withError(s.authJSON(s.handleCreateSession)))
 	mux.HandleFunc("POST /api/v2/identities/session-info", s.withError(s.handleSessionInfo))
 	mux.HandleFunc("POST /api/v2/identities/capture", s.withError(s.handleCapture))
@@ -529,6 +530,15 @@ func (s *Server) handleFaceUnlink(w http.ResponseWriter, r *http.Request, caller
 
 func (s *Server) handleSessionCallback(w http.ResponseWriter, r *http.Request, caller *AuthenticatedCaller) *APIError {
 	response, apiErr := s.Service.GetSessionCallbackStatus(r.Context(), caller.TenantID, r.PathValue("id"))
+	if apiErr != nil {
+		return apiErr
+	}
+	writeJSONStatus(w, http.StatusOK, response)
+	return nil
+}
+
+func (s *Server) handleSessionResult(w http.ResponseWriter, r *http.Request, caller *AuthenticatedCaller) *APIError {
+	response, apiErr := s.Service.GetSessionResult(r.Context(), caller.TenantID, r.PathValue("id"))
 	if apiErr != nil {
 		return apiErr
 	}

@@ -1,5 +1,5 @@
-// Package ocr is the reusable MiniCPM-OCR client: prompt selection, chat call
-// and structured-field parsing. API layers (face-server, adapters) wrap it.
+// Package ocr 提供可复用的 MiniCPM-OCR 客户端：提示词选择、Chat 调用与结构化字段解析；
+// 由 face-server、适配层等 API 层封装使用。
 package ocr
 
 import (
@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Config configures the OpenAI-compatible OCR backend.
+// Config 配置 OpenAI 兼容的 OCR 后端。
 type Config struct {
 	BaseURL string
 	Model   string
@@ -22,14 +22,14 @@ type Config struct {
 	HTTP    *http.Client
 }
 
-// Client calls a local llama-server / vLLM / Ollama compatible endpoint.
+// Client 调用本地 llama-server / vLLM / Ollama 兼容端点。
 type Client struct {
 	baseURL string
 	model   string
 	http    *http.Client
 }
 
-// New returns a client; empty fields fall back to the local llama-server.
+// New 创建客户端；空字段回退到本机 llama-server 默认值。
 func New(cfg Config) *Client {
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if baseURL == "" {
@@ -50,7 +50,7 @@ func New(cfg Config) *Client {
 	return &Client{baseURL: baseURL, model: model, http: client}
 }
 
-// Result is one OCR completion.
+// Result 是一次 OCR 补全结果。
 type Result struct {
 	Text         string
 	Model        string
@@ -58,18 +58,18 @@ type Result struct {
 	Elapsed      time.Duration
 }
 
-// Truncated reports whether generation hit the token limit.
+// Truncated 表示生成是否因 token 上限被截断。
 func (r Result) Truncated() bool { return r.FinishReason == "length" }
 
-// Chat sends one image plus prompt and returns the model output.
-func (c *Client) Chat(ctx context.Context, image []byte, prompt string, maxTokens int) (Result, error) {
-	return c.chat(ctx, image, prompt, maxTokens, nil)
+// Chat 发送一张或多张图片与提示词，返回模型输出。
+// 图片按 image 1、image 2… 顺序排列，提示词追加在图片之后。
+func (c *Client) Chat(ctx context.Context, images [][]byte, prompt string, maxTokens int) (Result, error) {
+	return c.chat(ctx, images, prompt, maxTokens, nil)
 }
 
-// ChatJSON is Chat with a JSON-schema constrained response: the model can only
-// emit an object with exactly these string fields. Missing items stay "###",
-// matching the KIE prompt. llama-server supports response_format json_schema.
-func (c *Client) ChatJSON(ctx context.Context, image []byte, prompt string, maxTokens int, fields []string) (Result, error) {
+// ChatJSON 在 Chat 基础上用 JSON Schema 约束响应：模型只能输出指定字符串字段
+// 的对象，缺失项为 "###"（与 KIE 提示词一致）；llama-server 支持 response_format json_schema。
+func (c *Client) ChatJSON(ctx context.Context, images [][]byte, prompt string, maxTokens int, fields []string) (Result, error) {
 	format := map[string]any{
 		"type": "json_schema",
 		"json_schema": map[string]any{
@@ -77,10 +77,10 @@ func (c *Client) ChatJSON(ctx context.Context, image []byte, prompt string, maxT
 			"schema": FieldSchema(fields),
 		},
 	}
-	return c.chat(ctx, image, prompt, maxTokens, format)
+	return c.chat(ctx, images, prompt, maxTokens, format)
 }
 
-// FieldSchema builds the object schema used for constrained KIE output.
+// FieldSchema 构造约束 KIE 输出的对象 schema。
 func FieldSchema(fields []string) map[string]any {
 	properties := make(map[string]any, len(fields))
 	required := make([]string, 0, len(fields))
@@ -96,21 +96,26 @@ func FieldSchema(fields []string) map[string]any {
 	}
 }
 
-func (c *Client) chat(ctx context.Context, image []byte, prompt string, maxTokens int, responseFormat any) (Result, error) {
+func (c *Client) chat(ctx context.Context, images [][]byte, prompt string, maxTokens int, responseFormat any) (Result, error) {
+	if len(images) == 0 {
+		return Result{}, fmt.Errorf("ocr: no image")
+	}
 	if maxTokens <= 0 {
 		maxTokens = 4096
 	}
-	dataURL := "data:" + http.DetectContentType(image) + ";base64," + base64.StdEncoding.EncodeToString(image)
+	content := make([]any, 0, len(images)+1)
+	for _, image := range images {
+		dataURL := "data:" + http.DetectContentType(image) + ";base64," + base64.StdEncoding.EncodeToString(image)
+		content = append(content, map[string]any{"type": "image_url", "image_url": map[string]string{"url": dataURL}})
+	}
+	content = append(content, map[string]any{"type": "text", "text": prompt})
 	payload := map[string]any{
 		"model":       c.model,
 		"temperature": 0,
 		"max_tokens":  maxTokens,
 		"messages": []any{map[string]any{
-			"role": "user",
-			"content": []any{
-				map[string]any{"type": "image_url", "image_url": map[string]string{"url": dataURL}},
-				map[string]any{"type": "text", "text": prompt},
-			},
+			"role":    "user",
+			"content": content,
 		}},
 	}
 	if responseFormat != nil {

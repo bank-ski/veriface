@@ -72,11 +72,35 @@ func TestDocumentPreset(t *testing.T) {
 }
 
 func TestKIEPrompt(t *testing.T) {
+	if !strings.Contains(genericKIEPrompt, "{{fields}}") {
+		t.Fatalf("generic template missing placeholder: %s", genericKIEPrompt)
+	}
 	got := KIEPrompt([]string{"name", "cpf"})
-	for _, want := range []string{`"name"`, `"cpf"`, "JSON object", `"###"`} {
+	want := `提取字段："name", "cpf"。
+输出：仅 JSON 对象，键为 "name", "cpf"；缺失填 "###"。
+
+字段规则：
+- name：仅证件持有人本人全名；排除父母/抚养人（Filiação、Nome do Pai、Nome da Mãe）、社会姓名、签发人。
+- cpf：仅本人 CPF；11 位数字，去 . - / 空格；排除 RG/CNH 登记号、条码、二维码。
+输出要求：仅 JSON；无解释、无 markdown；缺失/不可确认填 "###"。`
+	if got != want {
+		t.Fatalf("KIEPrompt = %q want %q", got, want)
+	}
+	if strings.Contains(got, "{{fields}}") {
+		t.Fatalf("placeholder not replaced: %s", got)
+	}
+}
+
+func TestMultiImagePrompt(t *testing.T) {
+	got := MultiImagePrompt("br_cin", []string{"name", "cpf"}, 2, "layout")
+	for _, want := range []string{"图片 1=正面", "图片 2=背面", "提取字段"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("KIEPrompt missing %q: %s", want, got)
+			t.Fatalf("MultiImagePrompt missing %q: %s", want, got)
 		}
+	}
+	generic := MultiImagePrompt("br_cin", []string{"name", "cpf"}, 2, "generic")
+	if !strings.Contains(generic, "提取字段") || strings.Contains(generic, "CIN") {
+		t.Fatalf("generic multi prompt should not include layout text: %s", generic)
 	}
 }
 
@@ -98,7 +122,7 @@ func TestLayoutPrompt(t *testing.T) {
 				t.Fatalf("%s layout prompt missing field %q", version, field)
 			}
 		}
-		for _, want := range []string{"Extract the", "JSON object", `"###"`} {
+		for _, want := range []string{"提取字段", "JSON", `"###"`} {
 			if !strings.Contains(prompt, want) {
 				t.Fatalf("%s layout prompt missing %q", version, want)
 			}

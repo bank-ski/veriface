@@ -471,6 +471,12 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	if len(token) != 64 {
 		t.Fatalf("embed token: %q", token)
 	}
+	sessionID, _ := body["embed_session_id"].(string)
+	// 未采集时结果端点返回 null。
+	status, body = g.do(t, http.MethodGet, "/api/v2/identities/sessions/"+sessionID+"/result", nil, nil)
+	if status != 200 || body["result"] != nil {
+		t.Fatalf("session result before capture: %d %v", status, body)
+	}
 	captureForm := buildForm(t,
 		map[string]string{"liveness_metadata": livenessJSON()},
 		map[string][]byte{"selfie": pngBytes()})
@@ -482,6 +488,11 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	result, _ := body["result"].(map[string]any)
 	if result == nil || result["matched"] != true {
 		t.Fatalf("capture result: %v", body)
+	}
+	// 采集后结果端点返回同一结果。
+	status, body = g.do(t, http.MethodGet, "/api/v2/identities/sessions/"+sessionID+"/result", nil, nil)
+	if status != 200 || body["result"].(map[string]any)["matched"] != true {
+		t.Fatalf("session result after capture: %d %v", status, body)
 	}
 	faceMatch, _ := result["face_match"].(map[string]any)
 	if faceMatch == nil || faceMatch["similarity_score"] != 1.0 {
@@ -553,7 +564,7 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 		t.Fatalf("回调 X-API-Key 不符: %q", g.webhook.lastAPIKey)
 	}
 	// 回调状态查询。
-	sessionID, _ := body["embed_session_id"].(string)
+	sessionID, _ = body["embed_session_id"].(string)
 	status, body = g.do(t, http.MethodGet, "/api/v2/identities/sessions/"+sessionID+"/callback", nil, nil)
 	if status != 200 || body["status"] != "delivered" {
 		t.Fatalf("callback status: %d %v", status, body)

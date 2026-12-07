@@ -61,6 +61,15 @@ type Config struct {
 	// 容器内的 http 回环回调会改写为 host.docker.internal 以到达宿主。
 	InContainer bool
 
+	// OCRImageMode / OCRPromptMode：OCR 图片组织与提示词模式。
+	// OCR_IMAGE_MODE 默认 multi（正反面一次请求），可设 single；
+	// OCR_PROMPT_MODE 默认 generic（仅 name/cpf），可设 layout 使用完整版式字段。
+	OCRImageMode  string
+	OCRPromptMode string
+	// 非空表示配置了未支持的值，启动时拒绝。
+	OCRImageModeInvalid  string
+	OCRPromptModeInvalid string
+
 	// 以下为启动日志展示的生效来源（只有变量名，不含值）。
 	AddrSource           string
 	PlatformSecretSource string
@@ -135,6 +144,24 @@ func LoadConfig() Config {
 	cfg.ListenAddr, cfg.AddrSource = resolveListenAddr()
 	cfg.CorsAllowOrigins, cfg.CORSOriginsSource = resolveCORSOrigins()
 	cfg.RateLimitEnabled, cfg.RateLimitSource = resolveRateLimit()
+
+	imageModeRaw := strings.ToLower(strings.TrimSpace(envStr("OCR_IMAGE_MODE", "multi")))
+	switch imageModeRaw {
+	case "multi", "single":
+		cfg.OCRImageMode = imageModeRaw
+	default:
+		cfg.OCRImageMode = "multi"
+		cfg.OCRImageModeInvalid = imageModeRaw
+	}
+	promptModeRaw := strings.ToLower(strings.TrimSpace(envStr("OCR_PROMPT_MODE", "generic")))
+	switch promptModeRaw {
+	case "layout", "generic":
+		cfg.OCRPromptMode = promptModeRaw
+	default:
+		cfg.OCRPromptMode = "generic"
+		cfg.OCRPromptModeInvalid = promptModeRaw
+	}
+
 	if cfg.FaceWebhookHost != "" {
 		cfg.WebhookHostSource = "IDENTITY_FACE_WEBHOOK_HOST"
 	} else {
