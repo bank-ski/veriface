@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 构建并推送 amd64 API 镜像到 bfnew registry。
+# 构建并推送 amd64 API 镜像到 udpay/idswyft。
 # 用法：bash scripts/docker-build-app-amd64.sh <RELEASE>
 # 示例：bash scripts/docker-build-app-amd64.sh 20261208-2
-#   推送 bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-api:20261208-2
+#   推送 udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:veriface-api-20261208-2
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,9 +11,9 @@ if [[ ! $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,111}$ ]]; then
   printf 'Invalid release: %s\n' "$TAG" >&2
   exit 2
 fi
-REGISTRY="${REGISTRY:-bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew}"
-REPOSITORY="${REPOSITORY:-veriface-api}"
-IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:${TAG}}"
+REGISTRY="${REGISTRY:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay}"
+REPOSITORY="${REPOSITORY:-idswyft}"
+IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:veriface-api-${TAG}}"
 PLATFORM="linux/amd64"
 
 REVISION="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"

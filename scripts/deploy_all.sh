@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # 构建生产用前端（frontend）/ API（api）/ CPU OCR（engine）/ OCR 与 face 模型数据
-# amd64 镜像，输出 tar.gz + sha256 并推送到 bfnew registry。
-# 镜像命名：bfnew/veriface-frontend:<RELEASE>、veriface-api:<RELEASE>、
-# veriface-engine:<RELEASE>-cpu、veriface-engine-models:<MODEL_VERSION>、
-# veriface-face-models:<MODEL_VERSION>。
+# amd64 镜像，输出 tar.gz + sha256 并推送到 udpay/idswyft。
+# 镜像命名：udpay/idswyft:veriface-frontend-<RELEASE>、veriface-api-<RELEASE>、
+# veriface-engine-<RELEASE>-cpu、veriface-engine-models-<MODEL_VERSION>、
+# veriface-face-models-<MODEL_VERSION>。
 # face-server / a2a-server 仅本地 arm64 使用，不发布 amd 生产镜像。
 # 用法：bash scripts/deploy_all.sh [RELEASE]
 # 示例：bash scripts/deploy_all.sh 20261208-1
-#   产出 bfnew/veriface-frontend:20261208-1、veriface-api:20261208-1、
-#   veriface-engine:20261208-1-cpu、veriface-engine-models:minicpm-ocr-1.0、
-#   veriface-face-models:1.0
+#   产出 udpay/idswyft:veriface-frontend-20261208-1、veriface-api-20261208-1、
+#   veriface-engine-20261208-1-cpu、veriface-engine-models-minicpm-ocr-1.0、
+#   veriface-face-models-1.0
 #
-# 首次先：docker login bfnew-registry.us-east-1.cr.aliyuncs.com
+# 首次先：docker login udpay-registry.us-east-1.cr.aliyuncs.com
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,7 +22,7 @@ if [[ ! $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,111}$ ]]; then
   exit 2
 fi
 
-REGISTRY="${REGISTRY:-bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew}"
+REGISTRY="${REGISTRY:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay}"
 OCR_MODELS_TAG="${OCR_MODELS_TAG:-minicpm-ocr-1.0}"
 FACE_MODELS_TAG="${FACE_MODELS_TAG:-1.0}"
 CPU_OCR_BASE_IMAGE="${CPU_OCR_BASE_IMAGE:-ghcr.io/ggml-org/llama.cpp:server@sha256:3edeb449c2f3baf1823195ed8f14839152dc0ab6a7c2538aca87312a94996c94}"
@@ -48,21 +48,21 @@ dockerfile_for() {
 }
 repo_for() {
   case "$1" in
-    frontend)    printf '%s' "veriface-frontend" ;;
-    app)         printf '%s' "veriface-api" ;;
-    ocr)         printf '%s' "veriface-engine" ;;
-    ocr-models)  printf '%s' "veriface-engine-models" ;;
-    face-models) printf '%s' "veriface-face-models" ;;
+    frontend)    printf '%s' "idswyft" ;;
+    app)         printf '%s' "idswyft" ;;
+    ocr)         printf '%s' "idswyft" ;;
+    ocr-models)  printf '%s' "idswyft" ;;
+    face-models) printf '%s' "idswyft" ;;
   esac
 }
 # 应用镜像使用 release tag；OCR 明确带 CPU 变体；模型镜像使用模型版本。
 image_tag_for() {
   case "$1" in
-    frontend)    printf '%s' "${TAG}" ;;
-    app)         printf '%s' "${TAG}" ;;
-    ocr)         printf '%s-cpu' "${TAG}" ;;
-    ocr-models)  printf '%s' "${OCR_MODELS_TAG}" ;;
-    face-models) printf '%s' "${FACE_MODELS_TAG}" ;;
+    frontend)    printf '%s' "veriface-frontend-${TAG}" ;;
+    app)         printf '%s' "veriface-api-${TAG}" ;;
+    ocr)         printf '%s' "veriface-engine-${TAG}-cpu" ;;
+    ocr-models)  printf '%s' "veriface-engine-models-${OCR_MODELS_TAG}" ;;
+    face-models) printf '%s' "veriface-face-models-${FACE_MODELS_TAG}" ;;
   esac
 }
 image_for() {

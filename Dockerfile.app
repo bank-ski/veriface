@@ -7,9 +7,9 @@
 #
 # 构建（本地 arm64 测试）：
 #   docker buildx build --platform linux/arm64 --load -f Dockerfile.app -t veriface-app:local .
-# 构建（bfnew amd64）：
+# 构建（udpay/idswyft amd64）：
 #   docker buildx build --platform linux/amd64 --push -f Dockerfile.app \
-#     -t bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-api:<RELEASE> .
+#     -t udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:veriface-api-<RELEASE> .
 
 # ── Go 二进制（CGO + 项目内 ONNX 头文件） ──────────
 FROM golang:1.27.4-bookworm AS build

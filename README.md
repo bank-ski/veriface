@@ -358,19 +358,19 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... dbname=... sslmode=disable" \
 
 ## 7. 容器镜像
 
-生产 amd 镜像统一发布到 `bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew`。API、frontend
+生产 amd 镜像统一发布到 `udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft`。API、frontend
 与 OCR 使用同一个 `<RELEASE>`；OCR 明确带运行变体 `-cuda-12.8` 或 `-cpu`。OCR/face
 模型使用独立的 `<MODEL_VERSION>`，不跟日期发布号绑定。face-server 与 a2a-server
 仅本地 arm64 使用，不发布 amd 生产镜像。
 
 | 发布范围 | 镜像 | 对应组件 | 内容 | 端口 |
 | --- | --- | --- | --- | --- |
-| amd | `bfnew/veriface-frontend:<RELEASE>` | frontend | nginx 静态采集页（仅 cpay-app 嵌入），`/api` 反代 API_UPSTREAM | 8080 |
-| amd | `bfnew/veriface-api:<RELEASE>` | api | `udpay`；人脸/OCR 模型来自数据镜像 | 3001 |
-| amd | `bfnew/veriface-engine:<RELEASE>-cuda-12.8`（GPU）/ `:<RELEASE>-cpu` | engine | `llama-server` + OCR 工作台 | 18499 |
-| amd | `bfnew/veriface-engine-models:<MODEL_VERSION>` | OCR 模型数据 | 两个 GGUF 模型的数据镜像 | — |
-| amd | `bfnew/veriface-face-models:<MODEL_VERSION>` | face 模型数据 | 3 个人脸 ONNX 模型的数据镜像 | — |
-| amd | `bfnew/veriface-engine:runtime-cuda-12.8-llama-b13043` | GPU OCR 运行时 | CUDA 12.8 + llama.cpp 固定基础层，与 engine 同仓库 | — |
+| amd | `udpay/idswyft:veriface-frontend-<RELEASE>` | frontend | nginx 静态采集页（仅 cpay-app 嵌入），`/api` 反代 API_UPSTREAM | 8080 |
+| amd | `udpay/idswyft:veriface-api-<RELEASE>` | api | `udpay`；人脸/OCR 模型来自数据镜像 | 3001 |
+| amd | `udpay/idswyft:veriface-engine-<RELEASE>-cuda-12.8`（GPU）/ `udpay/idswyft:veriface-engine-<RELEASE>-cpu` | engine | `llama-server` + OCR 工作台 | 18499 |
+| amd | `udpay/idswyft:veriface-engine-models-<MODEL_VERSION>` | OCR 模型数据 | 两个 GGUF 模型的数据镜像 | — |
+| amd | `udpay/idswyft:veriface-face-models-<MODEL_VERSION>` | face 模型数据 | 3 个人脸 ONNX 模型的数据镜像 | — |
+| amd | `udpay/idswyft:veriface-engine-runtime-cuda-12.8-llama-b13043` | GPU OCR 运行时 | CUDA 12.8 + llama.cpp 固定基础层，与 engine 同仓库 | — |
 | 本地 | `veriface-a2a:local` | a2a | `a2a-server`（Agent Card + JSON-RPC + HTTP+JSON） | 8090 |
 | 本地 | `veriface-face:local` | face | `face-server` + `web/face` 体验页 | 8092 |
 
@@ -388,24 +388,24 @@ curl http://127.0.0.1:3001/health/ready
 ```bash
 bash scripts/start_ocr_native.sh
 docker compose stop ocr
-OCR_BASE_URL=http://host.docker.internal:18499/v1 docker compose up -d --no-deps app frontend
+OCR_BASE_URL=http://host.docker.internal:18499/v1 docker compose up -d --no-deps veriface-api frontend
 ```
 
 镜像不含数据库：`DATABASE_URL` 必须指向外部 PostgreSQL。Docker Desktop 用
 `host.docker.internal`，K8s 用 Service DNS；详见
 [功能/06-容器化镜像](docs/功能/06-容器化镜像.md)。
 
-amd64 推送（bfnew 通道）：
+amd64 推送（udpay/idswyft 通道）：
 
 ```bash
-docker login bfnew-registry.us-east-1.cr.aliyuncs.com
+docker login udpay-registry.us-east-1.cr.aliyuncs.com
 # GPU 运行时基础镜像：首次或升级 CUDA/llama.cpp 时执行一次（scripts/ocr-runtime.env 固定）
 bash scripts/docker-build-ocr-runtime-amd64.sh
 # 单镜像：veriface-api / veriface-frontend / veriface-engine
 bash scripts/docker-build-app-amd64.sh <RELEASE>
 bash scripts/docker-build-frontend-amd64.sh <RELEASE>
-bash scripts/docker-build-ocr-cuda-amd64.sh <RELEASE>   # veriface-engine:<RELEASE>-cuda-12.8
-bash scripts/docker-build-ocr-amd64.sh <RELEASE>        # veriface-engine:<RELEASE>-cpu
+bash scripts/docker-build-ocr-cuda-amd64.sh <RELEASE>   # udpay/idswyft:veriface-engine-<RELEASE>-cuda-12.8
+bash scripts/docker-build-ocr-amd64.sh <RELEASE>        # udpay/idswyft:veriface-engine-<RELEASE>-cpu
 # 模型镜像：仅模型变化时发布
 bash scripts/docker-build-ocr-models-amd64.sh minicpm-ocr-1.0
 bash scripts/docker-build-face-models-amd64.sh 1.0
@@ -414,7 +414,7 @@ bash scripts/deploy_all.sh <RELEASE>
 ```
 
 GPU 发版镜像 `FROM` 固定的
-`bfnew/veriface-engine:runtime-cuda-12.8-llama-b13043`，只新增 wget/`web/index.html`
+`udpay/idswyft:veriface-engine-runtime-cuda-12.8-llama-b13043`，只新增 wget/`web/index.html`
 业务层；CUDA/llama 基础层只在 runtime 升级时发布一次。`docker save` 导出仍为完整镜像，
 发版不要用 tar 代替 registry 推送。
 

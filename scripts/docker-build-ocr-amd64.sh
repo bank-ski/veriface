@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 构建并推送 amd64 CPU 版 OCR 推理镜像到 bfnew registry。
+# 构建并推送 amd64 CPU 版 OCR 推理镜像到 udpay/idswyft。
 # 用法：bash scripts/docker-build-ocr-amd64.sh <RELEASE>
 # 示例：bash scripts/docker-build-ocr-amd64.sh 20261208-1
-#   推送 bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-engine:20261208-1-cpu
+#   推送 udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:veriface-engine-20261208-1-cpu
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,9 +11,9 @@ if [[ ! $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,111}$ ]]; then
   printf 'Invalid release: %s\n' "$TAG" >&2
   exit 2
 fi
-REGISTRY="${REGISTRY:-bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew}"
-REPOSITORY="${REPOSITORY:-veriface-engine}"
-IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:${TAG}-cpu}"
+REGISTRY="${REGISTRY:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay}"
+REPOSITORY="${REPOSITORY:-idswyft}"
+IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:veriface-engine-${TAG}-cpu}"
 PLATFORM="linux/amd64"
 # CPU 发布同样固定基础镜像 digest，避免上游 server tag 更新时重复上传基础层。
 BASE_IMAGE="${BASE_IMAGE:-ghcr.io/ggml-org/llama.cpp:server@sha256:3edeb449c2f3baf1823195ed8f14839152dc0ab6a7c2538aca87312a94996c94}"

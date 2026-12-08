@@ -1,5 +1,6 @@
 # 采集页前端（仅 cpay-app 嵌入用）：静态资源 + /api 反代到 veriface API。
 # API_UPSTREAM 由容器环境变量注入（nginx 官方 entrypoint 用 envsubst 渲染）。
+
 server {
     listen 8080;
     server_name _;
