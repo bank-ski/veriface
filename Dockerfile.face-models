@@ -7,7 +7,7 @@
 #   docker build --platform linux/arm64 -f Dockerfile.face-models -t veriface-face-models:local .
 # 构建（线上 amd64）：
 #   docker buildx build --platform linux/amd64 --push -f Dockerfile.face-models \
-#     -t <registry>/<repo>:engine-face-models-<TAG>-amd64 .
+#     -t bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-face-models:<MODEL_VERSION> .
 FROM busybox:1.36
 ARG VERSION=dev
 ARG REVISION=unknown

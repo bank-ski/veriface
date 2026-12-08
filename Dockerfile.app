@@ -9,7 +9,7 @@
 #   docker buildx build --platform linux/arm64 --load -f Dockerfile.app -t veriface-app:local .
 # 构建（bfnew amd64）：
 #   docker buildx build --platform linux/amd64 --push -f Dockerfile.app \
-#     -t bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/idswyft-api:<TAG> .
+#     -t bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-api:<RELEASE> .
 
 # ── Go 二进制（CGO + 项目内 ONNX 头文件） ──────────
 FROM golang:1.27.4-bookworm AS build
@@ -49,7 +49,7 @@ LABEL org.opencontainers.image.title="veriface-app" \
       org.opencontainers.image.source="https://github.com/bambuo/veriface" \
       org.opencontainers.image.licenses="MIT"
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libgomp1 libstdc++6 ca-certificates tzdata wget \
+      libgomp1 libstdc++6 ca-certificates tzdata wget curl \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ort /opt/onnxruntime/onnxruntime/capi/libonnxruntime.so.1.22.0 /opt/onnxruntime/
 RUN ln -sf /opt/onnxruntime/libonnxruntime.so.1.22.0 /opt/onnxruntime/libonnxruntime.so \

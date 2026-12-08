@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# 构建并推送 amd64 UDPay 应用镜像（默认 K8s/udpay 通道命名；bfnew 通道用 IMAGE 覆盖）。
-# 用法：bash scripts/docker-build-app-amd64.sh <TAG>
-# 示例：bash scripts/docker-build-app-amd64.sh 20261203-1   # 推送 idswyft:api-20261203-1-go-amd64
-#       IMAGE=bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/idswyft-api:20261203-1 bash scripts/docker-build-app-amd64.sh 20261203-1
+# 构建并推送 amd64 API 镜像到 bfnew registry。
+# 用法：bash scripts/docker-build-app-amd64.sh <RELEASE>
+# 示例：bash scripts/docker-build-app-amd64.sh 20261208-2
+#   推送 bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-api:20261208-2
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-TAG="${1:?TAG is required}"
+TAG="${1:?RELEASE is required}"
 if [[ ! $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,111}$ ]]; then
-  printf 'Invalid tag: %s\n' "$TAG" >&2
+  printf 'Invalid release: %s\n' "$TAG" >&2
   exit 2
 fi
-REGISTRY="${REGISTRY:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay}"
-REPOSITORY="${REPOSITORY:-idswyft}"
-IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:api-${TAG}-go-amd64}"
+REGISTRY="${REGISTRY:-bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew}"
+REPOSITORY="${REPOSITORY:-veriface-api}"
+IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:${TAG}}"
 PLATFORM="linux/amd64"
 
 REVISION="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"

@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# 构建并推送 amd64 OCR 模型数据镜像（标签固定 minicpm-ocr-1.0，不随日期变化）。
+# 构建并推送 amd64 OCR 模型数据镜像到 bfnew registry。
 # 用法：bash scripts/docker-build-ocr-models-amd64.sh <MODEL_VERSION>
-# 示例：bash scripts/docker-build-ocr-models-amd64.sh minicpm-ocr-1.0   # 推送 idswyft:engine-models-minicpm-ocr-1.0-amd64（仅模型变化时）
+# 示例：bash scripts/docker-build-ocr-models-amd64.sh minicpm-ocr-1.0
+#   推送 bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-engine-models:minicpm-ocr-1.0
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TAG="${1:?MODEL_VERSION is required}"
 if [[ ! $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,111}$ ]]; then
-  printf 'Invalid tag: %s\n' "$TAG" >&2
+  printf 'Invalid model version: %s\n' "$TAG" >&2
   exit 2
 fi
-REGISTRY="${REGISTRY:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay}"
-REPOSITORY="${REPOSITORY:-idswyft}"
-IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:engine-models-${TAG}-amd64}"
+REGISTRY="${REGISTRY:-bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew}"
+REPOSITORY="${REPOSITORY:-veriface-engine-models}"
+IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:${TAG}}"
 PLATFORM="linux/amd64"
 
 if [[ ! -f models/MiniCPM-OCR-1_0-Q4_K_M.gguf || ! -f models/mmproj-model-f16-4x.gguf ]]; then

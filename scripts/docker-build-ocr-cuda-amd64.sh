@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-# 构建并推送 amd64 GPU（CUDA）版 OCR 推理镜像。
+# 构建并推送 amd64 GPU（CUDA）版 OCR 推理镜像到 bfnew registry。
 # 基础镜像固定为 scripts/ocr-runtime.env 中的 OCR runtime；运行需 NVIDIA 驱动 +
 # NVIDIA Container Toolkit（docker run --gpus all / K8s nvidia.com/gpu）。
 # 发版镜像只新增 wget/web 等业务层，不重建 CUDA/llama 基础层。
-# 用法：bash scripts/docker-build-ocr-cuda-amd64.sh <TAG>
-# 示例：bash scripts/docker-build-ocr-cuda-amd64.sh 20261207-1
-#   推送 idswyft:engine-20261207-1-minicpm-ocr-1.0-cuda-amd64
+# 用法：bash scripts/docker-build-ocr-cuda-amd64.sh <RELEASE>
+# 示例：bash scripts/docker-build-ocr-cuda-amd64.sh 20261208-1
+#   推送 bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-engine:20261208-1-cuda-12.8
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/ocr-runtime.env
 source scripts/ocr-runtime.env
-TAG="${1:?TAG is required}"
+TAG="${1:?RELEASE is required}"
 if [[ ! $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,111}$ ]]; then
-  printf 'Invalid tag: %s\n' "$TAG" >&2
+  printf 'Invalid release: %s\n' "$TAG" >&2
   exit 2
 fi
-REGISTRY="${REGISTRY:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay}"
-REPOSITORY="${REPOSITORY:-idswyft}"
-IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:engine-${TAG}-minicpm-ocr-1.0-cuda-amd64}"
+CUDA_VARIANT="${OCR_CUDA_VARIANT:-cuda-12.8}"
+REGISTRY="${REGISTRY:-bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew}"
+REPOSITORY="${REPOSITORY:-veriface-engine}"
+IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:${TAG}-${CUDA_VARIANT}}"
 PLATFORM="linux/amd64"
 BASE_IMAGE="${BASE_IMAGE:-${OCR_RUNTIME_IMAGE}}"
 if [[ -z "$BASE_IMAGE" ]]; then

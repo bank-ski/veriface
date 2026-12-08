@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# 构建并推送 amd64 人脸 ONNX 数据镜像。
+# 构建并推送 amd64 人脸 ONNX 数据镜像到 bfnew registry。
 # 用法：bash scripts/docker-build-face-models-amd64.sh <MODEL_VERSION>
-# 示例：bash scripts/docker-build-face-models-amd64.sh face-models-1.0
+# 示例：bash scripts/docker-build-face-models-amd64.sh 1.0
+#   推送 bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-face-models:1.0
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TAG="${1:?MODEL_VERSION is required}"
 if [[ ! $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,111}$ ]]; then
-  printf 'Invalid tag: %s\n' "$TAG" >&2
+  printf 'Invalid model version: %s\n' "$TAG" >&2
   exit 2
 fi
-REGISTRY="${REGISTRY:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay}"
-REPOSITORY="${REPOSITORY:-idswyft}"
-IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:engine-face-models-${TAG}-amd64}"
+REGISTRY="${REGISTRY:-bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew}"
+REPOSITORY="${REPOSITORY:-veriface-face-models}"
+IMAGE="${IMAGE:-${REGISTRY}/${REPOSITORY}:${TAG}}"
 PLATFORM="linux/amd64"
 
 for model in \

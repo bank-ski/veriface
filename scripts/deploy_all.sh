@@ -1,29 +1,31 @@
 #!/usr/bin/env bash
-# 构建生产用前端（frontend）/ udpay 适配层（app）/ OCR（engine）/ OCR 与 face 模型数据
-# amd64 镜像，输出 tar.gz + sha256 并推送到 udpay registry。
-# 镜像命名沿用历史：api-<TAG>-go-amd64、engine-<TAG>-minicpm-ocr-1.0-amd64、
-# frontend-<TAG>-nginx-amd64、engine-models-minicpm-ocr-1.0-amd64（models 不随日期变化）、
-# engine-face-models-<TAG>-amd64（udpay 进程内 CoreEngine 需要人脸 ONNX 模型）。
+# 构建生产用前端（frontend）/ API（api）/ CPU OCR（engine）/ OCR 与 face 模型数据
+# amd64 镜像，输出 tar.gz + sha256 并推送到 bfnew registry。
+# 镜像命名：bfnew/veriface-frontend:<RELEASE>、veriface-api:<RELEASE>、
+# veriface-engine:<RELEASE>-cpu、veriface-engine-models:<MODEL_VERSION>、
+# veriface-face-models:<MODEL_VERSION>。
 # face-server / a2a-server 仅本地 arm64 使用，不发布 amd 生产镜像。
-# 用法：bash scripts/deploy_all.sh [TAG]
-# 示例：bash scripts/deploy_all.sh 20261203-1
-#   产出 udpay/idswyft:frontend-20261203-1-nginx-amd64、api-20261203-1-go-amd64、
-#   engine-20261203-1-minicpm-ocr-1.0-amd64、engine-models-minicpm-ocr-1.0-amd64、
-#   engine-face-models-20261203-1-amd64
+# 用法：bash scripts/deploy_all.sh [RELEASE]
+# 示例：bash scripts/deploy_all.sh 20261208-1
+#   产出 bfnew/veriface-frontend:20261208-1、veriface-api:20261208-1、
+#   veriface-engine:20261208-1-cpu、veriface-engine-models:minicpm-ocr-1.0、
+#   veriface-face-models:1.0
 #
-# 首次先：docker login udpay-registry.us-east-1.cr.aliyuncs.com
+# 首次先：docker login bfnew-registry.us-east-1.cr.aliyuncs.com
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
 TAG="${1:-$(date +%Y%m%d-%H%M)}"
 if [[ ! $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,111}$ ]]; then
-  printf 'Invalid tag: %s\n' "$TAG" >&2
+  printf 'Invalid release: %s\n' "$TAG" >&2
   exit 2
 fi
 
-REGISTRY="${REGISTRY:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay}"
-REPOSITORY="${REPOSITORY:-idswyft}"
+REGISTRY="${REGISTRY:-bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew}"
+OCR_MODELS_TAG="${OCR_MODELS_TAG:-minicpm-ocr-1.0}"
+FACE_MODELS_TAG="${FACE_MODELS_TAG:-1.0}"
+CPU_OCR_BASE_IMAGE="${CPU_OCR_BASE_IMAGE:-ghcr.io/ggml-org/llama.cpp:server@sha256:3edeb449c2f3baf1823195ed8f14839152dc0ab6a7c2538aca87312a94996c94}"
 PLATFORM="linux/amd64"
 RELEASE_DIR="${RELEASE_DIR:-${PWD}/.deploy-release}"
 REVISION="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
@@ -35,39 +37,57 @@ else
   SHA256=(shasum -a 256)
 fi
 
-declare -A DOCKERFILE=(
-  [frontend]="Dockerfile.frontend"
-  [app]="Dockerfile.app"
-  [ocr]="Dockerfile.ocr"
-  [ocr-models]="Dockerfile.ocr-models"
-  [face-models]="Dockerfile.face-models"
-)
-# 各服务的历史 tag 规则：api/engine 带类型后缀，models 固定模型版本。
+dockerfile_for() {
+  case "$1" in
+    frontend)    printf '%s' "Dockerfile.frontend" ;;
+    app)         printf '%s' "Dockerfile.app" ;;
+    ocr)         printf '%s' "Dockerfile.ocr" ;;
+    ocr-models)  printf '%s' "Dockerfile.ocr-models" ;;
+    face-models) printf '%s' "Dockerfile.face-models" ;;
+  esac
+}
+repo_for() {
+  case "$1" in
+    frontend)    printf '%s' "veriface-frontend" ;;
+    app)         printf '%s' "veriface-api" ;;
+    ocr)         printf '%s' "veriface-engine" ;;
+    ocr-models)  printf '%s' "veriface-engine-models" ;;
+    face-models) printf '%s' "veriface-face-models" ;;
+  esac
+}
+# 应用镜像使用 release tag；OCR 明确带 CPU 变体；模型镜像使用模型版本。
 image_tag_for() {
   case "$1" in
-    frontend)   printf 'frontend-%s-nginx-amd64' "${TAG}" ;;
-    app)        printf 'api-%s-go-amd64' "${TAG}" ;;
-    ocr)        printf 'engine-%s-minicpm-ocr-1.0-amd64' "${TAG}" ;;
-    ocr-models) printf 'engine-models-minicpm-ocr-1.0-amd64' ;;
-    face-models) printf 'engine-face-models-%s-amd64' "${TAG}" ;;
+    frontend)    printf '%s' "${TAG}" ;;
+    app)         printf '%s' "${TAG}" ;;
+    ocr)         printf '%s-cpu' "${TAG}" ;;
+    ocr-models)  printf '%s' "${OCR_MODELS_TAG}" ;;
+    face-models) printf '%s' "${FACE_MODELS_TAG}" ;;
   esac
+}
+image_for() {
+  printf '%s/%s:%s' "${REGISTRY}" "$(repo_for "$1")" "$(image_tag_for "$1")"
 }
 
 for service in frontend app ocr ocr-models face-models; do
   tag="$(image_tag_for "$service")"
-  image="${REGISTRY}/${REPOSITORY}:${tag}"
+  image="$(image_for "$service")"
   printf '\nBuilding %s (%s)\n' "${image}" "${PLATFORM}"
+  build_args=(--build-arg VERSION="${tag}" --build-arg REVISION="${REVISION}" --build-arg BUILD_DATE="${BUILD_DATE}")
+  if [[ "$service" == "ocr" ]]; then
+    build_args+=(--build-arg BASE_IMAGE="${CPU_OCR_BASE_IMAGE}")
+  fi
   docker buildx build --platform "${PLATFORM}" --load --progress=plain \
-    --build-arg VERSION="${TAG}" --build-arg REVISION="${REVISION}" --build-arg BUILD_DATE="${BUILD_DATE}" \
-    -f "${DOCKERFILE[$service]}" -t "${image}" .
+    "${build_args[@]}" \
+    -f "$(dockerfile_for "$service")" -t "${image}" .
   actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${image}")
   [[ $actual == "${PLATFORM}" ]] || { printf 'Expected %s, got %s\n' "${PLATFORM}" "${actual}" >&2; exit 1; }
 done
 
 for service in frontend app ocr ocr-models face-models; do
   tag="$(image_tag_for "$service")"
-  image="${REGISTRY}/${REPOSITORY}:${tag}"
-  archive="udpay-${REPOSITORY}-${tag}.tar.gz"
+  image="$(image_for "$service")"
+  archive="$(repo_for "$service")-${tag}.tar.gz"
   printf '\nPackaging %s\n' "${image}"
   docker image save --platform "${PLATFORM}" "${image}" | gzip -1 > "${RELEASE_DIR}/${archive}.partial"
   gzip -t "${RELEASE_DIR}/${archive}.partial"
@@ -76,7 +96,7 @@ for service in frontend app ocr ocr-models face-models; do
 done
 
 for service in frontend app ocr ocr-models face-models; do
-  image="${REGISTRY}/${REPOSITORY}:$(image_tag_for "$service")"
+  image="$(image_for "$service")"
   printf '\nPushing %s\n' "${image}"
   docker push "${image}"
 done
