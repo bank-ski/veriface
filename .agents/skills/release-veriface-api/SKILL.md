@@ -1,6 +1,6 @@
 ---
 name: release-veriface-api
-description: 发布 veriface API 镜像（api-<TAG>-go-amd64）：仅构建 udpay + ONNX Runtime；face/a2a/采集页为独立镜像。当用户要求 API 发版/推送、更新 udpay 镜像、排查 API 镜像内容或部署标签时使用。
+description: 发布 veriface API 镜像（bfnew/veriface-api:<RELEASE>）：仅构建 udpay + ONNX Runtime；face/a2a/采集页为独立镜像。当用户要求 API 发版/推送、更新 udpay 镜像、排查 API 镜像内容或部署标签时使用。
 ---
 
 # Release Veriface API
@@ -10,7 +10,7 @@ description: 发布 veriface API 镜像（api-<TAG>-go-amd64）：仅构建 udpa
 只用于发布 API 镜像；OCR engine 使用 `release-veriface-ocr`，采集页使用
 `release-veriface-frontend`；face-server 与 a2a-server 仅本地 arm64，用
 `Dockerfile.face`、`Dockerfile.a2a` 单独构建，不发布 amd 生产镜像。face 模型数据
-镜像 `engine-face-models-<TAG>-amd64` 仍需随 API 发布，供进程内 CoreEngine 使用。
+镜像 `veriface-face-models:<MODEL_VERSION>` 仍需随 API 发布，供进程内 CoreEngine 使用。
 
 先读：
 
@@ -24,11 +24,11 @@ description: 发布 veriface API 镜像（api-<TAG>-go-amd64）：仅构建 udpa
 
 ## 前置检查
 
-1. 确认 TAG 符合 `<YYYYMMDD>-<N>`，并与同批次 frontend/OCR 使用同一 TAG。
-2. 登录目标 registry：
+1. 确认 RELEASE 符合 `<YYYYMMDD>-<N>`，并与同批次 frontend/OCR 使用同一 RELEASE。
+2. 登录 bfnew registry：
 
 ```bash
-docker login udpay-registry.us-east-1.cr.aliyuncs.com
+docker login bfnew-registry.us-east-1.cr.aliyuncs.com
 ```
 
 3. `testdata/` 不得进入构建上下文；本镜像不打包模型。
@@ -43,30 +43,23 @@ docker login udpay-registry.us-east-1.cr.aliyuncs.com
 ## 发布 API
 
 ```bash
-bash scripts/docker-build-app-amd64.sh <TAG>
+bash scripts/docker-build-app-amd64.sh <RELEASE>
 ```
 
 脚本会构建 `linux/amd64`、校验架构并推送：
 
 ```text
-udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:api-<TAG>-go-amd64
-```
-
-bfnew 通道用 `IMAGE` 覆盖：
-
-```bash
-IMAGE=bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/idswyft-api:<TAG> \
-  bash scripts/docker-build-app-amd64.sh <TAG>
+bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-api:<RELEASE>
 ```
 
 构建阶段只在 Docker 内完成 Go CGO 构建，不需要宿主机 Go。`web/identity-face`
-有改动时只需重建 frontend 镜像。
+有改动时只重建 `release-veriface-frontend` 镜像，API 不内置 dist。
 
 ## 验证
 
 ```bash
 docker buildx imagetools inspect \
-  udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:api-<TAG>-go-amd64
+  bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-api:<RELEASE>
 ```
 
 至少确认：
@@ -85,17 +78,17 @@ curl -fsS http://127.0.0.1:3001/health/live
 curl -fsS http://127.0.0.1:3001/health/ready
 ```
 
-`/health/ready` 会 ping 数据库；数据库不可用时不能误判为镜像发版成功。滚动发布后确认 `/health/live` 返回的 version/revision 与 TAG 一致。
+`/health/ready` 会 ping 数据库；数据库不可用时不能误判为镜像发版成功。滚动发布后确认 `/health/live` 返回的 version/revision 与 RELEASE 一致。
 
 ## 禁止与排障
 
 - 不要把 `testdata/`、真实证件、密钥或数据库文件打进镜像。
 - 不要在 API 镜像中内置 PostgreSQL；数据库始终外部注入。
 - 不要复用 OCR runtime 镜像；API 和 OCR 是不同运行契约。
-- 不要只重建 frontend 而遗漏 API 内的 `identity-face/dist`，或反之。
-- 新 ACR 仓库可能 `insufficient_scope`；使用现有 `udpay/idswyft` 仓库。
+- 不要只重建 frontend 而遗漏 face-models 卷；API 不再内置采集页或人脸模型。
+- bfnew 新仓库推送失败时先检查该仓库/账号权限，不要把新 tag 改推回 udpay。
 - `docker save` 的 tar 不是在线增量发布方式；发版走 registry push/pull。
 
 ## 交付记录
 
-记录 TAG、远端 digest、平台、构建脚本输出、`/health/live` 与 `/health/ready` 实际结果；未连接真实数据库验证时必须明确写出。
+记录 RELEASE、远端 digest、平台、构建脚本输出、`/health/live` 与 `/health/ready` 实际结果；未连接真实数据库验证时必须明确写出。

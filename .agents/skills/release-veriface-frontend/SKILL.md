@@ -1,6 +1,6 @@
 ---
 name: release-veriface-frontend
-description: 发布 veriface 采集页 frontend 镜像（frontend-<TAG>-nginx-amd64）：构建 identity-face 静态页、nginx 反代 API、推送并验证 /healthz 与嵌入路径。当用户要求前端发版/推送、更新 identity-face、排查 nginx 镜像或嵌入页资源时使用。
+description: 发布 veriface 采集页 frontend 镜像（bfnew/veriface-frontend:<RELEASE>）：构建 identity-face 静态页、nginx 反代 API、推送并验证 /healthz 与嵌入路径。当用户要求前端发版/推送、更新 identity-face、排查 nginx 镜像或嵌入页资源时使用。
 ---
 
 # Release Veriface Frontend
@@ -21,11 +21,11 @@ description: 发布 veriface 采集页 frontend 镜像（frontend-<TAG>-nginx-am
 
 ## 前置检查
 
-1. 确认 TAG 符合 `<YYYYMMDD>-<N>`，并与同批次 API/OCR 使用同一 TAG。
-2. 登录目标 registry：
+1. 确认 RELEASE 符合 `<YYYYMMDD>-<N>`，并与同批次 API/OCR 使用同一 RELEASE。
+2. 登录 bfnew registry：
 
 ```bash
-docker login udpay-registry.us-east-1.cr.aliyuncs.com
+docker login bfnew-registry.us-east-1.cr.aliyuncs.com
 ```
 
 3. 确认只改/构建 `web/identity-face` 与 `web/shared`；`node_modules`、`dist`、`testdata` 不进入构建上下文。
@@ -34,29 +34,22 @@ docker login udpay-registry.us-east-1.cr.aliyuncs.com
 ## 发布 frontend
 
 ```bash
-bash scripts/docker-build-frontend-amd64.sh <TAG>
+bash scripts/docker-build-frontend-amd64.sh <RELEASE>
 ```
 
 脚本会构建 `linux/amd64`、校验架构并推送：
 
 ```text
-udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:frontend-<TAG>-nginx-amd64
+bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-frontend:<RELEASE>
 ```
 
-bfnew 通道：
-
-```bash
-IMAGE=bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/idswyft-frontend:<TAG> \
-  bash scripts/docker-build-frontend-amd64.sh <TAG>
-```
-
-`web/identity-face` 有改动时，API 镜像也会内置同一份 `dist`，必须用同一 TAG 重新发布 API，避免嵌入页与 API 静态资源不一致。
+`web/identity-face` 有改动时发布本镜像；API 不再内置 `dist`，无需联动重建 API。
 
 ## 验证
 
 ```bash
 docker buildx imagetools inspect \
-  udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:frontend-<TAG>-nginx-amd64
+  bfnew-registry.us-east-1.cr.aliyuncs.com/bfnew/veriface-frontend:<RELEASE>
 ```
 
 至少确认：
@@ -85,11 +78,11 @@ curl -fsSI 'http://127.0.0.1:8080/identity/face?lang=pt'
 - 不要在该镜像中启动 API、数据库或 OCR；它只是静态页 + nginx 反代。
 - 不要把开发者门户、测试台、setup 或 legal 页面重新引入。
 - 不要把 `src`、`node_modules`、source map 或测试文件带进运行镜像。
-- 不要只改 nginx 或只改页面而漏发 API 内置的 `identity-face/dist`。
+- 不要只改页面而漏发 frontend 镜像；API 不内置 dist。
 - `API_UPSTREAM` 只在运行时注入；不要在构建时写死生产域名。
-- 新 ACR 仓库可能 `insufficient_scope`；使用现有 `udpay/idswyft` 仓库。
+- bfnew 新仓库推送失败时先检查该仓库/账号权限，不要把新 tag 改推回 udpay。
 - 在线发布走 registry push/pull；`docker save` 的 tar 不是增量发布方式。
 
 ## 交付记录
 
-记录 TAG、远端 digest、平台、镜像大小、`/healthz` 与 `/identity/face` 实际结果；若未执行浏览器/摄像头冒烟，必须明确写出。
+记录 RELEASE、远端 digest、平台、镜像大小、`/healthz` 与 `/identity/face` 实际结果；若未执行浏览器/摄像头冒烟，必须明确写出。
