@@ -30,14 +30,12 @@ internal/core/face     ONNX 人脸核心
 internal/core/ocr      OCR 核心（提示词/调用/解析）
 internal/agent/ocragent ADK LLMAgent 封装
 internal/adapter/udpay    UDPay 适配层（Engine 端口 + CoreEngine）
-web/            OCR 工作台；web/face/ 体验页与三语语音；web/identity-face/ 人脸采集页前端源码（构建产物由 udpay 托管）
+web/            OCR 工作台；web/face/ 体验页与三语语音；web/identity-face/ 人脸采集页前端源码（生产由 veriface-frontend 托管）
 models/           模型（不入库）；testdata/ 测试证件（含 PII，不入库）
-deploy/           环境变量模板（含 docker.env.example）
-scripts/          启动脚本与镜像构建脚本
+deploy/           环境变量模板（含 docker.env.example）与 nginx 模板
+scripts/          启动脚本与镜像构建发布脚本
 docker-compose.yml 本地冒烟编排
-Dockerfile.app    UDPay 应用镜像（Go + CGO + ONNX）
-Dockerfile.ocr    llama.cpp OCR 推理镜像
-Dockerfile.ocr-models  OCR GGUF 数据镜像
+Dockerfile.*      应用（app）、前端（frontend）、OCR（ocr）、本地调试（face/a2a）及模型数据镜像（ocr-models/face-models）
 docs/             文档体系
 ```
 
@@ -92,9 +90,9 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 
 ## 数据库
 
-- 只允许通过 `internal/adapter/udpay` 的 GORM 模型访问 `udpay` schema；
-- 迁移由 `UDPAY_AUTO_MIGRATE` 控制，新增字段需考虑旧数据默认值；
-- 加密字段不可在查询/日志中解密输出。
+- 仅通过 `internal/adapter/udpay` 的模型与存储层访问 `public` schema（适配层 5 张表由 AutoMigrate / 迁移 Job 维护；`public.identity_profiles`、`identity_profile_tombstones` 由 `docs/需求/2428/sql/` 维护，不通过 AutoMigrate 重建）；
+- 迁移由 `UDPAY_AUTO_MIGRATE` / `UDPAY_MIGRATE_ONLY` 控制，新增字段须兼容旧数据默认值；
+- 加密字段不可在查询或日志中解密输出。
 
 ## 安全
 

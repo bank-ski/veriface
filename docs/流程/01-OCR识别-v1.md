@@ -5,43 +5,72 @@
 
 ## 目标
 
-把一张图片转换为文本、结构化字段或表格，供页面展示或下游业务使用。覆盖三种入口：浏览器直连
-llama-server、face-server `/ocr` 代理、A2A/CLI 调用。
+将图片转换为文本、表格、公式、印章或结构化字段 JSON。入口包括：Web 工作台直连 `llama-server`、`face-server /ocr`、`a2a-server` / `cmd/demo`、`udpay CoreEngine`。
 
 ## 角色与前置
 
 | 角色 | 说明 |
 | --- | --- |
-| 调用方 | 浏览器、face-server、A2A server、CLI |
-| OCR 后端 | llama-server（18499），加载 MiniCPM-OCR Q4_K_M + mmproj |
-| 核心库 | `internal/core/ocr`：提示词、调用、解析 |
+| 调用方 | 浏览器工作台（`web/index.html`）、`face-server`、`a2a-server`、`cmd/demo`、`udpay CoreEngine` |
+| 核心库 | `internal/core/ocr`：提示词管理、单/多图 Chat 与 ChatJSON、JSON 解析、方向重试、CPF/RG 校验 |
+| OCR 后端 | `llama-server`（`:18499`），加载 `MiniCPM-OCR-1_0-Q4_K_M.gguf` + `mmproj-model-f16-4x.gguf` |
 
-前置：18499 健康、模型已加载；提示词必须使用官方指令或 KIE 模板。
+前置：`llama-server` 健康（`GET /health` 返回 200）且已加载主权重与 `mmproj`。
+
+## 模式
+
+### 提示词模式
+
+| 类别 | 取值 / 文件 | 行为 |
+| --- | --- | --- |
+| 官方任务 | `text` / `table` / `formula` / `seal` / `chart` | 英文固定指令（`Text Recognition:`、`Table Recognition:`、`Formula Recognition:`、`Seal Recognition:`、`Chart to Table:`） |
+| 版式提示词（`layout`） | `internal/core/ocr/prompts/br_{cin_2022,rg_sp_1983,rg_2018,cnh_2025}.txt` | 中文版式指令；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；`br_rg_2018` 需显式指定 |
+| 通用 KIE（`generic`） | `internal/core/ocr/prompts/generic_kie.txt` | 中文模板（`{{fields}}` 占位）；`udpay` 默认仅抽取 `name`/`cpf` 且 `document_number=cpf`；无版式文件的证件类型与 `face-server` `mode=custom` 均回退此模板 |
+| Web / A2A KIE 示例 | `web/index.html`、`cmd/a2a-server` | 英文指令 `Extract the ... Format the output as a JSON object with keys: ... If an item is not in the image, use "###".` |
+
+提示词通过 `go:embed` 编入二进制，修改 `prompts/*.txt` 后需重新构建。`ocr.DetectLayout` 仅提供基于文本的版式检测工具函数，未接入 `udpay CoreEngine`。
+
+### 图片模式（udpay CoreEngine）
+
+| `OCR_IMAGE_MODE` | 行为 |
+| --- | --- |
+| `multi`（默认） | 有背面图时正反面放入单次 `ChatJSON`（`image 1=正面`、`image 2=背面`，正面优先）；不做旋转重试与背面补调 |
+| `single` | 先识别正面；竖图且字段缺失/无效或疑似过期时旋转 90°/270° 重试；`br_cin`/`br_rg` 正面缺姓名、证件号或 CPF 时补调背面 |
+
+`face-server /ocr` 为单图接口，在 KIE 模式且输入为竖图并命中 `NeedsOrientationRetry` 时执行 90°/270° 重试。
 
 ## 流程图
 
 ```mermaid
 flowchart TD
-    A["图片 + 模式"] --> B{"模式"}
-    B -->|text/table/formula/seal/chart| C["官方固定提示词"]
-    B -->|br_cin/br_rg/br_cnh| D["版式提示词<br/>（无版式文件时回退 KIE 模板）"]
-    B -->|custom| E{"字段列表为空?"}
-    E -->|是| C
-    E -->|否| D
-    C --> F["POST /v1/chat/completions<br/>image_url + prompt"]
-    D --> F
-    F --> G{"HTTP 2xx 且有 choices?"}
-    G -->|否| H["502 OCR_UNAVAILABLE / OCR_ERROR"]
-    G -->|是| I["取 message.content"]
-    I --> J{"KIE?"}
-    J -->|是| K["提取第一个 JSON 对象"]
-    K --> L{"解析成功?"}
-    L -->|是| M["返回 fields + cpf_valid"]
-    L -->|否| N["返回 text，fields 为空"]
-    J -->|否| O["返回 text"]
+    A["图片 + 调用入口"] --> B{"入口类型"}
+    B -->|face-server /ocr| C["PromptFor(mode, fields)"]
+    C --> D["Chat（max_tokens=4096）"]
+    D --> E{"KIE 且竖图需重试?"}
+    E -->|是| F["旋转 90°/270° 重试，按 KIEScore 择优"]
+    E -->|否| G["解析 JSON + RecoverCNHCPF + CPF/RG 校验"]
+    F --> G
+    G --> H["返回 text / fields / cpf_valid / rotation_degrees"]
+
+    B -->|udpay CoreEngine| I{"OCR_PROMPT_MODE"}
+    I -->|generic| J["fields = name, cpf"]
+    I -->|layout| K["fields = DocumentPreset(document_type)"]
+    J --> L{"OCR_IMAGE_MODE=multi 且有背面?"}
+    K --> L
+    L -->|是| M["ChatJSON([front, back], max_tokens=1024)"]
+    L -->|否| N["front 方向重试 → 缺字段补 back"]
+    M --> O{"finish_reason=length 或 JSON 无效?"}
+    N --> O
+    O -->|是| P["按不可读处理 / 预识别降级空字段"]
+    O -->|否| Q["字段映射 + CPF mod-11 校验"]
+    Q --> R{"generic?"}
+    R -->|是| S["document_number = cpf"]
+    R -->|否| T["按 document_type 映射号码"]
 ```
 
 ## 时序图
+
+### face-server /ocr
 
 ```mermaid
 sequenceDiagram
@@ -51,45 +80,74 @@ sequenceDiagram
     participant O as internal/core/ocr
     participant L as llama-server
 
-    C->>F: multipart image + mode(+fields)
+    C->>F: multipart image + mode (+ fields)
     F->>O: PromptFor(mode, fields)
     O-->>F: prompt + isKIE
-    F->>O: Chat(ctx, image, prompt)
-    O->>L: POST /v1/chat/completions（data URI, base64）
+    F->>O: Chat([image], prompt, 4096)
+    O->>L: POST /v1/chat/completions（data URI + text）
     L-->>O: choices[0].message.content
-    O-->>F: text / model / finish_reason / elapsed
-    alt isKIE 且可解析
-        F->>O: ParseJSONObject + ValidateCPF
-        O-->>F: fields / cpf_valid
+    opt isKIE 且竖图满足 NeedsOrientationRetry
+        F->>O: RotateImage(90°/270°) + Chat + KIEScore 择优
     end
-    F-->>C: {mode, prompt, text, fields?, cpf_valid?, model, elapsed_ms, truncated}
+    opt isKIE 且 JSON 可解析
+        F->>O: ParseJSONObject / RecoverCNHCPF / NormalizeCPF / ValidateCPF / ValidateRG
+    end
+    F-->>C: {mode, prompt, text, fields?, cpf_valid?, model, elapsed_ms, truncated?, rotation_degrees?}
 ```
+
+### udpay CoreEngine（默认 multi + generic）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as udpay Service
+    participant E as CoreEngine
+    participant O as internal/core/ocr
+    participant L as llama-server
+
+    U->>E: ExtractDocument / ExtractPreview(document_type, front, back)
+    E->>O: MultiImagePrompt / ChatJSON([front, back], 1024, fields)
+    O->>L: POST /v1/chat/completions（多 image_url + text + json_schema）
+    L-->>O: choices[0].message.content + finish_reason
+    O-->>E: Result
+    E->>E: parseExtraction（截断丢弃 + CPF 校验 + 字段映射）
+    E-->>U: FullName / DocumentNumber / CPF / IsExpired
+```
+
+## 请求约定
+
+- 图片载荷：`data:<mime>;base64,...`，多图按顺序排列，提示词置于图片之后；
+- 生成参数：`temperature=0`；`udpay` 使用 `max_tokens=1024` + `response_format=json_schema`（全 string 字段、`required` 覆盖全部键、`additionalProperties=false`），`face-server` 与 `a2a-server` 默认 `4096`，`cmd/demo` 默认 `2048`；
+- 截断处理：`udpay` 将 `finish_reason=length` 整段丢弃；
+- 超时：`ocr.Client` 默认 3 分钟，`cmd/udpay` 配置 5 分钟，`face-server` 与 `a2a-server` 配置 3 分钟；
+- 重复输出防护：`llama-server` 启用 `--repeat-penalty 1.1 --repeat-last-n 256`；`web/index.html` 检测末尾相同行连续 ≥5 次或 60/120/240 字符块连续重复 ≥3 次时中止流并截断；
+- 性能评测：`llama-server` 须带 `--no-cache-prompt` 避免 prompt cache 影响耗时。
 
 ## 关键异常
 
 | 场景 | 表现 | 处理 |
 | --- | --- | --- |
-| OCR 后端不可达 | `502 OCR_UNAVAILABLE` | 提示先启动 `start_server.sh` |
-| 后端非 2xx | `502 OCR_ERROR` + 摘要 | 查看 llama-server 日志 |
-| 输出被截断 | `finish_reason=length`，`truncated=true` | 提高 `max_tokens` |
-| KIE 输出不是 JSON | `fields` 为空，保留 `text` | 页面仅展示原文 |
-| 模型重复退化 | 流式输出重复行 | Web 工作台检测后中止并截断；服务端有 repeat penalty |
-| 字段错位 | JSON 可解析但字段映射错误 | 已知限制，见 04 运行与验证 |
+| OCR 后端不可达 | `face-server` 返回 `502 OCR_UNAVAILABLE`；`udpay` 返回 `503 FACE_DEMO_UNAVAILABLE` | 检查 `llama-server` 与 `OCR_BASE_URL` |
+| 后端非 200 | `face-server` 返回 `502 OCR_ERROR`；`udpay` 返回 `503 FACE_DEMO_UNAVAILABLE` | 检查 `llama-server` 日志 |
+| 输出截断 | `finish_reason=length`；`udpay` 建档返回 `422 IDENTITY_DOCUMENT_FIELDS_UNREADABLE`，预识别返回空字段 | 检查图片分辨率与 `max_tokens` |
+| JSON 不可解析 | `face-server` 返回空 `fields` 与原文 `text`；`udpay` 视为缺失字段 | 检查输入清晰度与提示词 |
+| 模型非法 `\u` 转义 | `ParseJSONObject` 经 `repairUnicodeEscapes` 容错修复 | 避免单字段异常导致整段 JSON 丢失 |
 
 ## 证据索引
 
-| 事实 | 位置 |
+| 事实 | 代码位置 |
 | --- | --- |
-| 官方提示词 / 别名 / 预设 | `internal/core/ocr/prompts.go` |
-| BR 版式提示词 | `internal/core/ocr/prompts/br_{cin_2022,rg_sp_1983,rg_2018,cnh_2025}.txt` |
-| 请求与响应解析 | `internal/core/ocr/client.go` |
-| JSON / CPF 解析 | `internal/core/ocr/fields.go` |
-| `/ocr` 处理器 | `cmd/face-server/main.go` `handleOCR` |
-| 页面模式与重复熔断 | `web/index.html` |
-| 上游接口 | llama.cpp OpenAI 兼容 `/v1/chat/completions` |
+| 提示词、别名、预设、多图指令 | `internal/core/ocr/prompts.go`、`internal/core/ocr/prompts/*.txt` |
+| OpenAI 兼容请求与 `json_schema` | `internal/core/ocr/client.go` |
+| JSON 解析、CPF/RG 校验与 CNH CPF 恢复 | `internal/core/ocr/fields.go` |
+| 竖图判定、旋转与方向重试打分 | `internal/core/ocr/image.go`、`internal/core/ocr/orient.go` |
+| 版式文本检测 | `internal/core/ocr/layout.go` |
+| `face-server` `/ocr` 处理与重试 | `cmd/face-server/main.go`（`handleOCR`、`recognizeOriented`） |
+| `udpay` OCR 编排与默认值 | `internal/adapter/udpay/engine_core.go`、`internal/adapter/udpay/config.go`、`cmd/udpay/main.go` |
+| 工作台重复熔断 | `web/index.html`（`detectRepetition`、`trimRepetition`） |
 
-## 实现风险
+## 风险与约束
 
-- 1.3B 模型在分布外提示词上稳定性差，KIE 可能错填；
-- 文档预设按正面字段设计，背面/缺字段页面需用全文识别或自定义字段；
-- 图片越大耗时越长，当前未做版面切分，整页识别可能截断。
+- `generic` 模式仅请求 `name`/`cpf`，不抽取有效期与其他版式字段；需完整字段时切换 `OCR_PROMPT_MODE=layout`；
+- `multi` 模式固定合并正反面，单次输入 token 更多，CPU 推理耗时高；
+- 1.3B 模型在低质量、反光或分布外版式上仍可能发生相邻字段错填。
