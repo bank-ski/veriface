@@ -103,7 +103,7 @@ flowchart TD
     E -->|否| G["CoreEngine.ExtractDocument（OCR + ONNX 人像）"]
     F --> H["事务：查重 + IDSW 加密落库 public.identity_profiles"]
     G --> H
-    H --> I["写 public.identity_history + identity_operations + 删除票据"]
+    H --> I["写 public.identity_history（与档案同一份归档图）+ identity_operations + 删除票据"]
     I --> J["201 document_saved / passport_saved"]
 ```
 
@@ -120,8 +120,8 @@ sequenceDiagram
         U->>E: ExtractDocument（OCR + 人像存在性校验）
         E-->>U: 字段 + 成功状态
     end
-    U->>P: 事务内查重 + IDSW 加密 upsert public.identity_profiles
-    U->>P: 写 public.identity_history / public.identity_operations
+    U->>P: 事务内查重 + IDSW 加密归档图 upsert public.identity_profiles
+    U->>P: 写 public.identity_history（与档案同一份归档图）/ public.identity_operations
     U-->>C: 201 profile（含 profile_revision）
 ```
 

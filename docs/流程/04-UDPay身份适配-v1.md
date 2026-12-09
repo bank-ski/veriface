@@ -44,8 +44,8 @@ flowchart TD
     J -->|失败| K["422 对应错误码"]
     J -->|通过| L["事务内查重：指纹全局唯一 + 用户未绑证件"]
     L -->|冲突| M["409 ALREADY_RECORDED / IDENTITY_EXISTS"]
-    L -->|通过| N["IDSW 加密原图与字段（不存向量）"]
-    N --> O["upsert public.identity_profiles + 写 history / operation 快照 + 删除票据"]
+    L -->|通过| N["IDSW 加密归档图与字段（不存向量）"]
+    N --> O["upsert public.identity_profiles + 写 history（与档案同一份归档图）/ operation 快照 + 删除票据"]
     O --> P["201 document_saved / passport_saved"]
 ```
 
@@ -56,6 +56,10 @@ flowchart TD
 - 号码规则：`passport` 与 `national_id` 允许未识别到证件号（跳过查重，指纹写 `NULL`）；其余类型缺失/非法返回 `422 IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID`；
 - 姓名规则：仅在携带 `X-Identity-Include-Document-Fields` 时强校验姓名非空（缺失返回 `422 IDENTITY_DOCUMENT_FIELDS_UNREADABLE`）；
 - 并发首建：事务内再次检查 `operation_id` 快照，发生唯一冲突时回读已提交快照或返回 `409 IDENTITY_EXISTS`。
+
+证件图归档规格：上传的证件图在预识别、只读核验、建档入口先经 `face.ArchiveJPEG` 处理，识别、人像校验、`public.identity_profiles` 的档案存储与 `identity_history.photos_enc` 的历史副本用的是同一份，所以核验能过的图建档后一定能比对。规格是保持原尺寸、重新编码为 JPEG（质量 85，透明铺白底，按 EXIF 方向摆正）；重新编码后仍超过 1.5 MB 的大图才等比缩小到长边 ≤2560，不放大；压完没有变小的图、解不开的图都保留上传原图，不阻断请求。
+
+不默认缩小尺寸的依据是实测（约 2000 张真实上传图）：人脸检测的打分与图片尺寸有关，缩小到长边 1280 会让原本能检出人脸的图里约一成漏检，2560 约 4%；而上传图体积大的原因是像素存得太精，保持原尺寸只重新编码就能把总体积降到约 37%，附带信息（相机参数、色彩配置）只占 0.3%。HMAC 回执、票据摘要、同图判定与证件摘要仍按上传原图计算。`/history/detail` 返回的是历史副本；抓拍认证写入的历史照片（参考照与动作帧）不在处理范围内。
 
 ## 证件预识别流程
 
@@ -223,6 +227,7 @@ flowchart LR
 | 路由、限流与 CORS | `internal/adapter/udpay/server.go` |
 | 静态鉴权 | `internal/adapter/udpay/auth.go` |
 | 建档、预识别、会话与查询 | `internal/adapter/udpay/service.go` |
+| 证件图归档规格（重编码与大图缩小） | `internal/core/face/archive.go` |
 | 只读核验与票据复用 | `internal/adapter/udpay/verification.go` |
 | 抓拍认证、回调投递与删除 | `internal/adapter/udpay/capture.go`、`webhook.go` |
 | 引擎端口与 `CoreEngine` | `internal/adapter/udpay/engine.go`、`engine_core.go`、`engine_core_face.go` |
