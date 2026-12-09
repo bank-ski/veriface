@@ -47,11 +47,16 @@ type engineStub struct {
 	docNumber         string
 	noFace            bool
 	extractCalls      atomic.Int32
+	// lastDocumentFront / lastDocumentBack 是最近一次建档识别收到的图，lastPreviewFront 是最近一次预识别收到的正面。
+	lastDocumentFront []byte
+	lastDocumentBack  []byte
+	lastPreviewFront  []byte
 }
 
 func (e *engineStub) ExtractDocument(_ context.Context, documentType string,
-	_ []byte, _ string, _ []byte, _ string) (*DocumentExtractionOutcome, error) {
+	front []byte, _ string, back []byte, _ string) (*DocumentExtractionOutcome, error) {
 	e.extractCalls.Add(1)
+	e.lastDocumentFront, e.lastDocumentBack = front, back
 	out := &DocumentExtractionOutcome{FullName: e.fullName, DocumentNumber: e.docNumber, IsExpired: e.expired}
 	if e.noFace {
 		out.ErrorCode = "IDENTITY_DOCUMENT_NO_FACE"
@@ -66,7 +71,8 @@ func (e *engineStub) ExtractDocument(_ context.Context, documentType string,
 }
 
 func (e *engineStub) ExtractPreview(_ context.Context, _ string,
-	_ []byte, _ string, _ []byte, _ string) (*DocumentPreviewOutcome, error) {
+	front []byte, _ string, _ []byte, _ string) (*DocumentPreviewOutcome, error) {
+	e.lastPreviewFront = front
 	return &DocumentPreviewOutcome{FullName: e.fullName, DocumentNumber: e.docNumber, IsExpired: e.expired}, nil
 }
 

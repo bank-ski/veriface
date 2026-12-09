@@ -44,7 +44,12 @@ func (s *Service) VerifyDocument(ctx context.Context, caller *AuthenticatedCalle
 		back, backContentType = nil, ""
 	}
 
-	extracted, engineErr := s.Engine.ExtractDocument(ctx, documentType, front, frontContentType, back, backContentType)
+	// 识别与人像校验都在归档规格的图上做，与建档存下的是同一份：质检能过，之后认证就一定能比对。
+	// 票据摘要仍按上传原图记录，供建档时校验两次上传的是同一份文件。
+	procFront, procFrontType := archivePhoto(front, frontContentType)
+	procBack, procBackType := archivePhoto(back, backContentType)
+
+	extracted, engineErr := s.Engine.ExtractDocument(ctx, documentType, procFront, procFrontType, procBack, procBackType)
 	if engineErr != nil {
 		return nil, NewError("FACE_DEMO_UNAVAILABLE")
 	}

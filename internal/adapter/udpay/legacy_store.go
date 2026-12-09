@@ -336,7 +336,8 @@ func (s *LegacyProfiles) OpenFields(row *LegacyIdentityRow) (DocumentFields, err
 	}, nil
 }
 
-// OpenDocumentImage 解密证件正面原图（认证比对参考）。
+// OpenDocumentImage 解密证件正面存档图（认证比对参考）。新建档的图已缩小到归档规格，
+// 旧档案仍是原图，两条读取路径相同。
 func (s *LegacyProfiles) OpenDocumentImage(row *LegacyIdentityRow) ([]byte, error) {
 	if row.PassportCiphertext == nil {
 		return nil, fmt.Errorf("证件图片缺失")

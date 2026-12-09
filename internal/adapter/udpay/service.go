@@ -10,7 +10,21 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+
+	"veriface/internal/core/face"
 )
+
+// archivePhoto 把上传的证件图换成归档规格：保持原尺寸的 JPEG（见 face.ArchiveJPEG）。
+// 预识别、质检、建档存储与之后的认证比对都用这一份，保证口径一致，入库体积也不再随上传图增长。
+// 图片解不开、编码失败或压完没有变小时保留上传原图：压缩只是体积优化，不能阻断请求，
+// 也没有理由去改动一张本来就不大的图。
+func archivePhoto(data []byte, contentType string) ([]byte, string) {
+	archived, err := face.ArchiveJPEG(data)
+	if err != nil || len(archived) >= len(data) {
+		return data, contentType
+	}
+	return archived, "image/jpeg"
+}
 
 // Service 复刻 C# UdpayIdentityService（全部业务语义逐段对应）。
 type Service struct {
@@ -109,6 +123,11 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		}
 	}
 
+	// 识别、人像校验与存储都用归档规格的那一份：质检能过的图，建档后一定能比对。
+	// HMAC、票据摘要、同图判定与证件摘要仍按上传原图计算。
+	storedFront, storedFrontType := archivePhoto(front, frontContentType)
+	storedBack, storedBackType := archivePhoto(back, backContentType)
+
 	var extracted *DocumentExtractionOutcome
 	var verification *IdentityVerification
 	if verificationID != nil {
@@ -118,7 +137,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		}
 		extracted, verification = loaded, record
 	} else {
-		outcome, engineErr := s.Engine.ExtractDocument(ctx, documentType, front, frontContentType, back, backContentType)
+		outcome, engineErr := s.Engine.ExtractDocument(ctx, documentType, storedFront, storedFrontType, storedBack, storedBackType)
 		if engineErr != nil {
 			return nil, NewError("FACE_DEMO_UNAVAILABLE")
 		}
@@ -136,17 +155,18 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 	now := time.Now().UTC()
 	docFields := DocumentFields{FullName: strings.TrimSpace(extracted.FullName),
 		DocumentNumber: normalizedDocNumber, CPF: strings.TrimSpace(extracted.CPF)}
+	// 入库体积不再随上传大图增长。
 	binding := LegacyDocumentBinding{
-		DocumentType: documentType, Front: front, Back: back,
+		DocumentType: documentType, Front: storedFront, Back: storedBack,
 		Digest:      IdswyftDocumentDigest(documentType, front, back),
 		Fingerprint: fingerprint, Fields: docFields,
 	}
 	archivePhotos := []FacePhoto{
-		{Type: "document_front", MimeType: frontContentType, Timestamp: now.UnixMilli(), Base64: base64Std(front)},
+		{Type: "document_front", MimeType: storedFrontType, Timestamp: now.UnixMilli(), Base64: base64Std(storedFront)},
 	}
 	if len(back) > 0 && backContentType != "" {
 		archivePhotos = append(archivePhotos, FacePhoto{
-			Type: "document_back", MimeType: backContentType, Timestamp: now.UnixMilli(), Base64: base64Std(back),
+			Type: "document_back", MimeType: storedBackType, Timestamp: now.UnixMilli(), Base64: base64Std(storedBack),
 		})
 	}
 	photosEnc, _ := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(archivePhotos)))
@@ -322,6 +342,9 @@ func (s *Service) PreviewDocument(ctx context.Context, documentType string,
 		back, backContentType = nil, ""
 	}
 
+	// 预识别与提交核验用的是同一份归档规格的图，保证回填字段与提交时的校验结果一致。
+	front, frontContentType = archivePhoto(front, frontContentType)
+	back, backContentType = archivePhoto(back, backContentType)
 	out, err := s.Engine.ExtractPreview(ctx, documentType, front, frontContentType, back, backContentType)
 	if err != nil {
 		return nil, NewError("FACE_DEMO_UNAVAILABLE")
