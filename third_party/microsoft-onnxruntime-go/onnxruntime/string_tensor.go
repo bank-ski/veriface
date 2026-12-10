@@ -1,17 +1,13 @@
 package onnxruntime
 
-/*
-#include "cshim.h"
-#include <stdlib.h>
-*/
-import "C"
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"unsafe"
 )
 
-// CreateStringTensor creates a tensor containing string data.
+// CreateStringTensor 创建包含字符串数据的张量。
 func CreateStringTensor(shape []int64, data []string) (*Tensor, error) {
 	if err := checkInit(); err != nil {
 		return nil, err
@@ -30,34 +26,37 @@ func CreateStringTensor(shape []int64, data []string) (*Tensor, error) {
 		}
 	}
 
-	var allocator *C.OrtAllocator
-	if err := checkStatus(C.ort_GetAllocatorWithDefaultOptions(&allocator)); err != nil {
+	var allocator ortAllocator
+	if err := checkStatus(api.getAllocatorWithDefaultOptions(unsafe.Pointer(&allocator))); err != nil {
 		return nil, wrapErr("get allocator", err)
 	}
 
-	var cShape *C.int64_t
+	var cShape cInt64Ptr
 	if len(shape) > 0 {
-		cShape = (*C.int64_t)(unsafe.Pointer(&shape[0]))
+		cShape = unsafe.Pointer(unsafe.SliceData(shape))
 	}
 
-	var value *C.OrtValue
-	if err := checkStatus(C.ort_CreateTensorAsOrtValue(
-		allocator, cShape, C.size_t(len(shape)),
-		C.ONNXTensorElementDataType(TensorElementDataTypeString), &value)); err != nil {
+	var value ortValue
+	if err := checkStatus(api.createTensorAsOrtValue(
+		allocator, cShape, uintptr(len(shape)),
+		int32(TensorElementDataTypeString), unsafe.Pointer(&value))); err != nil {
 		return nil, wrapErr("create string tensor", err)
 	}
+	runtime.KeepAlive(shape)
 
 	if count > 0 {
-		cStrings := make([]*C.char, len(data))
+		cStrings := make([]cCharPtr, len(data))
+		holds := make([][]byte, len(data))
 		for i, s := range data {
-			cStrings[i] = C.CString(s)
+			b := append([]byte(s), 0)
+			holds[i] = b
+			cStrings[i] = unsafe.Pointer(unsafe.SliceData(b))
 		}
-		err := checkStatus(C.ort_FillStringTensor(value, &cStrings[0], C.size_t(len(data))))
-		for _, cs := range cStrings {
-			C.free(unsafe.Pointer(cs))
-		}
+		err := checkStatus(api.fillStringTensor(value, unsafe.Pointer(unsafe.SliceData(cStrings)), uintptr(len(data))))
+		runtime.KeepAlive(holds)
+		runtime.KeepAlive(cStrings)
 		if err != nil {
-			C.ort_ReleaseValue(value)
+			api.releaseValue(value)
 			return nil, wrapErr("fill string tensor", err)
 		}
 	}
@@ -66,12 +65,10 @@ func CreateStringTensor(shape []int64, data []string) (*Tensor, error) {
 		value: value,
 		dtype: TensorElementDataTypeString,
 		shape: copyShape(shape),
-		owned: true,
 	}, nil
 }
 
-// StringData reads string data from a tensor. Returns an error if the tensor
-// is not a string tensor.
+// StringData 读取字符串张量中的数据。传入其他类型的张量时返回错误。
 func (t *Tensor) StringData() ([]string, error) {
 	if err := t.checkUsable("string data"); err != nil {
 		return nil, err
@@ -81,15 +78,15 @@ func (t *Tensor) StringData() ([]string, error) {
 	}
 
 	count := shapeElementCount(t.shape)
-	if count < 0 || uint64(count) > uint64(math.MaxInt)/uint64(unsafe.Sizeof("")) {
+	if count < 0 || uintptr(count) > uintptr(math.MaxInt)/uintptr(unsafe.Sizeof("")) {
 		return nil, fmt.Errorf("ort: string data: element count %d exceeds addressable range", count)
 	}
 	if count == 0 {
 		return nil, nil
 	}
 
-	var totalLen C.size_t
-	if err := checkStatus(C.ort_GetStringTensorDataLength(t.value, &totalLen)); err != nil {
+	var totalLen uintptr
+	if err := checkStatus(api.getStringTensorDataLength(t.value, unsafe.Pointer(&totalLen))); err != nil {
 		return nil, wrapErr("get string tensor length", err)
 	}
 
@@ -98,20 +95,23 @@ func (t *Tensor) StringData() ([]string, error) {
 	if totalLen == 0 {
 		return make([]string, n), nil
 	}
-	if uint64(totalLen) > uint64(math.MaxInt) {
-		return nil, fmt.Errorf("ort: string data: byte size %d exceeds addressable range", uint64(totalLen))
+	if totalLen > uintptr(math.MaxInt) {
+		return nil, fmt.Errorf("ort: string data: byte size %d exceeds addressable range", totalLen)
 	}
 
 	buf := make([]byte, int(totalLen))
-	offsets := make([]C.size_t, n)
+	offsets := make([]uintptr, n)
 
-	if err := checkStatus(C.ort_GetStringTensorContent(
-		t.value, unsafe.Pointer(&buf[0]), totalLen, &offsets[0], C.size_t(n))); err != nil {
+	if err := checkStatus(api.getStringTensorContent(
+		t.value, unsafe.Pointer(unsafe.SliceData(buf)), totalLen,
+		unsafe.Pointer(unsafe.SliceData(offsets)), uintptr(n))); err != nil {
 		return nil, wrapErr("get string tensor content", err)
 	}
+	runtime.KeepAlive(buf)
+	runtime.KeepAlive(offsets)
 
 	result := make([]string, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		start := int(offsets[i])
 		var end int
 		if i+1 < n {

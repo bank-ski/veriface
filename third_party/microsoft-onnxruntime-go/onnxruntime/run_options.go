@@ -1,10 +1,5 @@
 package onnxruntime
 
-/*
-#include "cshim.h"
-#include <stdlib.h>
-*/
-import "C"
 import (
 	"fmt"
 	"math"
@@ -13,8 +8,9 @@ import (
 )
 
 type RunOptions struct {
-	handle             *C.OrtRunOptions
+	handle             ortRunOptions
 	mu                 sync.RWMutex
+	runMu              sync.RWMutex // 可由上下文取消的推理须独占选项
 	terminateMu        sync.Mutex
 	terminateRequested bool
 }
@@ -23,8 +19,8 @@ func NewRunOptions() (*RunOptions, error) {
 	if err := checkInit(); err != nil {
 		return nil, err
 	}
-	var opts *C.OrtRunOptions
-	if err := checkStatus(C.ort_CreateRunOptions(&opts)); err != nil {
+	var opts ortRunOptions
+	if err := checkStatus(api.createRunOptions(unsafe.Pointer(&opts))); err != nil {
 		return nil, wrapErr("create run options", err)
 	}
 	return &RunOptions{handle: opts}, nil
@@ -39,7 +35,7 @@ func (o *RunOptions) SetLogVerbosityLevel(level int) error {
 	}
 	defer o.mu.Unlock()
 	return wrapErr("set run log verbosity level",
-		checkStatus(C.ort_RunOptionsSetRunLogVerbosityLevel(o.handle, C.int(level))))
+		checkStatus(api.runOptionsSetRunLogVerbosityLevel(o.handle, int32(level))))
 }
 
 func (o *RunOptions) SetLogSeverityLevel(level int) error {
@@ -51,7 +47,7 @@ func (o *RunOptions) SetLogSeverityLevel(level int) error {
 	}
 	defer o.mu.Unlock()
 	return wrapErr("set run log severity level",
-		checkStatus(C.ort_RunOptionsSetRunLogSeverityLevel(o.handle, C.int(level))))
+		checkStatus(api.runOptionsSetRunLogSeverityLevel(o.handle, int32(level))))
 }
 
 func (o *RunOptions) SetTag(tag string) error {
@@ -62,9 +58,9 @@ func (o *RunOptions) SetTag(tag string) error {
 		return err
 	}
 	defer o.mu.Unlock()
-	cTag := C.CString(tag)
-	defer C.free(unsafe.Pointer(cTag))
-	return wrapErr("set run tag", checkStatus(C.ort_RunOptionsSetRunTag(o.handle, cTag)))
+	cTag, freeTag := cString(tag)
+	defer freeTag()
+	return wrapErr("set run tag", checkStatus(api.runOptionsSetRunTag(o.handle, cTag)))
 }
 
 func (o *RunOptions) SetTerminate() error {
@@ -74,7 +70,7 @@ func (o *RunOptions) SetTerminate() error {
 	defer o.mu.RUnlock()
 	o.terminateMu.Lock()
 	defer o.terminateMu.Unlock()
-	if err := checkStatus(C.ort_RunOptionsSetTerminate(o.handle)); err != nil {
+	if err := checkStatus(api.runOptionsSetTerminate(o.handle)); err != nil {
 		return wrapErr("set terminate", err)
 	}
 	o.terminateRequested = true
@@ -88,7 +84,7 @@ func (o *RunOptions) UnsetTerminate() error {
 	defer o.mu.RUnlock()
 	o.terminateMu.Lock()
 	defer o.terminateMu.Unlock()
-	if err := checkStatus(C.ort_RunOptionsUnsetTerminate(o.handle)); err != nil {
+	if err := checkStatus(api.runOptionsUnsetTerminate(o.handle)); err != nil {
 		return wrapErr("unset terminate", err)
 	}
 	o.terminateRequested = false
@@ -106,11 +102,11 @@ func (o *RunOptions) AddConfigEntry(key, value string) error {
 		return err
 	}
 	defer o.mu.Unlock()
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	cVal := C.CString(value)
-	defer C.free(unsafe.Pointer(cVal))
-	return wrapErr("add run config entry", checkStatus(C.ort_AddRunConfigEntry(o.handle, cKey, cVal)))
+	cKey, freeKey := cString(key)
+	defer freeKey()
+	cVal, freeVal := cString(value)
+	defer freeVal()
+	return wrapErr("add run config entry", checkStatus(api.addRunConfigEntry(o.handle, cKey, cVal)))
 }
 
 func (o *RunOptions) Close() error {
@@ -120,25 +116,24 @@ func (o *RunOptions) Close() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.handle != nil {
-		C.ort_ReleaseRunOptions(o.handle)
+		api.releaseRunOptions(o.handle)
 		o.handle = nil
 	}
 	return nil
 }
 
-// restoreTerminate restores the caller-controlled terminate state after the
-// context watcher temporarily changed the underlying run options.
-func (o *RunOptions) restoreTerminate(handle *C.OrtRunOptions) {
+// restoreTerminate 在上下文取消回调临时修改推理选项后，恢复调用方设置的终止状态。
+func (o *RunOptions) restoreTerminate(handle ortRunOptions) {
 	o.terminateMu.Lock()
 	defer o.terminateMu.Unlock()
 	if o.terminateRequested {
-		_ = checkStatus(C.ort_RunOptionsSetTerminate(handle))
+		_ = checkStatus(api.runOptionsSetTerminate(handle))
 	} else {
-		_ = checkStatus(C.ort_RunOptionsUnsetTerminate(handle))
+		_ = checkStatus(api.runOptionsUnsetTerminate(handle))
 	}
 }
 
-// lockUsable holds a read lock that prevents Close from releasing the handle.
+// lockUsable 持有读锁，防止 Close 释放正在使用的句柄。
 func (o *RunOptions) lockUsable(op string) error {
 	if o == nil {
 		return fmt.Errorf("ort: %s: run options are nil or closed", op)

@@ -1,15 +1,11 @@
 package onnxruntime
 
-/*
-#include "cshim.h"
-*/
-import "C"
 import (
 	"fmt"
 	"strings"
 )
 
-// ErrorCode mirrors OrtErrorCode from the C API.
+// ErrorCode 对应 C API 的 OrtErrorCode。
 type ErrorCode int
 
 const (
@@ -58,7 +54,7 @@ func (c ErrorCode) String() string {
 	}
 }
 
-// OrtError represents an error from the ONNX Runtime C API.
+// OrtError 表示 ONNX Runtime C API 返回的错误。
 type OrtError struct {
 	Code ErrorCode
 	Msg  string
@@ -68,13 +64,13 @@ func (e *OrtError) Error() string {
 	return fmt.Sprintf("onnxruntime: %s: %s", e.Code, e.Msg)
 }
 
-func checkStatus(status *C.OrtStatus) error {
+func checkStatus(status ortStatus) error {
 	if status == nil {
 		return nil
 	}
-	code := ErrorCode(C.ort_GetErrorCode(status))
-	msg := C.GoString(C.ort_GetErrorMessage(status))
-	C.ort_ReleaseStatus(status)
+	code := ErrorCode(api.getErrorCode(status))
+	msg := goString(api.getErrorMessage(status))
+	api.releaseStatus(status)
 	return &OrtError{Code: code, Msg: msg}
 }
 

@@ -2,8 +2,7 @@
 # UDPay 身份适配层（仅 udpay，不含采集页与模型）。
 # face-server、a2a-server 与采集页分别为 veriface-face、veriface-a2a、veriface-frontend 镜像。
 #
-# 运行镜像是纯 Debian：只带 libonnxruntime.so（构建阶段从官方 PyPI wheel
-# 解出），没有 Python。
+# 运行镜像使用 Debian 与 ONNX Runtime 官方 CPU 共享库。
 #
 # 构建（本地 arm64 测试）：
 #   docker buildx build --platform linux/arm64 --load -f Dockerfile.app -t veriface-app:local .
@@ -11,32 +10,39 @@
 #   docker buildx build --platform linux/amd64 --push -f Dockerfile.app \
 #     -t udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:veriface-api-<RELEASE> .
 
-# ── Go 二进制（CGO + 项目内 ONNX 头文件） ──────────
-FROM golang:1.27.4-bookworm AS build
+# ── Go 二进制（purego 绑定,无需 C 工具链） ──────────
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS build
 ARG VERSION=dev
 ARG REVISION=unknown
 ARG BUILD_DATE=unknown
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      gcc libc6-dev ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY third_party ./third_party
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=1 go build -trimpath \
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags="-s -w -X main.buildVersion=${VERSION} -X main.buildRevision=${REVISION}" \
       -o /out/udpay ./cmd/udpay
 
-# ── ONNX Runtime 共享库（官方 PyPI wheel，版本固定） ──
-# 微软不提供 Debian apt 源；PyPI wheel 是官方分发渠道，解出
-# libonnxruntime.so 给 Go 绑定 dlopen 使用。1.32.0 目前没有 Linux
-# 官方制品（GitHub release/PyPI 都缺），升级时改这里的版本号。
-FROM python:3.12-slim AS ort
-RUN python -m pip install --no-cache-dir --target=/opt/onnxruntime onnxruntime==1.22.0
+# ONNX Runtime 1.32.0 官方 CPU 发布包，按目标架构校验 SHA-256。
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS ort-amd64
+ADD --checksum=sha256:bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503 \
+    https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz /tmp/onnxruntime.tgz
 
-# ── 运行镜像（纯 Debian，无 Python） ────────────────
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS ort-arm64
+ADD --checksum=sha256:81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939 \
+    https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-aarch64-1.32.0.tgz /tmp/onnxruntime.tgz
+
+FROM ort-${TARGETARCH} AS ort
+RUN mkdir -p /tmp/ort-release /out/ort \
+ && tar -xzf /tmp/onnxruntime.tgz -C /tmp/ort-release --strip-components=1 \
+ && cp -P /tmp/ort-release/lib/libonnxruntime*.so* \
+      /tmp/ort-release/LICENSE /tmp/ort-release/ThirdPartyNotices.txt /out/ort/
+
+# 运行镜像仅复制共享库及许可文件。
 FROM debian:bookworm-slim AS runtime
 ARG VERSION=dev
 ARG REVISION=unknown
@@ -51,9 +57,8 @@ LABEL org.opencontainers.image.title="veriface-app" \
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libgomp1 libstdc++6 ca-certificates tzdata wget curl \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=ort /opt/onnxruntime/onnxruntime/capi/libonnxruntime.so.1.22.0 /opt/onnxruntime/
-RUN ln -sf /opt/onnxruntime/libonnxruntime.so.1.22.0 /opt/onnxruntime/libonnxruntime.so \
- && groupadd -r -g 10001 app && useradd -r -u 10001 -g app -s /sbin/nologin app
+COPY --from=ort /out/ort/ /opt/onnxruntime/
+RUN groupadd -r -g 10001 app && useradd -r -u 10001 -g app -s /sbin/nologin app
 
 WORKDIR /app
 COPY --from=build --chown=app:app /out /app/bin

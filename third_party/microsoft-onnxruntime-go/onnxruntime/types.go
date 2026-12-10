@@ -1,6 +1,6 @@
 package onnxruntime
 
-// TensorElementDataType represents the data type of tensor elements.
+// TensorElementDataType 表示张量元素的数据类型。
 type TensorElementDataType int
 
 const (
@@ -58,7 +58,7 @@ func (t TensorElementDataType) String() string {
 	}
 }
 
-// GraphOptimizationLevel controls the level of graph optimizations applied.
+// GraphOptimizationLevel 控制计算图优化级别。
 type GraphOptimizationLevel int
 
 const (
@@ -68,7 +68,7 @@ const (
 	GraphOptimizationLevelAll        GraphOptimizationLevel = 99
 )
 
-// ExecutionMode controls sequential or parallel execution of independent ops.
+// ExecutionMode 决定独立算子按顺序还是并行执行。
 type ExecutionMode int
 
 const (
@@ -76,7 +76,7 @@ const (
 	ExecutionModeParallel   ExecutionMode = 1
 )
 
-// TensorElement enumerates Go types with a direct ONNX tensor element mapping.
+// TensorElement 列出可直接映射到 ONNX 张量元素的 Go 类型。
 type TensorElement interface {
 	bool | int8 | uint8 | int16 | uint16 | int32 | uint32 |
 		int64 | uint64 | float32 | float64

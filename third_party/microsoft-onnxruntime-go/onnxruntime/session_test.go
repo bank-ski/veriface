@@ -447,7 +447,7 @@ func TestRunClosedTensor(t *testing.T) {
 	}
 }
 
-// addModelInputs returns fresh inputs for add_f32.onnx and a cleanup func.
+// addModelInputs 为 add_f32.onnx 创建输入张量并返回清理函数。
 func addModelInputs(t testing.TB) (map[string]*Tensor, func()) {
 	t.Helper()
 
@@ -528,7 +528,7 @@ func TestRunWithOptionsExpiredDeadline(t *testing.T) {
 	}
 }
 
-// countingContext reports whether the run subscribed to cancellation.
+// countingContext 记录推理是否监听了上下文取消信号。
 type countingContext struct {
 	context.Context
 	doneCalls atomic.Int64
@@ -539,9 +539,8 @@ func (c *countingContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// TestRunWithOptionsWatchesContext pins that caller-supplied run options do not
-// disable cancellation: the run must watch ctx.Done() so it can terminate an
-// in-flight run, exactly as it does for the options it creates itself.
+// TestRunWithOptionsWatchesContext 验证传入自定义选项时仍会监听 ctx.Done()，
+// 使正在执行的推理也能响应取消。
 func TestRunWithOptionsWatchesContext(t *testing.T) {
 	sess, err := NewSession(testdataPath("add_f32.onnx"), nil)
 	if err != nil {
@@ -573,11 +572,8 @@ func TestRunWithOptionsWatchesContext(t *testing.T) {
 	}
 }
 
-// TestRunWithOptionsCancelledDuringRunKeepsOptionsUsable pins the terminate
-// restore: the watcher sets the terminate flag on the caller's run options, and
-// that flag is sticky, so leaving it set would abort the caller's next run.
-// runInner is called directly because RunWithOptions rejects an already
-// cancelled context before the watcher would ever start.
+// TestRunWithOptionsCancelledDuringRunKeepsOptionsUsable 验证取消后会恢复调用方选项的终止标志，
+// 使下一次推理可以复用这些选项。测试直接调用 runInner，避开 RunWithOptions 对已取消上下文的提前返回。
 func TestRunWithOptionsCancelledDuringRunKeepsOptionsUsable(t *testing.T) {
 	sess, err := NewSession(testdataPath("add_f32.onnx"), nil)
 	if err != nil {
@@ -602,8 +598,7 @@ func TestRunWithOptionsCancelledDuringRunKeepsOptionsUsable(t *testing.T) {
 		results, err := sess.runInner(ctx, inputs, []string{"C"}, opts)
 		switch {
 		case err == nil:
-			// The run reached ORT's terminate check before the watcher fired; these
-			// single-node models cannot be aborted once the kernel is running.
+			// 推理先于取消回调通过了 ORT 的终止检查。单节点模型的算子一旦开始执行，就无法中途终止。
 			closeTensorMap(results)
 		case errors.Is(err, context.Canceled):
 			terminated++
@@ -623,8 +618,7 @@ func TestRunWithOptionsCancelledDuringRunKeepsOptionsUsable(t *testing.T) {
 	t.Logf("%d/%d cancellations reached ORT before the run finished", terminated, iterations)
 }
 
-// TestRunWithOptionsPreservesCallerTerminate pins that context cancellation
-// restores a terminate flag which the caller had already set.
+// TestRunWithOptionsPreservesCallerTerminate 验证取消后会保留调用方原先设置的终止标志。
 func TestRunWithOptionsPreservesCallerTerminate(t *testing.T) {
 	sess, err := NewSession(testdataPath("add_f32.onnx"), nil)
 	if err != nil {
@@ -693,9 +687,8 @@ func TestNewSessionWithClosedOptions(t *testing.T) {
 	}
 }
 
-// TestRunWithOptionsReuseAfterCancelledRun cancels concurrently with the run, so
-// the watcher fires before, during, and after the call, and requires the
-// caller's run options to stay usable in every case.
+// TestRunWithOptionsReuseAfterCancelledRun 在推理前后及执行期间触发取消，
+// 验证这些情况下调用方选项都可继续使用。
 func TestRunWithOptionsReuseAfterCancelledRun(t *testing.T) {
 	sess, err := NewSession(testdataPath("add_f32.onnx"), nil)
 	if err != nil {
@@ -730,9 +723,7 @@ func TestRunWithOptionsReuseAfterCancelledRun(t *testing.T) {
 	}
 }
 
-// TestRunCancelRace shakes the run options Run creates for itself: cancelling
-// around the moment the run finishes leaves the watcher parked on options that
-// must not be released before it is joined.
+// TestRunCancelRace 在推理即将结束时触发取消，验证 Run 等取消回调退出后才释放自建选项。
 func TestRunCancelRace(t *testing.T) {
 	sess, err := NewSession(testdataPath("add_f32.onnx"), nil)
 	if err != nil {
@@ -753,8 +744,7 @@ func TestRunCancelRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := range iterations {
-				// Timeouts straddle the run duration, so cancellation lands before,
-				// during, and just after the call into ORT.
+				// 用不同超时时间覆盖 ORT 调用前、调用期间和刚返回时触发取消的情况。
 				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(i%20*10)*time.Microsecond)
 				results, err := sess.Run(ctx, inputs, []string{"C"})
 				cancel()
@@ -797,8 +787,7 @@ func TestNewSessionUnicodePath(t *testing.T) {
 }
 
 func TestNewSessionRejectsNULInPath(t *testing.T) {
-	// Without the NUL check, the path is truncated at the NUL and the model at
-	// the truncated path loads instead — silently ignoring what the caller asked for.
+	// 路径检查须拒绝 NUL 字符，防止被 C API 截断后误加载另一模型。
 	sess, err := NewSession(testdataPath("add_f32.onnx")+"\x00ignored", nil)
 	if err == nil {
 		sess.Close()

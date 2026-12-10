@@ -3,7 +3,7 @@
 本地化身份核验与文档识别服务，包含：
 
 - **MiniCPM-OCR-1.0**：基于 `llama.cpp` 运行 `Q4_K_M` GGUF，提供中文 Web 工作台（`web/index.html`）、批量 CLI（`cmd/demo`）与 A2A v1.0 智能体（`cmd/a2a-server`、`cmd/a2a-client`）；
-- **ONNX 人脸与活体**：基于 ONNX Runtime（CGO）运行 YuNet、SFace（128 维）与 MiniFASNetV2，提供独立 HTTP 服务与体验页（`cmd/face-server`、`web/face/`）；
+- **ONNX 人脸与活体**：基于 ONNX Runtime（purego 绑定，无 CGO）运行 YuNet、SFace（128 维）与 MiniFASNetV2，提供独立 HTTP 服务与体验页（`cmd/face-server`、`web/face/`）；
 - **UDPay 身份适配层**：提供 16 个 `/api/v2/identities/*` 端点、进程内 `CoreEngine`、PostgreSQL 持久化与同步 webhook 回调（`cmd/udpay`、`internal/adapter/udpay`）；人脸采集页源码位于 `web/identity-face/`，生产由 `veriface-frontend` 托管于 `/identity/face`。
 
 ## 文档索引
@@ -97,7 +97,7 @@ go build -o bin/a2a-client ./cmd/a2a-client
 ./scripts/start_face.sh         # 默认 127.0.0.1:8092（同时监听 [::1]:8092）
 ```
 
-依赖：`CGO_ENABLED=1`、C 编译器、`ORT_LIB_PATH`（macOS 默认 `~/Library/Application Support/onnxruntime`，ONNX Runtime 1.32.0）、`models/face/` 下的 3 个 ONNX（启动校验 SHA-256，`-skip-model-check` 可跳过）。
+依赖：`ORT_LIB_PATH`（macOS 默认 `~/Library/Application Support/onnxruntime`，ONNX Runtime 1.32.0）、`models/face/` 下的 3 个 ONNX（启动校验 SHA-256，`-skip-model-check` 可跳过）。构建无需 CGO 与 C 编译器（purego 直接调用原生库）。
 
 体验页：<http://127.0.0.1:8092/face/>（根路径 `/` 302 跳转）。支持完整核验、证件识别、人脸比对、仅活体四种模式；内置三语提示音（`web/face/audio/{zh,en,pt}/*.wav`，缺失时回退浏览器语音）。
 
@@ -125,9 +125,9 @@ cp deploy/udpay.env.example deploy/udpay.env   # 填写 DATABASE_URL 与密钥
 测试：
 
 ```bash
-CGO_ENABLED=1 go test ./internal/core/ocr ./internal/adapter/udpay
+CGO_ENABLED=0 go test ./internal/core/ocr ./internal/adapter/udpay
 UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmode=disable" \
-  CGO_ENABLED=1 go test ./internal/adapter/udpay -run TestUdpayIntegrationFlow -v
+  CGO_ENABLED=0 go test ./internal/adapter/udpay -run TestUdpayIntegrationFlow -v
 ```
 
 上线前须用真实自拍样本重新校准 `SIMILARITY_THRESHOLD`（`0.65`）、`EUCLIDEAN_DISTANCE_THRESHOLD`（`0.90`）与 `LIVENESS_THRESHOLD`（`0.50`），并替换示例密钥。
@@ -139,7 +139,7 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 | 范围 | 镜像 | 内容 | 端口 |
 | --- | --- | --- | --- |
 | amd64 | `udpay/idswyft:veriface-frontend-<RELEASE>` | nginx 采集页，`/api/` 反代 `API_UPSTREAM` | 8080 |
-| amd64 | `udpay/idswyft:veriface-api-<RELEASE>` | `udpay` + ONNX Runtime 1.22.0 | 3001 |
+| amd64 | `udpay/idswyft:veriface-api-<RELEASE>` | `udpay` + ONNX Runtime 1.32.0 | 3001 |
 | amd64 | `udpay/idswyft:veriface-engine-<RELEASE>-cuda-12.8` / `-cpu` | `llama-server` + OCR 工作台 | 18499 |
 | amd64 | `udpay/idswyft:veriface-engine-models-minicpm-ocr-1.0` | OCR GGUF 数据镜像 | — |
 | amd64 | `udpay/idswyft:veriface-face-models-1.0` | 3 个人脸 ONNX 数据镜像 | — |
@@ -176,17 +176,17 @@ bash scripts/deploy_all.sh <RELEASE>
 
 ```text
 cmd/
-  face-server/     人脸比对、活体、动作、OCR 代理 HTTP 服务（CGO）
+  face-server/     人脸比对、活体、动作、OCR 代理 HTTP 服务（purego 调 ONNX Runtime）
   a2a-server/      A2A v1.0 智能体服务
   a2a-client/      A2A 客户端 CLI
-  udpay/           UDPay 身份适配层入口（CGO + PostgreSQL）
+  udpay/           UDPay 身份适配层入口（purego + PostgreSQL）
   demo/            ADK 批量 OCR CLI
 internal/
   core/face/       ONNX 人脸核心（YuNet / SFace / MiniFASNetV2）
   core/ocr/        OCR 核心（提示词 / Chat / 解析 / 方向重试 / 校验）
   agent/ocragent/  ADK LLMAgent 封装
   adapter/udpay/   UDPay 自包含适配层（Engine 端口 + CoreEngine）
-third_party/       ONNX Runtime Go CGO 绑定
+third_party/       ONNX Runtime Go 绑定（purego,无 CGO;OrtApi 契约测试守护 ABI 序号）
 web/
   index.html       OCR 中文工作台
   face/            人脸体验页与三语语音（audio/）

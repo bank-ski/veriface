@@ -2,25 +2,19 @@
 
 package onnxruntime
 
-/*
-#include "cshim.h"
-#include <stdlib.h>
-*/
-import "C"
 import (
 	"fmt"
 	"syscall"
 	"unsafe"
 )
 
-// ortPath converts path to a NUL-terminated ORTCHAR_T* for the ORT C API.
-// The returned release func must be called once the C call has returned.
+// ortPath 将路径转换为 C API 所用的、以 NUL 结尾的 ORTCHAR_T*。
+// C 调用返回后，调用方须调用返回的释放函数。
 //
-// On Windows ORTCHAR_T is wchar_t, so the path must be UTF-16. The []uint16
-// that UTF16PtrFromString allocates holds no Go pointers, and ORT copies the
-// path during the call rather than retaining it, so passing Go memory to C is
-// permitted here and no copy into C memory is needed.
-func ortPath(path string) (*C.ORTCHAR_T, func(), error) {
+// 在 Windows 上，ORTCHAR_T 是 wchar_t，路径使用 UTF-16。
+// UTF16PtrFromString 分配的切片不含 Go 指针，ORT 会在调用期间复制路径，
+// 因此可以直接传入 Go 内存。
+func ortPath(path string) (cCharPtr, func(), error) {
 	if err := rejectNUL(path, "path"); err != nil {
 		return nil, func() {}, err
 	}
@@ -28,5 +22,5 @@ func ortPath(path string) (*C.ORTCHAR_T, func(), error) {
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("ort: invalid path %q: %w", path, err)
 	}
-	return (*C.ORTCHAR_T)(unsafe.Pointer(p)), func() {}, nil
+	return unsafe.Pointer(p), func() {}, nil
 }

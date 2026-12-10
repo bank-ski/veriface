@@ -7,7 +7,8 @@ MODEL_DIR="${MODEL_DIR:-${ROOT_DIR}/models/face}"
 ORT_LIB_PATH="${ORT_LIB_PATH:-$HOME/Library/Application Support/onnxruntime}"
 
 export ORT_LIB_PATH
-export CGO_ENABLED=1
+# 绑定层基于 purego,无需 CGO;ORT 原生库仍由 ORT_LIB_PATH 提供
+export CGO_ENABLED=0
 
 cd "${ROOT_DIR}"
 go build -o bin/face-server ./cmd/face-server

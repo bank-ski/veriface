@@ -9,9 +9,8 @@ import (
 	"testing"
 )
 
-// initRaceEnv marks the subprocess spawned by TestInitRace. When set, TestMain
-// leaves the process uninitialized so TestInitRaceChild can race a cold-start
-// Init against concurrent readers.
+// initRaceEnv 标记 TestInitRace 创建的子进程。变量设置后，TestMain 跳过初始化，
+// 由 TestInitRaceChild 测试冷启动 Init 与读取操作并发执行。
 const initRaceEnv = "ORT_TEST_INIT_RACE"
 
 func TestMain(m *testing.M) {
@@ -19,8 +18,8 @@ func TestMain(m *testing.M) {
 	if libPath == "" {
 		libPath = ".ort-lib/lib"
 		if _, err := os.Stat(libPath); err != nil {
-			println("skipping tests: set ORT_LIB_PATH to the directory containing libonnxruntime.so")
-			os.Exit(0)
+			// ABI 契约等纯 Go 测试无需 ORT。原生测试需要 ORT_LIB_PATH 或本地的 .ort-lib/lib。
+			os.Exit(m.Run())
 		}
 	}
 	SetSharedLibraryPath(libPath)
@@ -100,20 +99,16 @@ func TestShutdownWithOpenSession(t *testing.T) {
 }
 
 func TestInitBadPathRetryable(t *testing.T) {
-	// We can't easily test this because Init() is already successful and sticky.
-	// Instead, verify that calling Init() after success is idempotent (no-op),
-	// which is the complementary guarantee: once initialized, bad paths don't
-	// regress. The retryable-on-failure path is exercised by the Init error
-	// handling logic using sync.Mutex (not sync.Once).
+	// 当前进程已成功初始化。这里验证之后尝试设置无效路径并再次调用 Init 不影响现有环境。
+	// Init 用 mu 串行化初始化，失败后仍可重试。
 	SetSharedLibraryPath("/nonexistent/path")
 	if err := Init(); err != nil {
 		t.Fatalf("Init should be idempotent after success, got: %v", err)
 	}
 }
 
-// TestCheckInitConcurrent is a read-only smoke test: the process is already
-// initialized, so nothing writes the init state here. The cold-start write vs.
-// read race that the atomic init flags guard is covered by TestInitRace.
+// TestCheckInitConcurrent 对已初始化的进程执行并发读取冒烟测试。
+// 冷启动时原子初始化标记的并发读写由 TestInitRace 覆盖。
 func TestCheckInitConcurrent(t *testing.T) {
 	const goroutines = 8
 	var wg sync.WaitGroup
@@ -134,10 +129,8 @@ func TestCheckInitConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
-// TestInitRace re-runs this test binary with ORT uninitialized so that a
-// cold-start Init runs concurrently with readers. Init writes the init flags
-// under mu, but checkInit reads them without it, so the flags must be atomic:
-// under -race, plain bools report a DATA RACE here.
+// TestInitRace 在未加载 ORT 的子进程中执行冷启动测试，让 Init 和读取操作并发。
+// Init 持有 mu 写入初始化标志，checkInit 不加锁读取，因此标志须使用原子变量。
 func TestInitRace(t *testing.T) {
 	if os.Getenv("ORT_LIB_PATH") == "" {
 		t.Skip("set ORT_LIB_PATH to run the cold-start init race test")
@@ -154,7 +147,7 @@ func TestInitRace(t *testing.T) {
 	}
 }
 
-// TestInitRaceChild runs only inside the subprocess spawned by TestInitRace.
+// TestInitRaceChild 仅在 TestInitRace 创建的子进程中运行。
 func TestInitRaceChild(t *testing.T) {
 	if os.Getenv(initRaceEnv) != "1" {
 		t.Skipf("only runs as the %s=1 subprocess of TestInitRace", initRaceEnv)
@@ -183,8 +176,7 @@ func TestInitRaceChild(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			// NewCPUMemoryInfo goes through checkInit, which reads the init
-			// flags without holding mu; before Init lands it just errors.
+			// NewCPUMemoryInfo 经 checkInit 无锁读取初始化标志，Init 完成前会返回错误。
 			for j := 0; j < 500; j++ {
 				_ = IsInitialized()
 				if mi, err := NewCPUMemoryInfo(); err == nil {
@@ -223,10 +215,10 @@ func TestOrtErrorAs(t *testing.T) {
 
 func TestLoadLibraryRejectsNULPath(t *testing.T) {
 	fn, handle, err := loadLibrary("library\x00ignored")
-	if handle != nil {
+	if handle != 0 {
 		closeLibrary(handle)
 	}
-	if fn != nil {
+	if fn != 0 {
 		t.Fatal("expected nil symbol for rejected path")
 	}
 	if err == nil {

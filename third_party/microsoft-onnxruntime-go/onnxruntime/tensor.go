@@ -1,35 +1,57 @@
 package onnxruntime
 
-/*
-#include "cshim.h"
-*/
-import "C"
 import (
 	"fmt"
 	"math"
 	"runtime"
+	"sync/atomic"
 	"unsafe"
 )
 
-// Tensor wraps an OrtValue containing tensor data.
+// Tensor 封装持有张量数据的 OrtValue。
 type Tensor struct {
-	value  *C.OrtValue
-	dtype  TensorElementDataType
-	shape  []int64
-	pinner runtime.Pinner
-	keep   any
-	goData unsafe.Pointer
-	owned  bool
-	closed bool
+	value   ortValue
+	dtype   TensorElementDataType
+	shape   []int64
+	buffers []*pinnedBuffer
 }
 
-// CreateTensor creates a tensor backed by the provided data slice.
-// The data must not be freed or resized until the tensor is closed.
-// The shape must have non-negative dimensions whose product equals len(data).
+// 可能共享 Go 内存的原生值或 I/O 绑定会一直持有缓冲区引用，直到原生句柄释放。
+type pinnedBuffer struct {
+	refs atomic.Int64
+	pin  runtime.Pinner
+}
+
+func pinData(ptr unsafe.Pointer) *pinnedBuffer {
+	buf := new(pinnedBuffer)
+	buf.pin.Pin(ptr)
+	buf.refs.Store(1)
+	return buf
+}
+
+func retainBuffers(dst, src []*pinnedBuffer) []*pinnedBuffer {
+	for _, buf := range src {
+		buf.refs.Add(1)
+	}
+	return append(dst, src...)
+}
+
+func releaseBuffers(buffers []*pinnedBuffer) {
+	for _, buf := range buffers {
+		if buf.refs.Add(-1) == 0 {
+			buf.pin.Unpin()
+		}
+	}
+}
+
+// CreateTensor 创建以 data 切片为底层存储的张量。
+// 原生张量或共享其存储的值仍在使用数据时，不得调整切片长度或修改数据。
+// shape 的各维度必须非负，维度乘积必须等于 len(data)。
 func CreateTensor[T TensorElement](shape []int64, data []T) (*Tensor, error) {
-	if err := checkInit(); err != nil {
+	if err := lockRuntime(); err != nil {
 		return nil, err
 	}
+	defer mu.RUnlock()
 
 	dtype := dtypeOf[T]()
 	count := shapeElementCount(shape)
@@ -44,37 +66,35 @@ func CreateTensor[T TensorElement](shape []int64, data []T) (*Tensor, error) {
 		return createEmptyTensor(dtype, shape)
 	}
 
-	t := &Tensor{dtype: dtype, shape: copyShape(shape), owned: false}
-	t.pinner.Pin(&data[0])
-	t.keep = data
-	t.goData = unsafe.Pointer(&data[0])
+	dataPtr := unsafe.Pointer(unsafe.SliceData(data))
+	buffer := pinData(dataPtr)
 
-	var cShape *C.int64_t
+	var cShape cInt64Ptr
 	if len(shape) > 0 {
-		cShape = (*C.int64_t)(unsafe.Pointer(&shape[0]))
+		cShape = unsafe.Pointer(unsafe.SliceData(shape))
 	}
-	dataSize := C.size_t(len(data)) * C.size_t(elemSize(dtype))
-	dataPtr := unsafe.Pointer(&data[0])
+	dataSize := uintptr(len(data)) * uintptr(elemSize(dtype))
 
-	var value *C.OrtValue
-	if err := checkStatus(C.ort_CreateTensorWithDataAsOrtValue(
-		cpuMemInfo, dataPtr, dataSize, cShape, C.size_t(len(shape)),
-		C.ONNXTensorElementDataType(dtype), &value)); err != nil {
-		t.pinner.Unpin()
+	var value ortValue
+	if err := checkStatus(api.createTensorWithDataAsOrtValue(
+		cpuMemInfo, dataPtr, dataSize, cShape, uintptr(len(shape)),
+		int32(dtype), unsafe.Pointer(&value))); err != nil {
+		releaseBuffers([]*pinnedBuffer{buffer})
 		return nil, wrapErr("create tensor", err)
 	}
+	runtime.KeepAlive(shape)
 
-	t.value = value
-	return t, nil
+	return &Tensor{value: value, dtype: dtype, shape: copyShape(shape), buffers: []*pinnedBuffer{buffer}}, nil
 }
 
-// NewTensorFromBytes creates a tensor from raw bytes for types without a
-// native Go mapping (Float16, BFloat16) or for fully dynamic pipelines.
-// len(data) must equal the product of shape multiplied by the element size of dtype.
+// NewTensorFromBytes 从原始字节构造张量，适用于 Go 无直接映射的类型，
+// 如 Float16 和 BFloat16，也可用于运行时才确定元素类型的场景。
+// len(data) 必须等于 shape 的维度乘积乘以 dtype 的元素字节数。
 func NewTensorFromBytes(dtype TensorElementDataType, shape []int64, data []byte) (*Tensor, error) {
-	if err := checkInit(); err != nil {
+	if err := lockRuntime(); err != nil {
 		return nil, err
 	}
+	defer mu.RUnlock()
 
 	count := shapeElementCount(shape)
 	if count < 0 {
@@ -86,7 +106,7 @@ func NewTensorFromBytes(dtype TensorElementDataType, shape []int64, data []byte)
 		return nil, fmt.Errorf("ort: create tensor: unsupported dtype %s", dtype)
 	}
 
-	if count > math.MaxInt/int64(es) {
+	if count < 0 || count > math.MaxInt/int64(es) {
 		return nil, fmt.Errorf("ort: create tensor: shape element count %d overflows byte size for dtype %s", count, dtype)
 	}
 	expected := int(count) * es
@@ -98,33 +118,29 @@ func NewTensorFromBytes(dtype TensorElementDataType, shape []int64, data []byte)
 		return createEmptyTensor(dtype, shape)
 	}
 
-	t := &Tensor{dtype: dtype, shape: copyShape(shape), owned: false}
-	t.pinner.Pin(&data[0])
-	t.keep = data
-	t.goData = unsafe.Pointer(&data[0])
+	dataPtr := unsafe.Pointer(unsafe.SliceData(data))
+	buffer := pinData(dataPtr)
 
-	var cShape *C.int64_t
+	var cShape cInt64Ptr
 	if len(shape) > 0 {
-		cShape = (*C.int64_t)(unsafe.Pointer(&shape[0]))
+		cShape = unsafe.Pointer(unsafe.SliceData(shape))
 	}
-	dataSize := C.size_t(len(data))
-	dataPtr := unsafe.Pointer(&data[0])
+	dataSize := uintptr(len(data))
 
-	var value *C.OrtValue
-	if err := checkStatus(C.ort_CreateTensorWithDataAsOrtValue(
-		cpuMemInfo, dataPtr, dataSize, cShape, C.size_t(len(shape)),
-		C.ONNXTensorElementDataType(dtype), &value)); err != nil {
-		t.pinner.Unpin()
+	var value ortValue
+	if err := checkStatus(api.createTensorWithDataAsOrtValue(
+		cpuMemInfo, dataPtr, dataSize, cShape, uintptr(len(shape)),
+		int32(dtype), unsafe.Pointer(&value))); err != nil {
+		releaseBuffers([]*pinnedBuffer{buffer})
 		return nil, wrapErr("create tensor", err)
 	}
+	runtime.KeepAlive(shape)
 
-	t.value = value
-	return t, nil
+	return &Tensor{value: value, dtype: dtype, shape: copyShape(shape), buffers: []*pinnedBuffer{buffer}}, nil
 }
 
-// TensorData returns a typed view of the tensor's data buffer. The returned
-// slice is valid until the tensor is closed. Returns an error if T's dtype
-// does not match the tensor's element type.
+// TensorData 返回张量数据的类型化视图。返回的切片在张量关闭前有效。
+// T 与张量的元素类型不匹配时返回错误。
 func TensorData[T TensorElement](t *Tensor) ([]T, error) {
 	if err := t.checkUsable("tensor data"); err != nil {
 		return nil, err
@@ -139,19 +155,19 @@ func TensorData[T TensorElement](t *Tensor) ([]T, error) {
 	if count == 0 {
 		return nil, nil
 	}
-	if count > math.MaxInt/int64(elemSize(expected)) {
+	if count < 0 || count > math.MaxInt/int64(elemSize(expected)) {
 		return nil, fmt.Errorf("ort: tensor data: element count %d exceeds addressable range", count)
 	}
 
-	var dataPtr unsafe.Pointer
-	if err := checkStatus(C.ort_GetTensorMutableData(t.value, &dataPtr)); err != nil {
+	dataPtr, err := t.cpuData()
+	if err != nil {
 		return nil, wrapErr("tensor data", err)
 	}
 
 	return unsafe.Slice((*T)(dataPtr), count), nil
 }
 
-// Bytes returns a raw byte view of the tensor's data buffer.
+// Bytes 返回 CPU 张量数据的原始字节视图，有效期至调用 Close。
 func (t *Tensor) Bytes() ([]byte, error) {
 	if err := t.checkUsable("tensor bytes"); err != nil {
 		return nil, err
@@ -166,12 +182,12 @@ func (t *Tensor) Bytes() ([]byte, error) {
 	if count == 0 {
 		return nil, nil
 	}
-	if count > math.MaxInt/int64(es) {
+	if count < 0 || count > math.MaxInt/int64(es) {
 		return nil, fmt.Errorf("ort: tensor bytes: byte size overflows addressable range")
 	}
 
-	var dataPtr unsafe.Pointer
-	if err := checkStatus(C.ort_GetTensorMutableData(t.value, &dataPtr)); err != nil {
+	dataPtr, err := t.cpuData()
+	if err != nil {
 		return nil, wrapErr("tensor bytes", err)
 	}
 
@@ -179,68 +195,90 @@ func (t *Tensor) Bytes() ([]byte, error) {
 	return unsafe.Slice((*byte)(dataPtr), nbytes), nil
 }
 
-// Shape returns a copy of the tensor's shape.
+func (t *Tensor) cpuData() (unsafe.Pointer, error) {
+	var info ortMemoryInfo
+	if err := checkStatus(api.getTensorMemoryInfo(t.value, &info)); err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, fmt.Errorf("ORT returned null tensor memory info")
+	}
+	var device int32
+	api.memoryInfoGetDeviceType(info, &device)
+	if device != ortMemoryDeviceCPU {
+		return nil, fmt.Errorf("tensor memory is on device type %d, CPU memory required", device)
+	}
+	var data unsafe.Pointer
+	if err := checkStatus(api.getTensorMutableData(t.value, unsafe.Pointer(&data))); err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return nil, fmt.Errorf("ORT returned a null tensor buffer")
+	}
+	return data, nil
+}
+
+// Shape 返回张量形状的副本。
 func (t *Tensor) Shape() []int64 {
 	return copyShape(t.shape)
 }
 
-// DataType returns the tensor's element data type.
+// DataType 返回张量元素的数据类型。
 func (t *Tensor) DataType() TensorElementDataType {
 	return t.dtype
 }
 
-// ElementCount returns the total number of elements.
+// ElementCount 返回元素总数。
 func (t *Tensor) ElementCount() int64 {
 	return shapeElementCount(t.shape)
 }
 
-// ValueType returns the ONNX type of the underlying OrtValue.
+// ValueType 返回底层 OrtValue 的 ONNX 类型。
 func (t *Tensor) ValueType() (int, error) {
 	if err := t.checkUsable("value type"); err != nil {
 		return 0, err
 	}
-	var onnxType C.enum_ONNXType
-	if err := checkStatus(C.ort_GetValueType(t.value, &onnxType)); err != nil {
+	var onnxType int32
+	if err := checkStatus(api.getValueType(t.value, unsafe.Pointer(&onnxType))); err != nil {
 		return 0, wrapErr("get value type", err)
 	}
 	return int(onnxType), nil
 }
 
-// IsTensor reports whether this value is a tensor (as opposed to sequence/map).
+// IsTensor 报告该值是否为张量。
 func (t *Tensor) IsTensor() bool {
 	vt, err := t.ValueType()
-	return err == nil && vt == int(C.ONNX_TYPE_TENSOR)
+	return err == nil && vt == onnxTypeTensor
 }
 
-// IsSequence reports whether this value is a sequence.
+// IsSequence 报告该值是否为序列。
 func (t *Tensor) IsSequence() bool {
 	vt, err := t.ValueType()
-	return err == nil && vt == int(C.ONNX_TYPE_SEQUENCE)
+	return err == nil && vt == onnxTypeSequence
 }
 
-// IsMap reports whether this value is a map.
+// IsMap 报告该值是否为映射。
 func (t *Tensor) IsMap() bool {
 	vt, err := t.ValueType()
-	return err == nil && vt == int(C.ONNX_TYPE_MAP)
+	return err == nil && vt == onnxTypeMap
 }
 
-// SequenceLen returns the number of elements in a sequence value.
+// SequenceLen 返回序列的元素个数。
 func (t *Tensor) SequenceLen() (int, error) {
 	if err := t.checkUsable("sequence len"); err != nil {
 		return 0, err
 	}
-	var count C.size_t
-	if err := checkStatus(C.ort_GetValueCount(t.value, &count)); err != nil {
+	var count uintptr
+	if err := checkStatus(api.getValueCount(t.value, unsafe.Pointer(&count))); err != nil {
 		return 0, wrapErr("get value count", err)
 	}
-	if uint64(count) > uint64(math.MaxInt) {
-		return 0, fmt.Errorf("ort: sequence len: count %d exceeds addressable range", uint64(count))
+	if count > uintptr(math.MaxInt) {
+		return 0, fmt.Errorf("ort: sequence len: count %d exceeds addressable range", count)
 	}
 	return int(count), nil
 }
 
-// SequenceAt returns the element at the given index from a sequence value.
-// The returned tensor must be closed by the caller.
+// SequenceAt 返回序列中指定索引的元素。调用方须关闭返回的张量。
 func (t *Tensor) SequenceAt(index int) (*Tensor, error) {
 	if err := t.checkUsable("sequence at"); err != nil {
 		return nil, err
@@ -248,24 +286,25 @@ func (t *Tensor) SequenceAt(index int) (*Tensor, error) {
 	if index < 0 || index > math.MaxInt32 {
 		return nil, fmt.Errorf("ort: sequence at: index %d is outside the C int range", index)
 	}
-	var allocator *C.OrtAllocator
-	if err := checkStatus(C.ort_GetAllocatorWithDefaultOptions(&allocator)); err != nil {
+	var allocator ortAllocator
+	if err := checkStatus(api.getAllocatorWithDefaultOptions(unsafe.Pointer(&allocator))); err != nil {
 		return nil, wrapErr("get allocator", err)
 	}
-	var value *C.OrtValue
-	if err := checkStatus(C.ort_GetValue(t.value, C.int(index), allocator, &value)); err != nil {
+	var value ortValue
+	if err := checkStatus(api.getValue(t.value, int32(index), allocator, unsafe.Pointer(&value))); err != nil {
 		return nil, wrapErr("get value", err)
 	}
 	out, err := wrapOutputTensor(value)
 	if err != nil {
-		C.ort_ReleaseValue(value)
+		api.releaseValue(value)
 		return nil, err
 	}
+	out.buffers = retainBuffers(nil, t.buffers)
 	return out, nil
 }
 
-// NewSequence creates a sequence value from the given tensors.
-// All elements must be the same ONNX type. The returned value must be closed.
+// NewSequence 从给定张量创建序列。各元素必须具有相同的 ONNX 类型，
+// 调用方须关闭返回的值。
 func NewSequence(elements []*Tensor) (*Tensor, error) {
 	if err := checkInit(); err != nil {
 		return nil, err
@@ -274,7 +313,7 @@ func NewSequence(elements []*Tensor) (*Tensor, error) {
 		return nil, fmt.Errorf("ort: create sequence: at least one element required")
 	}
 
-	values := make([]*C.OrtValue, len(elements))
+	values := make([]ortValue, len(elements))
 	for i, e := range elements {
 		if err := e.checkUsable(fmt.Sprintf("create sequence: element %d", i)); err != nil {
 			return nil, err
@@ -282,25 +321,24 @@ func NewSequence(elements []*Tensor) (*Tensor, error) {
 		values[i] = e.value
 	}
 
-	var out *C.OrtValue
-	createErr := checkStatus(C.ort_CreateValue(&values[0], C.size_t(len(values)),
-		C.ONNX_TYPE_SEQUENCE, &out))
+	var out ortValue
+	createErr := checkStatus(api.createValue(unsafe.Pointer(unsafe.SliceData(values)), uintptr(len(values)),
+		onnxTypeSequence, unsafe.Pointer(&out)))
 	runtime.KeepAlive(elements)
+	runtime.KeepAlive(values)
 	if createErr != nil {
 		return nil, wrapErr("create sequence", createErr)
 	}
 
-	sequence := &Tensor{value: out, dtype: TensorElementDataTypeUndefined, owned: false}
+	sequence := &Tensor{value: out, dtype: TensorElementDataTypeUndefined}
 	for _, element := range elements {
-		if element.goData != nil {
-			sequence.pinner.Pin(element.goData)
-		}
+		sequence.buffers = retainBuffers(sequence.buffers, element.buffers)
 	}
 	return sequence, nil
 }
 
-// NewMap creates a map value from key and value tensors.
-// Keys must be a 1-D tensor of int64 or string type. Values must be a 1-D tensor.
+// NewMap 从键张量和值张量创建映射。
+// 键须为 int64 或字符串类型的一维张量，值须为一维张量。
 func NewMap(keys, values *Tensor) (*Tensor, error) {
 	if err := checkInit(); err != nil {
 		return nil, err
@@ -312,18 +350,22 @@ func NewMap(keys, values *Tensor) (*Tensor, error) {
 		return nil, err
 	}
 
-	ins := []*C.OrtValue{keys.value, values.value}
-	var out *C.OrtValue
-	if err := checkStatus(C.ort_CreateValue(&ins[0], 2,
-		C.ONNX_TYPE_MAP, &out)); err != nil {
+	ins := []ortValue{keys.value, values.value}
+	var out ortValue
+	if err := checkStatus(api.createValue(unsafe.Pointer(unsafe.SliceData(ins)), 2,
+		onnxTypeMap, unsafe.Pointer(&out))); err != nil {
 		return nil, wrapErr("create map", err)
 	}
+	runtime.KeepAlive(ins)
 
-	return &Tensor{value: out, dtype: TensorElementDataTypeUndefined, owned: true}, nil
+	t := &Tensor{value: out, dtype: TensorElementDataTypeUndefined}
+	t.buffers = retainBuffers(t.buffers, keys.buffers)
+	t.buffers = retainBuffers(t.buffers, values.buffers)
+	return t, nil
 }
 
-// NewMapFromGoMap creates a map OrtValue from a Go map.
-// Key type must be int64. Value type must be a TensorElement type.
+// NewMapFromGoMap 将 Go map 转换为映射类型的 OrtValue。
+// 键须为 int64，值须为 TensorElement 支持的类型。
 func NewMapFromGoMap[K int64, V TensorElement](m map[K]V) (*Tensor, error) {
 	if err := checkInit(); err != nil {
 		return nil, err
@@ -352,101 +394,90 @@ func NewMapFromGoMap[K int64, V TensorElement](m map[K]V) (*Tensor, error) {
 	return NewMap(keyTensor, valTensor)
 }
 
-// checkUsable reports an error if the tensor cannot be passed to the C API.
-// op names the calling operation, e.g. `run: input "ids"`.
+// checkUsable 检查张量能否传给 C API。op 用于标识出错的操作。
 func (t *Tensor) checkUsable(op string) error {
-	if t == nil || t.closed || t.value == nil {
+	if t == nil || t.value == nil {
 		return fmt.Errorf("ort: %s: tensor is nil or closed", op)
 	}
 	return nil
 }
 
-// Close releases the tensor's resources. It is idempotent.
+// Close 释放张量资源，可重复调用。
 func (t *Tensor) Close() error {
-	if t == nil {
+	if t == nil || t.value == nil {
 		return nil
 	}
-	if t.closed {
-		return nil
-	}
-	t.closed = true
-	if t.value != nil {
-		C.ort_ReleaseValue(t.value)
-		t.value = nil
-	}
-	if !t.owned {
-		t.pinner.Unpin()
-	}
-	t.keep = nil
-	t.goData = nil
+	api.releaseValue(t.value)
+	t.value = nil
+	releaseBuffers(t.buffers)
+	t.buffers = nil
 	return nil
 }
 
 func createEmptyTensor(dtype TensorElementDataType, shape []int64) (*Tensor, error) {
-	var allocator *C.OrtAllocator
-	if err := checkStatus(C.ort_GetAllocatorWithDefaultOptions(&allocator)); err != nil {
+	var allocator ortAllocator
+	if err := checkStatus(api.getAllocatorWithDefaultOptions(unsafe.Pointer(&allocator))); err != nil {
 		return nil, wrapErr("get allocator", err)
 	}
 
-	cShape := (*C.int64_t)(nil)
+	var cShape cInt64Ptr
 	if len(shape) > 0 {
-		cShape = (*C.int64_t)(unsafe.Pointer(&shape[0]))
+		cShape = unsafe.Pointer(unsafe.SliceData(shape))
 	}
 
-	var value *C.OrtValue
-	if err := checkStatus(C.ort_CreateTensorAsOrtValue(
-		allocator, cShape, C.size_t(len(shape)),
-		C.ONNXTensorElementDataType(dtype), &value)); err != nil {
+	var value ortValue
+	if err := checkStatus(api.createTensorAsOrtValue(
+		allocator, cShape, uintptr(len(shape)),
+		int32(dtype), unsafe.Pointer(&value))); err != nil {
 		return nil, wrapErr("create empty tensor", err)
 	}
+	runtime.KeepAlive(shape)
 
 	return &Tensor{
 		value: value,
 		dtype: dtype,
 		shape: copyShape(shape),
-		owned: true,
 	}, nil
 }
 
-func wrapOutputTensor(value *C.OrtValue) (*Tensor, error) {
+func wrapOutputTensor(value ortValue) (*Tensor, error) {
 	if value == nil {
 		return nil, fmt.Errorf("ort: wrap output: ORT returned a nil value")
 	}
 
-	var onnxType C.enum_ONNXType
-	if err := checkStatus(C.ort_GetValueType(value, &onnxType)); err != nil {
+	var onnxType int32
+	if err := checkStatus(api.getValueType(value, unsafe.Pointer(&onnxType))); err != nil {
 		return nil, wrapErr("get output value type", err)
 	}
-	if onnxType != C.ONNX_TYPE_TENSOR {
+	if onnxType != onnxTypeTensor {
 		return &Tensor{
 			value: value,
 			dtype: TensorElementDataTypeUndefined,
-			owned: true,
 		}, nil
 	}
 
-	var info *C.OrtTensorTypeAndShapeInfo
-	if err := checkStatus(C.ort_GetTensorTypeAndShape(value, &info)); err != nil {
+	var info ortTensorTypeAndShapeInfo
+	if err := checkStatus(api.getTensorTypeAndShape(value, unsafe.Pointer(&info))); err != nil {
 		return nil, wrapErr("get output tensor type", err)
 	}
-	defer C.ort_ReleaseTensorTypeAndShapeInfo(info)
+	defer api.releaseTensorTypeAndShapeInfo(info)
 
-	var cDtype C.enum_ONNXTensorElementDataType
-	if err := checkStatus(C.ort_GetTensorElementType(info, &cDtype)); err != nil {
+	var cDtype int32
+	if err := checkStatus(api.getTensorElementType(info, unsafe.Pointer(&cDtype))); err != nil {
 		return nil, wrapErr("get output element type", err)
 	}
 
-	var ndims C.size_t
-	if err := checkStatus(C.ort_GetDimensionsCount(info, &ndims)); err != nil {
+	var ndims uintptr
+	if err := checkStatus(api.getDimensionsCount(info, unsafe.Pointer(&ndims))); err != nil {
 		return nil, wrapErr("get output dims count", err)
 	}
-	if uint64(ndims) > uint64(math.MaxInt/int(unsafe.Sizeof(int64(0)))) {
-		return nil, fmt.Errorf("ort: get output dims: dimension count %d exceeds addressable range", uint64(ndims))
+	if ndims > uintptr(math.MaxInt/int(unsafe.Sizeof(int64(0)))) {
+		return nil, fmt.Errorf("ort: get output dims: dimension count %d exceeds addressable range", ndims)
 	}
 
 	shape := make([]int64, int(ndims))
 	if ndims > 0 {
-		if err := checkStatus(C.ort_GetDimensions(info, (*C.int64_t)(unsafe.Pointer(&shape[0])), ndims)); err != nil {
+		if err := checkStatus(api.getDimensions(info, unsafe.Pointer(unsafe.SliceData(shape)), ndims)); err != nil {
 			return nil, wrapErr("get output dims", err)
 		}
 	}
@@ -455,7 +486,6 @@ func wrapOutputTensor(value *C.OrtValue) (*Tensor, error) {
 		value: value,
 		dtype: TensorElementDataType(cDtype),
 		shape: shape,
-		owned: true,
 	}, nil
 }
 

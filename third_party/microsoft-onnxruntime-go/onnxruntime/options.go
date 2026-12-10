@@ -1,38 +1,38 @@
 package onnxruntime
 
-/*
-#include "cshim.h"
-#include <stdlib.h>
-*/
-import "C"
 import (
 	"fmt"
+	"maps"
 	"math"
-	"sort"
+	"runtime"
+	"slices"
 	"sync"
 	"unsafe"
 )
 
-// SessionOptions configures how a Session is created.
+const useModelBytesDirectly = "session.use_ort_model_bytes_directly"
+
+// SessionOptions 保存创建 Session 时使用的配置。
 type SessionOptions struct {
-	handle *C.OrtSessionOptions
-	mu     sync.Mutex
+	handle        ortSessionOptions
+	mu            sync.Mutex
+	initializers  []*Tensor
+	useModelBytes bool
 }
 
-// NewSessionOptions creates a new SessionOptions with default values.
+// NewSessionOptions 使用默认值创建会话选项。
 func NewSessionOptions() (*SessionOptions, error) {
 	if err := checkInit(); err != nil {
 		return nil, err
 	}
-	var opts *C.OrtSessionOptions
-	if err := checkStatus(C.ort_CreateSessionOptions(&opts)); err != nil {
+	var opts ortSessionOptions
+	if err := checkStatus(api.createSessionOptions(unsafe.Pointer(&opts))); err != nil {
 		return nil, wrapErr("create session options", err)
 	}
 	return &SessionOptions{handle: opts}, nil
 }
 
-// SetIntraOpNumThreads sets the number of threads used within individual ops.
-// 0 means use the default.
+// SetIntraOpNumThreads 设置单个算子内部使用的线程数，0 表示采用默认值。
 func (o *SessionOptions) SetIntraOpNumThreads(n int) error {
 	if n < 0 {
 		return fmt.Errorf("ort: set intra op threads: thread count must be non-negative, got %d", n)
@@ -44,11 +44,10 @@ func (o *SessionOptions) SetIntraOpNumThreads(n int) error {
 		return err
 	}
 	defer o.unlock()
-	return wrapErr("set intra op threads", checkStatus(C.ort_SetIntraOpNumThreads(o.handle, C.int(n))))
+	return wrapErr("set intra op threads", checkStatus(api.setIntraOpNumThreads(o.handle, int32(n))))
 }
 
-// SetInterOpNumThreads sets the number of threads used to run independent ops in parallel.
-// 0 means use the default.
+// SetInterOpNumThreads 设置并行执行独立算子时的线程数，0 表示采用默认值。
 func (o *SessionOptions) SetInterOpNumThreads(n int) error {
 	if n < 0 {
 		return fmt.Errorf("ort: set inter op threads: thread count must be non-negative, got %d", n)
@@ -60,10 +59,10 @@ func (o *SessionOptions) SetInterOpNumThreads(n int) error {
 		return err
 	}
 	defer o.unlock()
-	return wrapErr("set inter op threads", checkStatus(C.ort_SetInterOpNumThreads(o.handle, C.int(n))))
+	return wrapErr("set inter op threads", checkStatus(api.setInterOpNumThreads(o.handle, int32(n))))
 }
 
-// SetGraphOptimizationLevel sets the level of graph optimizations applied.
+// SetGraphOptimizationLevel 设置计算图优化级别。
 func (o *SessionOptions) SetGraphOptimizationLevel(level GraphOptimizationLevel) error {
 	if level < GraphOptimizationLevel(math.MinInt32) || level > GraphOptimizationLevel(math.MaxInt32) {
 		return fmt.Errorf("ort: set graph optimization level: %d does not fit in C enum", level)
@@ -73,10 +72,10 @@ func (o *SessionOptions) SetGraphOptimizationLevel(level GraphOptimizationLevel)
 	}
 	defer o.unlock()
 	return wrapErr("set graph optimization level",
-		checkStatus(C.ort_SetSessionGraphOptimizationLevel(o.handle, C.GraphOptimizationLevel(level))))
+		checkStatus(api.setSessionGraphOptimizationLevel(o.handle, int32(level))))
 }
 
-// AddConfigEntry sets an arbitrary session configuration key-value pair.
+// AddConfigEntry 设置指定的会话配置键值对。
 func (o *SessionOptions) AddConfigEntry(key, value string) error {
 	if err := rejectNUL(key, "session config key"); err != nil {
 		return err
@@ -88,16 +87,21 @@ func (o *SessionOptions) AddConfigEntry(key, value string) error {
 		return err
 	}
 	defer o.unlock()
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	cVal := C.CString(value)
-	defer C.free(unsafe.Pointer(cVal))
-	return wrapErr("add config entry", checkStatus(C.ort_AddSessionConfigEntry(o.handle, cKey, cVal)))
+	cKey, freeKey := cString(key)
+	defer freeKey()
+	cVal, freeVal := cString(value)
+	defer freeVal()
+	if err := checkStatus(api.addSessionConfigEntry(o.handle, cKey, cVal)); err != nil {
+		return wrapErr("add config entry", err)
+	}
+	if key == useModelBytesDirectly {
+		o.useModelBytes = value == "1"
+	}
+	return nil
 }
 
-// AppendExecutionProvider adds an execution provider. CUDA and TensorRT are
-// routed through their dedicated V2 APIs; all others use the generic string
-// key-value API.
+// AppendExecutionProvider 添加执行提供程序。CUDA 和 TensorRT 使用各自的 V2 API，
+// 其余提供程序使用通用的字符串键值对 API。
 func (o *SessionOptions) AppendExecutionProvider(name string, options map[string]string) error {
 	if err := rejectNUL(name, "execution provider name"); err != nil {
 		return err
@@ -119,56 +123,60 @@ func (o *SessionOptions) AppendExecutionProvider(name string, options map[string
 	}
 }
 
-// Clone creates a copy of the session options.
+// Clone 创建会话选项的副本。
 func (o *SessionOptions) Clone() (*SessionOptions, error) {
 	if err := o.lockUsable("clone session options"); err != nil {
 		return nil, err
 	}
 	defer o.unlock()
-	var out *C.OrtSessionOptions
-	if err := checkStatus(C.ort_CloneSessionOptions(o.handle, &out)); err != nil {
+	var out ortSessionOptions
+	if err := checkStatus(api.cloneSessionOptions(o.handle, unsafe.Pointer(&out))); err != nil {
 		return nil, wrapErr("clone session options", err)
 	}
-	return &SessionOptions{handle: out}, nil
+	return &SessionOptions{
+		handle:        out,
+		initializers:  slices.Clone(o.initializers),
+		useModelBytes: o.useModelBytes,
+	}, nil
 }
 
-// DisableMemPattern disables memory pattern optimization.
+// DisableMemPattern 关闭内存模式优化。
 func (o *SessionOptions) DisableMemPattern() error {
 	if err := o.lockUsable("disable mem pattern"); err != nil {
 		return err
 	}
 	defer o.unlock()
-	return wrapErr("disable mem pattern", checkStatus(C.ort_DisableMemPattern(o.handle)))
+	return wrapErr("disable mem pattern", checkStatus(api.disableMemPattern(o.handle)))
 }
 
-// EnableMemPattern enables memory pattern optimization (default).
+// EnableMemPattern 开启内存模式优化，默认已开启。
 func (o *SessionOptions) EnableMemPattern() error {
 	if err := o.lockUsable("enable mem pattern"); err != nil {
 		return err
 	}
 	defer o.unlock()
-	return wrapErr("enable mem pattern", checkStatus(C.ort_EnableMemPattern(o.handle)))
+	return wrapErr("enable mem pattern", checkStatus(api.enableMemPattern(o.handle)))
 }
 
-// EnableCpuMemArena enables the CPU memory arena.
+// EnableCpuMemArena 启用 CPU 内存池。
 func (o *SessionOptions) EnableCpuMemArena() error {
 	if err := o.lockUsable("enable cpu mem arena"); err != nil {
 		return err
 	}
 	defer o.unlock()
-	return wrapErr("enable cpu mem arena", checkStatus(C.ort_EnableCpuMemArena(o.handle)))
+	return wrapErr("enable cpu mem arena", checkStatus(api.enableCpuMemArena(o.handle)))
 }
 
-// DisableCpuMemArena disables the CPU memory arena.
+// DisableCpuMemArena 停用 CPU 内存池。
 func (o *SessionOptions) DisableCpuMemArena() error {
 	if err := o.lockUsable("disable cpu mem arena"); err != nil {
 		return err
 	}
 	defer o.unlock()
-	return wrapErr("disable cpu mem arena", checkStatus(C.ort_DisableCpuMemArena(o.handle)))
+	return wrapErr("disable cpu mem arena", checkStatus(api.disableCpuMemArena(o.handle)))
 }
 
-// EnableProfiling enables profiling with the given file prefix.
+// EnableProfiling 开启性能分析，并设置分析文件的路径前缀。
 func (o *SessionOptions) EnableProfiling(profileFilePrefix string) error {
 	if err := o.lockUsable("enable profiling"); err != nil {
 		return err
@@ -179,19 +187,19 @@ func (o *SessionOptions) EnableProfiling(profileFilePrefix string) error {
 		return err
 	}
 	defer freePrefix()
-	return wrapErr("enable profiling", checkStatus(C.ort_EnableProfiling(o.handle, cPrefix)))
+	return wrapErr("enable profiling", checkStatus(api.enableProfiling(o.handle, cPrefix)))
 }
 
-// DisableProfiling disables profiling.
+// DisableProfiling 关闭性能分析。
 func (o *SessionOptions) DisableProfiling() error {
 	if err := o.lockUsable("disable profiling"); err != nil {
 		return err
 	}
 	defer o.unlock()
-	return wrapErr("disable profiling", checkStatus(C.ort_DisableProfiling(o.handle)))
+	return wrapErr("disable profiling", checkStatus(api.disableProfiling(o.handle)))
 }
 
-// AddFreeDimensionOverride fixes a dynamic dimension by its denotation string.
+// AddFreeDimensionOverride 按维度的语义标记固定动态维度的值。
 func (o *SessionOptions) AddFreeDimensionOverride(dimDenotation string, dimValue int64) error {
 	if err := rejectNUL(dimDenotation, "dimension denotation"); err != nil {
 		return err
@@ -200,13 +208,13 @@ func (o *SessionOptions) AddFreeDimensionOverride(dimDenotation string, dimValue
 		return err
 	}
 	defer o.unlock()
-	cDim := C.CString(dimDenotation)
-	defer C.free(unsafe.Pointer(cDim))
+	cDim, freeDim := cString(dimDenotation)
+	defer freeDim()
 	return wrapErr("add free dimension override",
-		checkStatus(C.ort_AddFreeDimensionOverride(o.handle, cDim, C.int64_t(dimValue))))
+		checkStatus(api.addFreeDimensionOverride(o.handle, cDim, dimValue)))
 }
 
-// AddFreeDimensionOverrideByName fixes a dynamic dimension by its name.
+// AddFreeDimensionOverrideByName 按名称固定动态维度的值。
 func (o *SessionOptions) AddFreeDimensionOverrideByName(dimName string, dimValue int64) error {
 	if err := rejectNUL(dimName, "dimension name"); err != nil {
 		return err
@@ -215,13 +223,13 @@ func (o *SessionOptions) AddFreeDimensionOverrideByName(dimName string, dimValue
 		return err
 	}
 	defer o.unlock()
-	cDim := C.CString(dimName)
-	defer C.free(unsafe.Pointer(cDim))
+	cDim, freeDim := cString(dimName)
+	defer freeDim()
 	return wrapErr("add free dimension override by name",
-		checkStatus(C.ort_AddFreeDimensionOverrideByName(o.handle, cDim, C.int64_t(dimValue))))
+		checkStatus(api.addFreeDimensionOverrideByName(o.handle, cDim, dimValue)))
 }
 
-// SetExecutionMode sets sequential or parallel execution mode.
+// SetExecutionMode 设置顺序或并行执行模式。
 func (o *SessionOptions) SetExecutionMode(mode ExecutionMode) error {
 	if mode < ExecutionMode(math.MinInt32) || mode > ExecutionMode(math.MaxInt32) {
 		return fmt.Errorf("ort: set execution mode: %d does not fit in C enum", mode)
@@ -231,43 +239,43 @@ func (o *SessionOptions) SetExecutionMode(mode ExecutionMode) error {
 	}
 	defer o.unlock()
 	return wrapErr("set execution mode",
-		checkStatus(C.ort_SetSessionExecutionMode(o.handle, C.ExecutionMode(mode))))
+		checkStatus(api.setSessionExecutionMode(o.handle, int32(mode))))
 }
 
-// GetExecutionMode returns the current execution mode. Requires ORT >= 1.27.
+// GetExecutionMode 返回当前执行模式，要求 ORT 1.27 或更高版本。
 func (o *SessionOptions) GetExecutionMode() (ExecutionMode, error) {
-	if apiVersion < 27 {
-		return 0, fmt.Errorf("ort: GetExecutionMode requires ORT >= 1.27 (have API version %d)", apiVersion)
-	}
 	if err := o.lockUsable("get execution mode"); err != nil {
 		return 0, err
 	}
 	defer o.unlock()
-	var mode C.ExecutionMode
-	if err := checkStatus(C.ort_GetSessionExecutionMode(o.handle, &mode)); err != nil {
+	if apiVersion < 27 {
+		return 0, fmt.Errorf("ort: GetExecutionMode requires ORT >= 1.27 (have API version %d)", apiVersion)
+	}
+	var mode int32
+	if err := checkStatus(api.getSessionExecutionMode(o.handle, unsafe.Pointer(&mode))); err != nil {
 		return 0, wrapErr("get execution mode", err)
 	}
 	return ExecutionMode(mode), nil
 }
 
-// IsMemPatternEnabled reports whether memory pattern optimization is enabled. Requires ORT >= 1.27.
+// IsMemPatternEnabled 报告内存模式优化是否开启，要求 ORT 1.27 或更高版本。
 func (o *SessionOptions) IsMemPatternEnabled() (bool, error) {
-	if apiVersion < 27 {
-		return false, fmt.Errorf("ort: IsMemPatternEnabled requires ORT >= 1.27 (have API version %d)", apiVersion)
-	}
 	if err := o.lockUsable("get mem pattern enabled"); err != nil {
 		return false, err
 	}
 	defer o.unlock()
-	var out C.int
-	if err := checkStatus(C.ort_GetMemPatternEnabled(o.handle, &out)); err != nil {
+	if apiVersion < 27 {
+		return false, fmt.Errorf("ort: IsMemPatternEnabled requires ORT >= 1.27 (have API version %d)", apiVersion)
+	}
+	var out int32
+	if err := checkStatus(api.getMemPatternEnabled(o.handle, unsafe.Pointer(&out))); err != nil {
 		return false, wrapErr("get mem pattern enabled", err)
 	}
 	return out != 0, nil
 }
 
-// AddInitializer overrides a model initializer with the given tensor value.
-// The tensor must outlive every session created from these options.
+// AddInitializer 用给定张量覆盖模型的初始化值。
+// 在这些选项、选项副本或由它们创建的会话仍在使用期间，调用方须保持张量打开。
 func (o *SessionOptions) AddInitializer(name string, value *Tensor) error {
 	if err := rejectNUL(name, "initializer name"); err != nil {
 		return err
@@ -279,12 +287,16 @@ func (o *SessionOptions) AddInitializer(name string, value *Tensor) error {
 	if err := value.checkUsable("add initializer"); err != nil {
 		return err
 	}
-	cName := C.CString(name)
-	defer C.free(unsafe.Pointer(cName))
-	return wrapErr("add initializer", checkStatus(C.ort_AddInitializer(o.handle, cName, value.value)))
+	cName, freeName := cString(name)
+	defer freeName()
+	if err := checkStatus(api.addInitializer(o.handle, cName, value.value)); err != nil {
+		return wrapErr("add initializer", err)
+	}
+	o.initializers = append(o.initializers, value)
+	return nil
 }
 
-// SetOptimizedModelFilePath sets a path to save the optimized model to.
+// SetOptimizedModelFilePath 设置优化后模型的保存路径。
 func (o *SessionOptions) SetOptimizedModelFilePath(path string) error {
 	if err := o.lockUsable("set optimized model path"); err != nil {
 		return err
@@ -296,10 +308,10 @@ func (o *SessionOptions) SetOptimizedModelFilePath(path string) error {
 	}
 	defer freePath()
 	return wrapErr("set optimized model path",
-		checkStatus(C.ort_SetOptimizedModelFilePath(o.handle, cPath)))
+		checkStatus(api.setOptimizedModelFilePath(o.handle, cPath)))
 }
 
-// RegisterCustomOpsLibrary loads a shared library containing custom ops.
+// RegisterCustomOpsLibrary 加载包含自定义算子的共享库。
 func (o *SessionOptions) RegisterCustomOpsLibrary(libraryPath string) error {
 	if err := o.lockUsable("register custom ops library"); err != nil {
 		return err
@@ -311,10 +323,10 @@ func (o *SessionOptions) RegisterCustomOpsLibrary(libraryPath string) error {
 	}
 	defer freePath()
 	return wrapErr("register custom ops library",
-		checkStatus(C.ort_RegisterCustomOpsLibrary_V2(o.handle, cPath)))
+		checkStatus(api.registerCustomOpsLibraryV2(o.handle, cPath)))
 }
 
-// HasSessionConfigEntry reports whether the config key exists.
+// HasSessionConfigEntry 报告会话配置中是否存在指定键。
 func (o *SessionOptions) HasSessionConfigEntry(key string) (bool, error) {
 	if err := rejectNUL(key, "session config key"); err != nil {
 		return false, err
@@ -323,16 +335,16 @@ func (o *SessionOptions) HasSessionConfigEntry(key string) (bool, error) {
 		return false, err
 	}
 	defer o.unlock()
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	var out C.int
-	if err := checkStatus(C.ort_HasSessionConfigEntry(o.handle, cKey, &out)); err != nil {
+	cKey, freeKey := cString(key)
+	defer freeKey()
+	var out int32
+	if err := checkStatus(api.hasSessionConfigEntry(o.handle, cKey, unsafe.Pointer(&out))); err != nil {
 		return false, wrapErr("has session config entry", err)
 	}
 	return out != 0, nil
 }
 
-// GetSessionConfigEntry returns the value for the given config key.
+// GetSessionConfigEntry 返回指定会话配置键的值。
 func (o *SessionOptions) GetSessionConfigEntry(key string) (string, error) {
 	if err := rejectNUL(key, "session config key"); err != nil {
 		return "", err
@@ -341,26 +353,27 @@ func (o *SessionOptions) GetSessionConfigEntry(key string) (string, error) {
 		return "", err
 	}
 	defer o.unlock()
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	var size C.size_t
-	if err := checkStatus(C.ort_GetSessionConfigEntry(o.handle, cKey, nil, &size)); err != nil {
+	cKey, freeKey := cString(key)
+	defer freeKey()
+	var size uintptr
+	if err := checkStatus(api.getSessionConfigEntry(o.handle, cKey, nil, unsafe.Pointer(&size))); err != nil {
 		return "", wrapErr("get session config entry size", err)
 	}
 	if size == 0 {
 		return "", nil
 	}
-	if uint64(size) > uint64(math.MaxInt) {
-		return "", fmt.Errorf("ort: get session config entry: value size %d exceeds addressable range", uint64(size))
+	if size > uintptr(math.MaxInt) {
+		return "", fmt.Errorf("ort: get session config entry: value size %d exceeds addressable range", size)
 	}
-	buf := make([]C.char, size)
-	if err := checkStatus(C.ort_GetSessionConfigEntry(o.handle, cKey, &buf[0], &size)); err != nil {
+	buf := make([]byte, size)
+	if err := checkStatus(api.getSessionConfigEntry(o.handle, cKey, unsafe.Pointer(unsafe.SliceData(buf)), unsafe.Pointer(&size))); err != nil {
 		return "", wrapErr("get session config entry", err)
 	}
-	return C.GoString(&buf[0]), nil
+	runtime.KeepAlive(buf)
+	return goString(unsafe.Pointer(unsafe.SliceData(buf))), nil
 }
 
-// Close releases the session options. It is idempotent.
+// Close 释放会话选项，可重复调用。
 func (o *SessionOptions) Close() error {
 	if o == nil {
 		return nil
@@ -368,8 +381,9 @@ func (o *SessionOptions) Close() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.handle != nil {
-		C.ort_ReleaseSessionOptions(o.handle)
+		api.releaseSessionOptions(o.handle)
 		o.handle = nil
+		o.initializers = nil
 	}
 	return nil
 }
@@ -391,82 +405,78 @@ func (o *SessionOptions) unlock() {
 }
 
 func (o *SessionOptions) appendCUDA(opts map[string]string) error {
-	var cudaOpts *C.OrtCUDAProviderOptionsV2
-	if err := checkStatus(C.ort_CreateCUDAProviderOptions(&cudaOpts)); err != nil {
+	var cudaOpts ortCUDAProviderOptionsV2
+	if err := checkStatus(api.createCUDAProviderOptions(unsafe.Pointer(&cudaOpts))); err != nil {
 		return wrapErr("create cuda options", err)
 	}
-	defer C.ort_ReleaseCUDAProviderOptions(cudaOpts)
+	defer api.releaseCUDAProviderOptions(cudaOpts)
 
 	if len(opts) > 0 {
-		keys, values := sortedKV(opts)
-		defer freeStringArrays(keys, values)
-		if err := checkStatus(C.ort_UpdateCUDAProviderOptions(
-			cudaOpts, &keys[0], &values[0], C.size_t(len(opts)))); err != nil {
+		keys, values, hold := sortedKV(opts)
+		defer func() { runtime.KeepAlive(hold) }()
+		if err := checkStatus(api.updateCUDAProviderOptions(
+			cudaOpts, unsafe.Pointer(unsafe.SliceData(keys)), unsafe.Pointer(unsafe.SliceData(values)), uintptr(len(opts)))); err != nil {
 			return wrapErr("update cuda options", err)
 		}
 	}
 
 	return wrapErr("append cuda provider",
-		checkStatus(C.ort_SessionOptionsAppendExecutionProvider_CUDA_V2(o.handle, cudaOpts)))
+		checkStatus(api.sessionOptionsAppendExecutionProvider_CUDA_V2(o.handle, cudaOpts)))
 }
 
 func (o *SessionOptions) appendTensorRT(opts map[string]string) error {
-	var trtOpts *C.OrtTensorRTProviderOptionsV2
-	if err := checkStatus(C.ort_CreateTensorRTProviderOptions(&trtOpts)); err != nil {
+	var trtOpts ortTensorRTProviderOptionsV2
+	if err := checkStatus(api.createTensorRTProviderOptions(unsafe.Pointer(&trtOpts))); err != nil {
 		return wrapErr("create tensorrt options", err)
 	}
-	defer C.ort_ReleaseTensorRTProviderOptions(trtOpts)
+	defer api.releaseTensorRTProviderOptions(trtOpts)
 
 	if len(opts) > 0 {
-		keys, values := sortedKV(opts)
-		defer freeStringArrays(keys, values)
-		if err := checkStatus(C.ort_UpdateTensorRTProviderOptions(
-			trtOpts, &keys[0], &values[0], C.size_t(len(opts)))); err != nil {
+		keys, values, hold := sortedKV(opts)
+		defer func() { runtime.KeepAlive(hold) }()
+		if err := checkStatus(api.updateTensorRTProviderOptions(
+			trtOpts, unsafe.Pointer(unsafe.SliceData(keys)), unsafe.Pointer(unsafe.SliceData(values)), uintptr(len(opts)))); err != nil {
 			return wrapErr("update tensorrt options", err)
 		}
 	}
 
 	return wrapErr("append tensorrt provider",
-		checkStatus(C.ort_SessionOptionsAppendExecutionProvider_TensorRT_V2(o.handle, trtOpts)))
+		checkStatus(api.sessionOptionsAppendExecutionProvider_TensorRT_V2(o.handle, trtOpts)))
 }
 
 func (o *SessionOptions) appendGenericProvider(name string, opts map[string]string) error {
-	cName := C.CString(name)
-	defer C.free(unsafe.Pointer(cName))
+	cName, freeName := cString(name)
+	defer freeName()
 
 	if len(opts) == 0 {
 		return wrapErr("append provider",
-			checkStatus(C.ort_SessionOptionsAppendExecutionProvider(o.handle, cName, nil, nil, 0)))
+			checkStatus(api.sessionOptionsAppendExecutionProvider(o.handle, cName, nil, nil, 0)))
 	}
 
-	keys, values := sortedKV(opts)
-	defer freeStringArrays(keys, values)
+	keys, values, hold := sortedKV(opts)
+	defer func() { runtime.KeepAlive(hold) }()
 	return wrapErr("append provider",
-		checkStatus(C.ort_SessionOptionsAppendExecutionProvider(
-			o.handle, cName, &keys[0], &values[0], C.size_t(len(opts)))))
+		checkStatus(api.sessionOptionsAppendExecutionProvider(
+			o.handle, cName,
+			unsafe.Pointer(unsafe.SliceData(keys)), unsafe.Pointer(unsafe.SliceData(values)), uintptr(len(opts)))))
 }
 
-func sortedKV(m map[string]string) ([]*C.char, []*C.char) {
-	sorted := make([]string, 0, len(m))
-	for k := range m {
-		sorted = append(sorted, k)
-	}
-	sort.Strings(sorted)
+// sortedKV 返回按键排序的 C 字符串指针数组。hold 保持底层数据可达，
+// 调用方须在 C 调用返回后执行 runtime.KeepAlive(hold)。
+func sortedKV(m map[string]string) (keys, values []cCharPtr, hold [][]byte) {
+	sorted := slices.Sorted(maps.Keys(m))
 
-	keys := make([]*C.char, len(sorted))
-	values := make([]*C.char, len(sorted))
+	keys = make([]cCharPtr, len(sorted))
+	values = make([]cCharPtr, len(sorted))
+	hold = make([][]byte, 0, 2*len(sorted))
 	for i, k := range sorted {
-		keys[i] = C.CString(k)
-		values[i] = C.CString(m[k])
+		kb := append([]byte(k), 0)
+		vb := append([]byte(m[k]), 0)
+		hold = append(hold, kb, vb)
+		keys[i] = unsafe.Pointer(unsafe.SliceData(kb))
+		values[i] = unsafe.Pointer(unsafe.SliceData(vb))
 	}
-	return keys, values
-}
-
-func freeStringArrays(keys, values []*C.char) {
-	for i := range keys {
-		C.free(unsafe.Pointer(keys[i]))
-		C.free(unsafe.Pointer(values[i]))
-	}
+	return keys, values, hold
 }
 
 func validateStringMap(values map[string]string, context string) error {

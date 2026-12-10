@@ -4,41 +4,48 @@ package onnxruntime
 
 import (
 	"fmt"
-	"syscall"
-	"unsafe"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/windows"
 )
 
 func platformLibraryName() string {
 	return "onnxruntime.dll"
 }
 
-// libHandle is the platform handle for a loaded shared library.
-type libHandle *syscall.DLL
+type libHandle = windows.Handle
 
-// loadLibrary loads the shared library at path and resolves OrtGetApiBase.
-// On success the caller owns the returned handle and must pass it to
-// closeLibrary to unload the library.
-func loadLibrary(path string) (unsafe.Pointer, libHandle, error) {
+// loadLibrary 从 Windows 受信的 DLL 搜索目录加载库并解析 OrtGetApiBase。
+// 指定库路径时，Windows 也会在该库所在目录查找依赖项。
+func loadLibrary(path string) (uintptr, libHandle, error) {
 	if err := rejectNUL(path, "shared library path"); err != nil {
-		return nil, nil, err
+		return 0, 0, err
 	}
-	dll, err := syscall.LoadDLL(path)
+	flags := uintptr(windows.LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+	if strings.ContainsAny(path, `/\`) || filepath.VolumeName(path) != "" {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return 0, 0, fmt.Errorf("resolve shared library path %q: %w", path, err)
+		}
+		path = absolute
+		flags |= windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+	}
+	handle, err := windows.LoadLibraryEx(path, 0, flags)
 	if err != nil {
-		return nil, nil, fmt.Errorf("LoadDLL %s: %w", path, err)
+		return 0, 0, fmt.Errorf("LoadLibraryEx %s: %w", path, err)
 	}
 
-	proc, err := dll.FindProc("OrtGetApiBase")
+	sym, err := windows.GetProcAddress(handle, "OrtGetApiBase")
 	if err != nil {
-		_ = dll.Release()
-		return nil, nil, fmt.Errorf("FindProc OrtGetApiBase: %w", err)
+		closeLibrary(handle)
+		return 0, 0, fmt.Errorf("GetProcAddress OrtGetApiBase: %w", err)
 	}
-
-	return unsafe.Pointer(proc.Addr()), libHandle(dll), nil
+	return sym, handle, nil
 }
 
-// closeLibrary unloads a library previously returned by loadLibrary.
-func closeLibrary(h libHandle) {
-	if h != nil {
-		_ = (*syscall.DLL)(h).Release()
+func closeLibrary(handle libHandle) {
+	if handle != 0 {
+		_ = windows.FreeLibrary(handle)
 	}
 }

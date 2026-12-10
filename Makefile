@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 
 GO ?= go
-CGO_ENABLED ?= 1
+CGO_ENABLED ?= 0
 export CGO_ENABLED
 
 .PHONY: help fmt vet build test lint check

@@ -1,43 +1,54 @@
 package onnxruntime
 
-/*
-#include "cshim.h"
-#include <stdlib.h>
-*/
-import "C"
 import (
 	"context"
 	"fmt"
 	"math"
+	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"unsafe"
 )
 
-// IOInfo describes a single input or output of a model.
+// IOInfo 描述模型的一个输入或输出。
 type IOInfo struct {
 	Name     string
 	DataType TensorElementDataType
-	Shape    []int64 // dynamic dimensions are -1
+	Shape    []int64 // 动态维度用 -1 表示
 }
 
-// Session wraps an ORT inference session. It is safe for concurrent use:
-// multiple goroutines may call Run simultaneously.
+// cachedName 是可跨调用使用的 C 字符串。data 保持以 NUL 结尾的 Go 堆内存可达，
+// ptr 供 ORT 在调用期间读取。
+type cachedName struct {
+	data []byte
+	ptr  cCharPtr
+}
+
+func newCachedName(s string) cachedName {
+	data := append([]byte(s), 0)
+	return cachedName{data: data, ptr: unsafe.Pointer(unsafe.SliceData(data))}
+}
+
+// Session 封装一个 ORT 推理会话，支持多个 goroutine 并发调用 Run。
 type Session struct {
-	mu        sync.RWMutex
-	handle    *C.OrtSession
-	inputs    []IOInfo
-	outputs   []IOInfo
-	nameCache map[string]*C.char
-	closed    bool
+	mu           sync.RWMutex
+	handle       ortSession
+	inputs       []IOInfo
+	outputs      []IOInfo
+	nameCache    map[string]cachedName
+	bindings     int
+	initializers []*Tensor
+	modelBuffer  *pinnedBuffer
+	closed       bool
 }
 
-// NewSession creates a session from an ONNX model file.
-// If opts is nil, default options are used.
+// NewSession 从 ONNX 模型文件创建会话。opts 为 nil 时使用默认选项。
 func NewSession(modelPath string, opts *SessionOptions) (*Session, error) {
-	if err := checkInit(); err != nil {
+	if err := lockRuntime(); err != nil {
 		return nil, err
 	}
+	defer mu.RUnlock()
 
 	ownOpts, opts, err := ensureOpts(opts)
 	if err != nil {
@@ -56,22 +67,24 @@ func NewSession(modelPath string, opts *SessionOptions) (*Session, error) {
 	if err := opts.lockUsable("create session"); err != nil {
 		return nil, err
 	}
-	var handle *C.OrtSession
-	createErr := checkStatus(C.ort_CreateSession(env, cPath, opts.handle, &handle))
+	var handle ortSession
+	createErr := checkStatus(api.createSession(env, cPath, opts.handle, unsafe.Pointer(&handle)))
+	initializers := slices.Clone(opts.initializers)
 	opts.unlock()
 	if createErr != nil {
 		return nil, wrapErr("create session", createErr)
 	}
 
-	return finalizeSession(handle)
+	return finalizeSession(handle, initializers, nil)
 }
 
-// NewSessionFromBytes creates a session from an in-memory ONNX model.
-// If opts is nil, default options are used.
+// NewSessionFromBytes 从内存中的模型数据创建会话。opts 为 nil 时使用默认选项。
+// 启用直接访问模型字节后，模型数据须保持不变，直至会话及其绑定全部关闭。
 func NewSessionFromBytes(model []byte, opts *SessionOptions) (*Session, error) {
-	if err := checkInit(); err != nil {
+	if err := lockRuntime(); err != nil {
 		return nil, err
 	}
+	defer mu.RUnlock()
 	if len(model) == 0 {
 		return nil, fmt.Errorf("ort: create session: empty model data")
 	}
@@ -87,37 +100,46 @@ func NewSessionFromBytes(model []byte, opts *SessionOptions) (*Session, error) {
 	if err := opts.lockUsable("create session from bytes"); err != nil {
 		return nil, err
 	}
-	var handle *C.OrtSession
-	createErr := checkStatus(C.ort_CreateSessionFromArray(
-		env, unsafe.Pointer(&model[0]), C.size_t(len(model)), opts.handle, &handle))
+	modelPtr := unsafe.Pointer(unsafe.SliceData(model))
+	var buffer *pinnedBuffer
+	if opts.useModelBytes {
+		buffer = pinData(modelPtr)
+	}
+	var handle ortSession
+	createErr := checkStatus(api.createSessionFromArray(
+		env, modelPtr, uintptr(len(model)), opts.handle, unsafe.Pointer(&handle)))
+	runtime.KeepAlive(model)
+	initializers := slices.Clone(opts.initializers)
 	opts.unlock()
 	if createErr != nil {
+		if buffer != nil {
+			releaseBuffers([]*pinnedBuffer{buffer})
+		}
 		return nil, wrapErr("create session from bytes", createErr)
 	}
 
-	return finalizeSession(handle)
+	return finalizeSession(handle, initializers, buffer)
 }
 
-// Inputs returns metadata for all model inputs.
+// Inputs 返回模型所有输入的元数据。
 func (s *Session) Inputs() []IOInfo {
 	return copyIOInfo(s.inputs)
 }
 
-// Outputs returns metadata for all model outputs.
+// Outputs 返回模型所有输出的元数据。
 func (s *Session) Outputs() []IOInfo {
 	return copyIOInfo(s.outputs)
 }
 
-// Run executes inference. inputs maps input names to tensors. outputNames
-// lists which outputs to request; if nil, all outputs are returned.
-// The returned tensors must be closed by the caller.
+// Run 执行推理。inputs 将输入名映射到张量，outputNames 指定要获取的输出。
+// outputNames 为 nil 时返回全部输出张量，调用方须关闭返回的张量。
 //
-// Run is safe for concurrent use on the same session.
+// 同一个会话支持并发调用 Run。
 func (s *Session) Run(ctx context.Context, inputs map[string]*Tensor, outputNames []string) (map[string]*Tensor, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	if s.closed {
+	if s.handle == nil || s.closed {
 		return nil, fmt.Errorf("ort: run: session is closed")
 	}
 
@@ -139,12 +161,12 @@ func (s *Session) Run(ctx context.Context, inputs map[string]*Tensor, outputName
 	return s.runInner(ctx, inputs, outputNames, nil)
 }
 
-// RunWithOptions executes inference with explicit run options.
+// RunWithOptions 使用调用方提供的推理选项执行推理。
 func (s *Session) RunWithOptions(ctx context.Context, opts *RunOptions, inputs map[string]*Tensor, outputNames []string) (map[string]*Tensor, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	if s.closed {
+	if s.handle == nil || s.closed {
 		return nil, fmt.Errorf("ort: run: session is closed")
 	}
 
@@ -169,34 +191,30 @@ func (s *Session) RunWithOptions(ctx context.Context, opts *RunOptions, inputs m
 func (s *Session) runInner(ctx context.Context, inputs map[string]*Tensor, outputNames []string, opts *RunOptions) (map[string]*Tensor, error) {
 	nInputs := len(inputs)
 	nOutputs := len(outputNames)
-	cInputNames := make([]*C.char, nInputs)
-	cInputValues := make([]*C.OrtValue, nInputs)
-	var tempNames []*C.char
-	defer func() {
-		for _, cs := range tempNames {
-			C.free(unsafe.Pointer(cs))
-		}
-	}()
+	cInputNames := make([]cCharPtr, nInputs)
+	cInputValues := make([]ortValue, nInputs)
+	var tempHolds [][]byte
+	defer func() { runtime.KeepAlive(tempHolds) }()
 	i := 0
 	for name, tensor := range inputs {
 		if err := rejectNUL(name, "run input name"); err != nil {
 			return nil, err
 		}
-		if tensor == nil || tensor.closed || tensor.value == nil {
+		if tensor == nil || tensor.value == nil {
 			return nil, fmt.Errorf("ort: run: input %q: tensor is nil or closed", name)
 		}
 		if cached, ok := s.nameCache[name]; ok {
-			cInputNames[i] = cached
+			cInputNames[i] = cached.ptr
 		} else {
-			cs := C.CString(name)
-			cInputNames[i] = cs
-			tempNames = append(tempNames, cs)
+			temp := newCachedName(name)
+			tempHolds = append(tempHolds, temp.data)
+			cInputNames[i] = temp.ptr
 		}
 		cInputValues[i] = tensor.value
 		i++
 	}
 
-	cOutputNames := make([]*C.char, nOutputs)
+	cOutputNames := make([]cCharPtr, nOutputs)
 	seenOutputNames := make(map[string]struct{}, nOutputs)
 	for i, name := range outputNames {
 		if err := rejectNUL(name, "run output name"); err != nil {
@@ -207,18 +225,28 @@ func (s *Session) runInner(ctx context.Context, inputs map[string]*Tensor, outpu
 		}
 		seenOutputNames[name] = struct{}{}
 		if cached, ok := s.nameCache[name]; ok {
-			cOutputNames[i] = cached
+			cOutputNames[i] = cached.ptr
 		} else {
-			cs := C.CString(name)
-			cOutputNames[i] = cs
-			tempNames = append(tempNames, cs)
+			temp := newCachedName(name)
+			tempHolds = append(tempHolds, temp.data)
+			cOutputNames[i] = temp.ptr
 		}
 	}
 
-	cOutputValues := make([]*C.OrtValue, nOutputs)
+	cOutputValues := make([]ortValue, nOutputs)
 
-	var runOpts *C.OrtRunOptions
+	var runOpts ortRunOptions
 	if opts != nil {
+		if ctx.Done() != nil {
+			opts.runMu.Lock()
+			defer opts.runMu.Unlock()
+		} else {
+			opts.runMu.RLock()
+			defer opts.runMu.RUnlock()
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := opts.lockUsable("run"); err != nil {
 			return nil, err
 		}
@@ -226,66 +254,59 @@ func (s *Session) runInner(ctx context.Context, inputs map[string]*Tensor, outpu
 		runOpts = opts.handle
 	}
 
-	// Cancellation is delivered to ORT by setting the terminate flag on the run
-	// options, so a cancellable context needs run options even when the caller
-	// supplied none.
+	// 取消通过推理选项的终止标志传给 ORT。上下文可取消且调用方未提供选项时，
+	// 这里会创建推理选项。
 	if ctx.Done() != nil {
 		callerOpts := opts != nil
 		if !callerOpts {
-			if err := checkStatus(C.ort_CreateRunOptions(&runOpts)); err != nil {
+			if err := checkStatus(api.createRunOptions(unsafe.Pointer(&runOpts))); err != nil {
 				return nil, wrapErr("create run options", err)
 			}
-			// Registered before the watcher's stop-and-join defer: defers run LIFO,
-			// so the watcher is joined before these run options are released and can
-			// never touch freed memory.
-			defer C.ort_ReleaseRunOptions(runOpts)
+			// defer 按注册的逆序执行。先注册选项释放，确保取消回调停止或完成后才释放。
+			defer api.releaseRunOptions(runOpts)
 		}
 
 		var terminated atomic.Bool
-		stopWatcher := make(chan struct{})
 		watcherDone := make(chan struct{})
-		done := ctx.Done()
-		go func() {
+		stopWatcher := context.AfterFunc(ctx, func() {
 			defer close(watcherDone)
-			select {
-			case <-done:
-				// A failed terminate can only mean cancellation goes unnoticed;
-				// the run's own result is reported instead.
-				_ = checkStatus(C.ort_RunOptionsSetTerminate(runOpts))
-				terminated.Store(true)
-			case <-stopWatcher:
-			}
-		}()
+			terminated.Store(checkStatus(api.runOptionsSetTerminate(runOpts)) == nil)
+		})
 		defer func() {
-			close(stopWatcher)
-			<-watcherDone
-			// The terminate flag is sticky: left set, it would abort the caller's
-			// next run with these options.
+			if !stopWatcher() {
+				<-watcherDone
+			}
+			// 终止标志会持续生效，须恢复原状态，以免中止复用这些选项的下一次推理。
 			if callerOpts && terminated.Load() {
 				opts.restoreTerminate(runOpts)
 			}
 		}()
 	}
 
-	var inNamesPtr **C.char
-	var inValuesPtr **C.OrtValue
+	var inNamesPtr cCharPtrPtr
+	var inValuesPtr unsafe.Pointer
 	if nInputs > 0 {
-		inNamesPtr = &cInputNames[0]
-		inValuesPtr = &cInputValues[0]
+		inNamesPtr = unsafe.Pointer(unsafe.SliceData(cInputNames))
+		inValuesPtr = unsafe.Pointer(unsafe.SliceData(cInputValues))
 	}
 
-	err := checkStatus(C.ort_Run(
+	err := checkStatus(api.run(
 		s.handle, runOpts,
 		inNamesPtr,
-		inValuesPtr, C.size_t(nInputs),
-		&cOutputNames[0], C.size_t(nOutputs),
-		&cOutputValues[0],
+		inValuesPtr, uintptr(nInputs),
+		unsafe.Pointer(unsafe.SliceData(cOutputNames)), uintptr(nOutputs),
+		unsafe.Pointer(unsafe.SliceData(cOutputValues)),
 	))
+	// ORT 在调用期间读取名称数组并写入输出数组。这些数组须保持可达直到调用返回。
+	runtime.KeepAlive(cInputNames)
+	runtime.KeepAlive(inputs)
+	runtime.KeepAlive(cOutputNames)
+	runtime.KeepAlive(cOutputValues)
 
 	if err != nil {
 		for _, v := range cOutputValues {
 			if v != nil {
-				C.ort_ReleaseValue(v)
+				api.releaseValue(v)
 			}
 		}
 		if ctx.Err() != nil {
@@ -300,7 +321,7 @@ func (s *Session) runInner(ctx context.Context, inputs map[string]*Tensor, outpu
 		if err != nil {
 			for _, v := range cOutputValues[i:] {
 				if v != nil {
-					C.ort_ReleaseValue(v)
+					api.releaseValue(v)
 				}
 			}
 			for _, existing := range result {
@@ -308,37 +329,51 @@ func (s *Session) runInner(ctx context.Context, inputs map[string]*Tensor, outpu
 			}
 			return nil, wrapErr("wrap output "+name, err)
 		}
+		t.buffers = s.retainModelBuffers(t.buffers)
+		for _, input := range inputs {
+			t.buffers = retainBuffers(t.buffers, input.buffers)
+		}
 		result[name] = t
 	}
 
 	return result, nil
 }
 
-// EndProfiling ends profiling and returns the profile file path.
+// retainModelBuffers 保持原生输出可能引用的模型缓冲区有效。
+func (s *Session) retainModelBuffers(dst []*pinnedBuffer) []*pinnedBuffer {
+	if s.modelBuffer != nil {
+		dst = retainBuffers(dst, []*pinnedBuffer{s.modelBuffer})
+	}
+	for _, value := range s.initializers {
+		dst = retainBuffers(dst, value.buffers)
+	}
+	return dst
+}
+
+// EndProfiling 结束性能分析并返回分析文件的路径。
 func (s *Session) EndProfiling() (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	if s.closed {
+	if s.handle == nil || s.closed {
 		return "", fmt.Errorf("ort: end profiling: session is closed")
 	}
 
-	var allocator *C.OrtAllocator
-	if err := checkStatus(C.ort_GetAllocatorWithDefaultOptions(&allocator)); err != nil {
+	var allocator ortAllocator
+	if err := checkStatus(api.getAllocatorWithDefaultOptions(unsafe.Pointer(&allocator))); err != nil {
 		return "", wrapErr("get allocator", err)
 	}
 
-	var cPath *C.char
-	if err := checkStatus(C.ort_SessionEndProfiling(s.handle, allocator, &cPath)); err != nil {
+	var cPath cCharPtr
+	if err := checkStatus(api.sessionEndProfiling(s.handle, allocator, unsafe.Pointer(&cPath))); err != nil {
 		return "", wrapErr("end profiling", err)
 	}
-	path := C.GoString(cPath)
-	C.ort_AllocatorFree(allocator, unsafe.Pointer(cPath))
+	path := goString(cPath)
+	freeAllocated(allocator, cPath)
 	return path, nil
 }
 
-// Close releases the session. It is idempotent. Close waits for any
-// in-flight Run calls to complete.
+// Close 关闭会话并等待正在执行的 Run 调用结束，可重复调用。
 func (s *Session) Close() error {
 	if s == nil {
 		return nil
@@ -346,18 +381,28 @@ func (s *Session) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.closed {
+	if s.handle == nil || s.closed {
 		return nil
 	}
 	s.closed = true
-	for _, cs := range s.nameCache {
-		C.free(unsafe.Pointer(cs))
-	}
 	s.nameCache = nil
-	C.ort_ReleaseSession(s.handle)
-	s.handle = nil
-	sessionCount.Add(-1)
+	s.releaseIfUnused()
 	return nil
+}
+
+// 调用 releaseIfUnused 时须持有 s.mu。会话关闭后即停止接受新调用，
+// 仍存活的 I/O 绑定会保留原生会话句柄，以便完成清理。
+func (s *Session) releaseIfUnused() {
+	if s.closed && s.bindings == 0 && s.handle != nil {
+		api.releaseSession(s.handle)
+		s.handle = nil
+		s.initializers = nil
+		if s.modelBuffer != nil {
+			releaseBuffers([]*pinnedBuffer{s.modelBuffer})
+			s.modelBuffer = nil
+		}
+		sessionCount.Add(-1)
+	}
 }
 
 func ensureOpts(opts *SessionOptions) (bool, *SessionOptions, error) {
@@ -371,124 +416,135 @@ func ensureOpts(opts *SessionOptions) (bool, *SessionOptions, error) {
 	return true, o, nil
 }
 
-func finalizeSession(handle *C.OrtSession) (*Session, error) {
+func finalizeSession(handle ortSession, initializers []*Tensor, buffer *pinnedBuffer) (*Session, error) {
+	// Session 接管资源前，若读取元数据失败，须先释放原生句柄，再解除对模型缓冲区的固定。
+	var success bool
+	defer func() {
+		if !success {
+			api.releaseSession(handle)
+			if buffer != nil {
+				releaseBuffers([]*pinnedBuffer{buffer})
+			}
+		}
+	}()
 	inputs, err := introspectIO(handle, true)
 	if err != nil {
-		C.ort_ReleaseSession(handle)
 		return nil, err
 	}
 
 	outputs, err := introspectIO(handle, false)
 	if err != nil {
-		C.ort_ReleaseSession(handle)
 		return nil, err
 	}
 
-	cache := make(map[string]*C.char, len(inputs)+len(outputs))
+	cache := make(map[string]cachedName, len(inputs)+len(outputs))
 	for _, info := range inputs {
-		cache[info.Name] = C.CString(info.Name)
+		cache[info.Name] = newCachedName(info.Name)
 	}
 	for _, info := range outputs {
 		if _, ok := cache[info.Name]; !ok {
-			cache[info.Name] = C.CString(info.Name)
+			cache[info.Name] = newCachedName(info.Name)
 		}
 	}
 
+	success = true
 	sessionCount.Add(1)
 	return &Session{
-		handle:    handle,
-		inputs:    inputs,
-		outputs:   outputs,
-		nameCache: cache,
+		handle:       handle,
+		inputs:       inputs,
+		outputs:      outputs,
+		nameCache:    cache,
+		initializers: initializers,
+		modelBuffer:  buffer,
 	}, nil
 }
 
-func introspectIO(session *C.OrtSession, isInput bool) ([]IOInfo, error) {
-	var count C.size_t
+func introspectIO(session ortSession, isInput bool) ([]IOInfo, error) {
+	var count uintptr
 	var err error
 	if isInput {
-		err = checkStatus(C.ort_SessionGetInputCount(session, &count))
+		err = checkStatus(api.sessionGetInputCount(session, unsafe.Pointer(&count)))
 	} else {
-		err = checkStatus(C.ort_SessionGetOutputCount(session, &count))
+		err = checkStatus(api.sessionGetOutputCount(session, unsafe.Pointer(&count)))
 	}
 	if err != nil {
 		return nil, wrapErr("get io count", err)
 	}
-	if uint64(count) > uint64(math.MaxInt)/uint64(unsafe.Sizeof(IOInfo{})) {
-		return nil, fmt.Errorf("ort: get io count: count %d exceeds addressable range", uint64(count))
+	if count > uintptr(math.MaxInt)/uintptr(unsafe.Sizeof(IOInfo{})) {
+		return nil, fmt.Errorf("ort: get io count: count %d exceeds addressable range", count)
 	}
 
-	var allocator *C.OrtAllocator
-	if err := checkStatus(C.ort_GetAllocatorWithDefaultOptions(&allocator)); err != nil {
+	var allocator ortAllocator
+	if err := checkStatus(api.getAllocatorWithDefaultOptions(unsafe.Pointer(&allocator))); err != nil {
 		return nil, wrapErr("get allocator", err)
 	}
 
 	infos := make([]IOInfo, int(count))
-	for i := C.size_t(0); i < count; i++ {
-		var cName *C.char
+	for i := uintptr(0); i < count; i++ {
+		var cName cCharPtr
 		if isInput {
-			err = checkStatus(C.ort_SessionGetInputName(session, i, allocator, &cName))
+			err = checkStatus(api.sessionGetInputName(session, i, allocator, unsafe.Pointer(&cName)))
 		} else {
-			err = checkStatus(C.ort_SessionGetOutputName(session, i, allocator, &cName))
+			err = checkStatus(api.sessionGetOutputName(session, i, allocator, unsafe.Pointer(&cName)))
 		}
 		if err != nil {
 			return nil, wrapErr("get io name", err)
 		}
-		infos[i].Name = C.GoString(cName)
-		C.ort_AllocatorFree(allocator, unsafe.Pointer(cName))
+		infos[i].Name = goString(cName)
+		freeAllocated(allocator, cName)
 
-		var typeInfo *C.OrtTypeInfo
+		var typeInfo ortTypeInfo
 		if isInput {
-			err = checkStatus(C.ort_SessionGetInputTypeInfo(session, i, &typeInfo))
+			err = checkStatus(api.sessionGetInputTypeInfo(session, i, unsafe.Pointer(&typeInfo)))
 		} else {
-			err = checkStatus(C.ort_SessionGetOutputTypeInfo(session, i, &typeInfo))
+			err = checkStatus(api.sessionGetOutputTypeInfo(session, i, unsafe.Pointer(&typeInfo)))
 		}
 		if err != nil {
 			return nil, wrapErr("get io type info", err)
 		}
 
-		var onnxType C.enum_ONNXType
-		if err := checkStatus(C.ort_GetOnnxTypeFromTypeInfo(typeInfo, &onnxType)); err != nil {
-			C.ort_ReleaseTypeInfo(typeInfo)
+		var onnxType int32
+		if err := checkStatus(api.getOnnxTypeFromTypeInfo(typeInfo, unsafe.Pointer(&onnxType))); err != nil {
+			api.releaseTypeInfo(typeInfo)
 			return nil, wrapErr("get onnx type", err)
 		}
 
-		if onnxType == C.ONNX_TYPE_TENSOR {
-			var tensorInfo *C.OrtTensorTypeAndShapeInfo
-			if err := checkStatus(C.ort_CastTypeInfoToTensorInfo(typeInfo, &tensorInfo)); err != nil {
-				C.ort_ReleaseTypeInfo(typeInfo)
+		if onnxType == onnxTypeTensor {
+			var tensorInfo ortTensorTypeAndShapeInfo
+			if err := checkStatus(api.castTypeInfoToTensorInfo(typeInfo, unsafe.Pointer(&tensorInfo))); err != nil {
+				api.releaseTypeInfo(typeInfo)
 				return nil, wrapErr("cast to tensor info", err)
 			}
 
-			var cDtype C.enum_ONNXTensorElementDataType
-			if err := checkStatus(C.ort_GetTensorElementType(tensorInfo, &cDtype)); err != nil {
-				C.ort_ReleaseTypeInfo(typeInfo)
+			var cDtype int32
+			if err := checkStatus(api.getTensorElementType(tensorInfo, unsafe.Pointer(&cDtype))); err != nil {
+				api.releaseTypeInfo(typeInfo)
 				return nil, wrapErr("get element type", err)
 			}
 			infos[i].DataType = TensorElementDataType(cDtype)
 
-			var ndims C.size_t
-			if err := checkStatus(C.ort_GetDimensionsCount(tensorInfo, &ndims)); err != nil {
-				C.ort_ReleaseTypeInfo(typeInfo)
+			var ndims uintptr
+			if err := checkStatus(api.getDimensionsCount(tensorInfo, unsafe.Pointer(&ndims))); err != nil {
+				api.releaseTypeInfo(typeInfo)
 				return nil, wrapErr("get dims count", err)
 			}
-			if uint64(ndims) > uint64(math.MaxInt/int(unsafe.Sizeof(int64(0)))) {
-				C.ort_ReleaseTypeInfo(typeInfo)
-				return nil, fmt.Errorf("ort: get dims: dimension count %d exceeds addressable range", uint64(ndims))
+			if ndims > uintptr(math.MaxInt/int(unsafe.Sizeof(int64(0)))) {
+				api.releaseTypeInfo(typeInfo)
+				return nil, fmt.Errorf("ort: get dims: dimension count %d exceeds addressable range", ndims)
 			}
 
 			shape := make([]int64, int(ndims))
 			if ndims > 0 {
-				if err := checkStatus(C.ort_GetDimensions(tensorInfo,
-					(*C.int64_t)(unsafe.Pointer(&shape[0])), ndims)); err != nil {
-					C.ort_ReleaseTypeInfo(typeInfo)
+				if err := checkStatus(api.getDimensions(tensorInfo,
+					unsafe.Pointer(unsafe.SliceData(shape)), ndims)); err != nil {
+					api.releaseTypeInfo(typeInfo)
 					return nil, wrapErr("get dims", err)
 				}
 			}
 			infos[i].Shape = shape
 		}
 
-		C.ort_ReleaseTypeInfo(typeInfo)
+		api.releaseTypeInfo(typeInfo)
 	}
 
 	return infos, nil

@@ -21,9 +21,9 @@
 ## 仓库地图
 
 ```text
-cmd/face-server   人脸/活体/动作/比对/OCR HTTP API（CGO）
+cmd/face-server   人脸/活体/动作/比对/OCR HTTP API（purego 调 ORT）
 cmd/a2a-server    A2A v1.0（JSON-RPC + HTTP+JSON）
-cmd/udpay         UDPay 适配层入口（CGO + Postgres）
+cmd/udpay         UDPay 适配层入口（purego + Postgres）
 cmd/demo          批量 OCR CLI
 cmd/a2a-client    A2A 客户端
 internal/core/face     ONNX 人脸核心
@@ -42,8 +42,8 @@ docs/             文档体系
 ## 常用命令
 
 ```bash
-CGO_ENABLED=1 go build ./...
-CGO_ENABLED=1 go test ./internal/core/ocr ./internal/adapter/udpay
+CGO_ENABLED=0 go build ./...
+CGO_ENABLED=0 go test ./internal/core/ocr ./internal/adapter/udpay
 gofmt -w cmd internal
 
 ./scripts/start_server.sh   # 18499
@@ -56,7 +56,7 @@ gofmt -w cmd internal
 
 ```bash
 UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmode=disable" \
-  CGO_ENABLED=1 go test ./internal/adapter/udpay -run TestUdpayIntegrationFlow -v
+  CGO_ENABLED=0 go test ./internal/adapter/udpay -run TestUdpayIntegrationFlow -v
 ```
 
 ## 架构规则
@@ -110,6 +110,9 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 ## 完成标准
 
 - 代码可编译，相关测试通过；
+- 改动 ONNX 绑定层（`third_party/microsoft-onnxruntime-go`）时：
+  `CGO_ENABLED=0` 与 `CGO_ENABLED=1` 两种模式都必须通过构建与测试，
+  且 `TestAPIBindingsMatchHeader`（OrtApi 契约测试）必须在改动后保持绿色；
 - 文档（README / docs 流程 / 功能清单）与实际行为一致；
 - 已知限制和未验证项在交付说明中写明；
 - 不引入未授权的业务语义或对外契约变更。

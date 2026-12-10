@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"path/filepath"
 )
 
 const (
@@ -18,6 +17,7 @@ const (
 // Config configures the face engine.
 type Config struct {
 	ModelDir           string
+	SkipModelCheck     bool // local face-server development only
 	DetectionThreshold float64
 	NMSThreshold       float64
 	AnalysisThreshold  float64
@@ -45,16 +45,16 @@ type Engine struct {
 
 // New loads the three models.
 func New(cfg Config) (*Engine, error) {
-	det, err := loadModel(filepath.Join(cfg.ModelDir, "face_detection_yunet_2023mar.onnx"), yunetInputSize)
+	det, err := loadModel(cfg, yunetModel)
 	if err != nil {
 		return nil, fmt.Errorf("load yunet: %w", err)
 	}
-	rec, err := loadModel(filepath.Join(cfg.ModelDir, "face_recognition_sface_2021dec.onnx"), 112)
+	rec, err := loadModel(cfg, sfaceModel)
 	if err != nil {
 		det.close()
 		return nil, fmt.Errorf("load sface: %w", err)
 	}
-	fas, err := loadModel(filepath.Join(cfg.ModelDir, "2.7_80x80_MiniFASNetV2.onnx"), fasInputSize)
+	fas, err := loadModel(cfg, miniFASModel)
 	if err != nil {
 		det.close()
 		rec.close()
@@ -106,7 +106,9 @@ func (e *Engine) Extract(data []byte) ([]float32, []FaceBox, error) {
 		return nil, boxes, err
 	}
 	feat := out[0].Float32
-	l2Normalize(feat)
+	if !l2Normalize(feat) {
+		return nil, boxes, fmt.Errorf("SFace 输出无效的人脸特征")
+	}
 	return feat, boxes, nil
 }
 
@@ -118,8 +120,7 @@ func (e *Engine) ExtractLargest(frames [][]byte) ([]float32, error) {
 	for _, frame := range frames {
 		feat, boxes, err := e.Extract(frame)
 		if err != nil {
-			var ferr *Error
-			if errors.As(err, &ferr) && ferr.Code == CodeNoFace {
+			if ferr, ok := errors.AsType[*Error](err); ok && ferr.Code == CodeNoFace {
 				continue
 			}
 			return nil, err
@@ -235,58 +236,6 @@ func (e *Engine) Analyze(frames [][]byte) ([]FrameMetric, error) {
 		out = append(out, metricsOf(*box))
 	}
 	return out, nil
-}
-
-// execModel keeps the fixed input shape and output index.
-type execModel struct {
-	session  *Session
-	input    string
-	outputs  []string
-	outIndex map[string]int
-	shape    []int64
-}
-
-func loadModel(path string, fixedSize int) (*execModel, error) {
-	session, err := Open(path)
-	if err != nil {
-		return nil, err
-	}
-	input, err := session.SingleFloatInput()
-	if err != nil {
-		_ = session.Close()
-		return nil, err
-	}
-	dims := input.Shape
-	for i, dim := range dims {
-		if dim < 0 {
-			dims[i] = 1
-		}
-	}
-	if len(dims) == 4 && dims[3] != int64(fixedSize) {
-		dims[2], dims[3] = int64(fixedSize), int64(fixedSize)
-	}
-	metadata := session.Outputs()
-	names := make([]string, len(metadata))
-	index := make(map[string]int, len(metadata))
-	for i, output := range metadata {
-		names[i], index[output.Name] = output.Name, i
-	}
-	return &execModel{session: session, input: input.Name, outputs: names, outIndex: index, shape: dims}, nil
-}
-
-func (m *execModel) run(input []float32) ([]Output, error) {
-	return m.session.Run(m.outputs, Input{Name: m.input, Shape: m.shape, Float32: input})
-}
-
-func (m *execModel) get(outs []Output, name string) []float32 {
-	if i, ok := m.outIndex[name]; ok {
-		return outs[i].Float32
-	}
-	return nil
-}
-
-func (m *execModel) close() {
-	_ = m.session.Close()
 }
 
 // detect runs YuNet letterbox inference, decoding and NMS.
@@ -428,16 +377,17 @@ func argmax(values []float64) int {
 	return idx
 }
 
-func l2Normalize(vector []float32) {
+func l2Normalize(vector []float32) bool {
 	norm := 0.0
 	for _, v := range vector {
 		norm += float64(v) * float64(v)
 	}
 	norm = math.Sqrt(norm)
-	if norm <= 0 {
-		return
+	if norm == 0 || math.IsNaN(norm) || math.IsInf(norm, 0) {
+		return false
 	}
 	for i := range vector {
 		vector[i] = float32(float64(vector[i]) / norm)
 	}
+	return true
 }

@@ -317,8 +317,7 @@ func TestNewIOBindingNilSession(t *testing.T) {
 	}
 }
 
-// A binding outlives its session only as a dangling reference: every call must
-// report an error rather than hand a released OrtSession to ORT.
+// 会话关闭后，绑定仍持有原生句柄以便清理。后续需要会话的绑定操作须返回错误。
 func TestIOBindingAfterSessionClosed(t *testing.T) {
 	sess, err := NewSession(testdataPath("add_f32.onnx"), nil)
 	if err != nil {
@@ -364,12 +363,12 @@ func TestIOBindingAfterSessionClosed(t *testing.T) {
 		t.Error("expected error getting output values on closed session")
 	}
 
-	// No-ops, must not reach the C API.
+	// 清理操作应直接返回，不调用 C API。
 	binding.ClearInputs()
 	binding.ClearOutputs()
 }
 
-// Same, but with inputs and outputs already bound before the session is closed.
+// 覆盖关闭会话前已绑定输入和输出的情况。
 func TestIOBindingRunAfterSessionClosed(t *testing.T) {
 	sess, err := NewSession(testdataPath("add_f32.onnx"), nil)
 	if err != nil {

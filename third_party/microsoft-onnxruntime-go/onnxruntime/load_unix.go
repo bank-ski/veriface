@@ -2,33 +2,11 @@
 
 package onnxruntime
 
-/*
-#cgo LDFLAGS: -ldl
-#include <dlfcn.h>
-#include <stdlib.h>
-#include "cshim.h"
-
-static void *ort_dlopen(const char *path) {
-    return dlopen(path, RTLD_NOW | RTLD_LOCAL);
-}
-
-static void *ort_dlsym(void *handle, const char *symbol) {
-    return dlsym(handle, symbol);
-}
-
-static void ort_dlclose(void *handle) {
-    dlclose(handle);
-}
-
-static const char *ort_dlerror(void) {
-    return dlerror();
-}
-*/
-import "C"
 import (
 	"fmt"
 	"runtime"
-	"unsafe"
+
+	"github.com/ebitengine/purego"
 )
 
 func platformLibraryName() string {
@@ -38,41 +16,30 @@ func platformLibraryName() string {
 	return "libonnxruntime.so"
 }
 
-// libHandle is the platform handle for a loaded shared library.
-type libHandle unsafe.Pointer
+// libHandle 表示已加载共享库的平台句柄。
+type libHandle uintptr
 
-// loadLibrary loads the shared library at path and resolves OrtGetApiBase.
-// On success the caller owns the returned handle and must pass it to
-// closeLibrary to unload the library.
-func loadLibrary(path string) (unsafe.Pointer, libHandle, error) {
+// loadLibrary 从指定路径加载共享库并解析 OrtGetApiBase。
+// 加载成功后，句柄由调用方持有，卸载时须调用 closeLibrary。
+func loadLibrary(path string) (uintptr, libHandle, error) {
 	if err := rejectNUL(path, "shared library path"); err != nil {
-		return nil, nil, err
+		return 0, 0, err
 	}
-	cpath := C.CString(path)
-	defer C.free(unsafe.Pointer(cpath))
-
-	handle := C.ort_dlopen(cpath)
-	if handle == nil {
-		errMsg := C.GoString(C.ort_dlerror())
-		return nil, nil, fmt.Errorf("dlopen %s: %s", path, errMsg)
+	handle, err := purego.Dlopen(path, purego.RTLD_NOW|purego.RTLD_LOCAL)
+	if err != nil {
+		return 0, 0, fmt.Errorf("dlopen %s: %w", path, err)
 	}
-
-	sym := C.CString("OrtGetApiBase")
-	defer C.free(unsafe.Pointer(sym))
-
-	fn := C.ort_dlsym(handle, sym)
-	if fn == nil {
-		errMsg := C.GoString(C.ort_dlerror())
-		C.ort_dlclose(handle)
-		return nil, nil, fmt.Errorf("dlsym OrtGetApiBase: %s", errMsg)
+	sym, err := purego.Dlsym(handle, "OrtGetApiBase")
+	if err != nil {
+		_ = purego.Dlclose(handle)
+		return 0, 0, fmt.Errorf("dlsym OrtGetApiBase: %s: %w", path, err)
 	}
-
-	return fn, libHandle(handle), nil
+	return sym, libHandle(handle), nil
 }
 
-// closeLibrary unloads a library previously returned by loadLibrary.
+// closeLibrary 卸载 loadLibrary 加载的共享库。
 func closeLibrary(h libHandle) {
-	if h != nil {
-		C.ort_dlclose(unsafe.Pointer(h))
+	if h != 0 {
+		_ = purego.Dlclose(uintptr(h))
 	}
 }

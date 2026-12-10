@@ -89,7 +89,7 @@ func TestQwen3EmbeddingInference(t *testing.T) {
 	defer sess.Close()
 
 	seqLen := int64(5)
-	tokenIDs := []int64{151644, 8948, 198, 2610, 525} // <|im_start|> system \n You are
+	tokenIDs := []int64{151644, 8948, 198, 2610, 525} // 对应的分词文本为 <|im_start|> system \n You are
 	attentionMask := make([]int64, seqLen)
 	positionIDs := make([]int64, seqLen)
 	for i := int64(0); i < seqLen; i++ {

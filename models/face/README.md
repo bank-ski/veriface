@@ -21,8 +21,8 @@
 0cbe5caec95c31de9d2ef845cb85407d76aecd1b6a2c0e343f7d35306bfbccb8  2.7_80x80_MiniFASNetV2.onnx
 ```
 
-- `cmd/face-server` 启动时校验上述摘要（`-skip-model-check` 可跳过）；
-- `cmd/udpay` 通过 `FACE_MODEL_DIR` 加载同一组模型文件。
+- `face-server` 和 `udpay` 启动时通过同一个核心引擎校验上述摘要，校验通过后加载模型；
+- `face-server` 本地调试可使用 `-skip-model-check`，模型输入输出仍须符合引擎契约。
 
 ## 许可与替换
 

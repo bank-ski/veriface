@@ -1,10 +1,5 @@
 package onnxruntime
 
-/*
-#include "cshim.h"
-#include <stdlib.h>
-*/
-import "C"
 import (
 	"fmt"
 	"math"
@@ -29,7 +24,7 @@ const (
 )
 
 type MemoryInfo struct {
-	handle *C.OrtMemoryInfo
+	handle ortMemoryInfo
 	mu     sync.RWMutex
 }
 
@@ -37,8 +32,8 @@ func NewCPUMemoryInfo() (*MemoryInfo, error) {
 	if err := checkInit(); err != nil {
 		return nil, err
 	}
-	var info *C.OrtMemoryInfo
-	if err := checkStatus(C.ort_CreateCpuMemoryInfo(C.OrtDeviceAllocator, C.OrtMemTypeDefault, &info)); err != nil {
+	var info ortMemoryInfo
+	if err := checkStatus(api.createCpuMemoryInfo(ortDeviceAllocator, ortMemTypeDefault, unsafe.Pointer(&info))); err != nil {
 		return nil, wrapErr("create cpu memory info", err)
 	}
 	return &MemoryInfo{handle: info}, nil
@@ -60,15 +55,15 @@ func NewMemoryInfo(name string, allocatorType AllocatorType, id int, memType Mem
 	if err := rejectNUL(name, "memory info name"); err != nil {
 		return nil, err
 	}
-	cName := C.CString(name)
-	defer C.free(unsafe.Pointer(cName))
-	var info *C.OrtMemoryInfo
-	if err := checkStatus(C.ort_CreateMemoryInfo(
+	cName, freeName := cString(name)
+	defer freeName()
+	var info ortMemoryInfo
+	if err := checkStatus(api.createMemoryInfo(
 		cName,
-		C.enum_OrtAllocatorType(allocatorType),
-		C.int(id),
-		C.enum_OrtMemType(memType),
-		&info,
+		int32(allocatorType),
+		int32(id),
+		int32(memType),
+		unsafe.Pointer(&info),
 	)); err != nil {
 		return nil, wrapErr("create memory info", err)
 	}
@@ -82,7 +77,7 @@ func (m *MemoryInfo) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.handle != nil {
-		C.ort_ReleaseMemoryInfo(m.handle)
+		api.releaseMemoryInfo(m.handle)
 		m.handle = nil
 	}
 	return nil
@@ -102,8 +97,10 @@ func (m *MemoryInfo) lockUsable() error {
 
 type IOBinding struct {
 	mu      sync.Mutex
-	handle  *C.OrtIoBinding
+	handle  ortIoBinding
 	session *Session
+	inputs  map[string][]*pinnedBuffer
+	outputs map[string][]*pinnedBuffer
 }
 
 func NewIOBinding(session *Session) (*IOBinding, error) {
@@ -113,25 +110,28 @@ func NewIOBinding(session *Session) (*IOBinding, error) {
 	if session == nil {
 		return nil, fmt.Errorf("ort: create io binding: session is nil")
 	}
-	session.mu.RLock()
-	defer session.mu.RUnlock()
-	if session.closed {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed || session.handle == nil {
 		return nil, fmt.Errorf("ort: create io binding: session is closed")
 	}
-	var binding *C.OrtIoBinding
-	if err := checkStatus(C.ort_CreateIoBinding(session.handle, &binding)); err != nil {
+	var binding ortIoBinding
+	if err := checkStatus(api.createIoBinding(session.handle, unsafe.Pointer(&binding))); err != nil {
 		return nil, wrapErr("create io binding", err)
 	}
-	return &IOBinding{handle: binding, session: session}, nil
+	session.bindings++
+	return &IOBinding{
+		handle:  binding,
+		session: session,
+		inputs:  make(map[string][]*pinnedBuffer),
+		outputs: make(map[string][]*pinnedBuffer),
+	}, nil
 }
 
-// lockSession acquires the session read lock and verifies that both the binding
-// and its session are still usable. The underlying OrtIoBinding holds a
-// reference to the session, so the lock must be held for the duration of any C
-// call made through the binding: a concurrent Session.Close would otherwise
-// leave that reference dangling.
+// lockSession 持有绑定锁和会话读锁，并检查两者是否仍可用。
+// 通过绑定发起 C 调用期间须保持加锁，防止 Session.Close 并发关闭会话。
 //
-// On success the caller must call unlockSession. On error no lock is held.
+// 成功后调用方须调用 unlockSession。返回错误时已释放锁。
 func (b *IOBinding) lockSession(op string) (*Session, error) {
 	if b == nil {
 		return nil, fmt.Errorf("ort: %s: io binding is closed", op)
@@ -169,9 +169,14 @@ func (b *IOBinding) BindInput(name string, value *Tensor) error {
 	if err := value.checkUsable("bind input"); err != nil {
 		return err
 	}
-	cName := C.CString(name)
-	defer C.free(unsafe.Pointer(cName))
-	return wrapErr("bind input", checkStatus(C.ort_BindInput(b.handle, cName, value.value)))
+	cName, freeName := cString(name)
+	defer freeName()
+	if err := checkStatus(api.bindInput(b.handle, cName, value.value)); err != nil {
+		return wrapErr("bind input", err)
+	}
+	releaseBuffers(b.inputs[name])
+	b.inputs[name] = retainBuffers(nil, value.buffers)
+	return nil
 }
 
 func (b *IOBinding) BindOutput(name string, value *Tensor) error {
@@ -187,9 +192,14 @@ func (b *IOBinding) BindOutput(name string, value *Tensor) error {
 	if err := value.checkUsable("bind output"); err != nil {
 		return err
 	}
-	cName := C.CString(name)
-	defer C.free(unsafe.Pointer(cName))
-	return wrapErr("bind output", checkStatus(C.ort_BindOutput(b.handle, cName, value.value)))
+	cName, freeName := cString(name)
+	defer freeName()
+	if err := checkStatus(api.bindOutput(b.handle, cName, value.value)); err != nil {
+		return wrapErr("bind output", err)
+	}
+	releaseBuffers(b.outputs[name])
+	b.outputs[name] = retainBuffers(nil, value.buffers)
+	return nil
 }
 
 func (b *IOBinding) BindOutputToDevice(name string, memInfo *MemoryInfo) error {
@@ -206,9 +216,14 @@ func (b *IOBinding) BindOutputToDevice(name string, memInfo *MemoryInfo) error {
 		return fmt.Errorf("ort: bind output to device: %w", err)
 	}
 	defer memInfo.mu.RUnlock()
-	cName := C.CString(name)
-	defer C.free(unsafe.Pointer(cName))
-	return wrapErr("bind output to device", checkStatus(C.ort_BindOutputToDevice(b.handle, cName, memInfo.handle)))
+	cName, freeName := cString(name)
+	defer freeName()
+	if err := checkStatus(api.bindOutputToDevice(b.handle, cName, memInfo.handle)); err != nil {
+		return wrapErr("bind output to device", err)
+	}
+	releaseBuffers(b.outputs[name])
+	delete(b.outputs, name)
+	return nil
 }
 
 func (b *IOBinding) Run(opts *RunOptions) error {
@@ -218,15 +233,17 @@ func (b *IOBinding) Run(opts *RunOptions) error {
 	}
 	defer b.unlockSession(s)
 
-	var runOpts *C.OrtRunOptions
+	var runOpts ortRunOptions
 	if opts != nil {
+		opts.runMu.RLock()
+		defer opts.runMu.RUnlock()
 		if err := opts.lockUsable("run with binding"); err != nil {
 			return err
 		}
 		defer opts.unlock()
 		runOpts = opts.handle
 	}
-	return wrapErr("run with binding", checkStatus(C.ort_RunWithBinding(s.handle, runOpts, b.handle)))
+	return wrapErr("run with binding", checkStatus(api.runWithBinding(s.handle, runOpts, b.handle)))
 }
 
 func (b *IOBinding) OutputNames() ([]string, error) {
@@ -236,43 +253,43 @@ func (b *IOBinding) OutputNames() ([]string, error) {
 	}
 	defer b.unlockSession(s)
 
-	var allocator *C.OrtAllocator
-	if err := checkStatus(C.ort_GetAllocatorWithDefaultOptions(&allocator)); err != nil {
+	var allocator ortAllocator
+	if err := checkStatus(api.getAllocatorWithDefaultOptions(unsafe.Pointer(&allocator))); err != nil {
 		return nil, wrapErr("get allocator", err)
 	}
 
-	var buffer *C.char
-	var lengths *C.size_t
-	var count C.size_t
-	if err := checkStatus(C.ort_GetBoundOutputNames(b.handle, allocator, &buffer, &lengths, &count)); err != nil {
+	var buffer cCharPtr
+	var lengthsPtr unsafe.Pointer
+	var count uintptr
+	if err := checkStatus(api.getBoundOutputNames(b.handle, allocator, unsafe.Pointer(&buffer), unsafe.Pointer(&lengthsPtr), unsafe.Pointer(&count))); err != nil {
 		return nil, wrapErr("get bound output names", err)
 	}
 	defer func() {
 		if buffer != nil {
-			C.ort_AllocatorFree(allocator, unsafe.Pointer(buffer))
+			freeAllocated(allocator, buffer)
 		}
 	}()
 	defer func() {
-		if lengths != nil {
-			C.ort_AllocatorFree(allocator, unsafe.Pointer(lengths))
+		if lengthsPtr != nil {
+			freeAllocated(allocator, lengthsPtr)
 		}
 	}()
 
-	if uint64(count) > uint64(math.MaxInt)/uint64(unsafe.Sizeof("")) {
-		return nil, fmt.Errorf("ort: get bound output names: count %d exceeds addressable range", uint64(count))
+	if count > uintptr(math.MaxInt)/uintptr(unsafe.Sizeof("")) {
+		return nil, fmt.Errorf("ort: get bound output names: count %d exceeds addressable range", count)
 	}
 	n := int(count)
 	if n == 0 {
 		return nil, nil
 	}
-	if lengths == nil {
+	if lengthsPtr == nil {
 		return nil, fmt.Errorf("ort: get bound output names: ORT returned nil lengths for %d names", n)
 	}
 
-	lens := unsafe.Slice((*C.size_t)(unsafe.Pointer(lengths)), n)
+	lens := unsafe.Slice((*uintptr)(lengthsPtr), n)
 	totalLen := 0
 	for _, cLen := range lens {
-		if uint64(cLen) > uint64(math.MaxInt-totalLen) {
+		if cLen > uintptr(math.MaxInt-totalLen) {
 			return nil, fmt.Errorf("ort: get bound output names: combined name length exceeds addressable range")
 		}
 		totalLen += int(cLen)
@@ -283,11 +300,11 @@ func (b *IOBinding) OutputNames() ([]string, error) {
 
 	var nameBytes []byte
 	if totalLen > 0 {
-		nameBytes = unsafe.Slice((*byte)(unsafe.Pointer(buffer)), totalLen)
+		nameBytes = unsafe.Slice((*byte)(buffer), totalLen)
 	}
 	names := make([]string, n)
 	offset := 0
-	for i := 0; i < n; i++ {
+	for i := range n {
 		l := int(lens[i])
 		names[i] = string(nameBytes[offset : offset+l])
 		offset += l
@@ -302,53 +319,59 @@ func (b *IOBinding) OutputValues() ([]*Tensor, error) {
 	}
 	defer b.unlockSession(s)
 
-	var allocator *C.OrtAllocator
-	if err := checkStatus(C.ort_GetAllocatorWithDefaultOptions(&allocator)); err != nil {
+	var allocator ortAllocator
+	if err := checkStatus(api.getAllocatorWithDefaultOptions(unsafe.Pointer(&allocator))); err != nil {
 		return nil, wrapErr("get allocator", err)
 	}
 
-	var values **C.OrtValue
-	var count C.size_t
-	if err := checkStatus(C.ort_GetBoundOutputValues(b.handle, allocator, &values, &count)); err != nil {
+	var valuesPtr unsafe.Pointer
+	var count uintptr
+	if err := checkStatus(api.getBoundOutputValues(b.handle, allocator, unsafe.Pointer(&valuesPtr), unsafe.Pointer(&count))); err != nil {
 		return nil, wrapErr("get bound output values", err)
 	}
 	defer func() {
-		if values != nil {
-			C.ort_AllocatorFree(allocator, unsafe.Pointer(values))
+		if valuesPtr != nil {
+			freeAllocated(allocator, valuesPtr)
 		}
 	}()
 
-	if uint64(count) > uint64(math.MaxInt)/uint64(unsafe.Sizeof((*Tensor)(nil))) {
-		return nil, fmt.Errorf("ort: get bound output values: count %d exceeds addressable range", uint64(count))
+	if count > uintptr(math.MaxInt)/uintptr(unsafe.Sizeof((*Tensor)(nil))) {
+		return nil, fmt.Errorf("ort: get bound output values: count %d exceeds addressable range", count)
 	}
 	n := int(count)
 	if n == 0 {
 		return nil, nil
 	}
-	if values == nil {
+	if valuesPtr == nil {
 		return nil, fmt.Errorf("ort: get bound output values: ORT returned nil values for count %d", n)
 	}
 
-	ptrs := unsafe.Slice((**C.OrtValue)(unsafe.Pointer(values)), n)
+	ptrs := unsafe.Slice((*ortValue)(valuesPtr), n)
 	tensors := make([]*Tensor, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		t, err := wrapOutputTensor(ptrs[i])
 		if err != nil {
 			for j := 0; j < i; j++ {
 				_ = tensors[j].Close()
 			}
 			for j := i; j < n; j++ {
-				C.ort_ReleaseValue(ptrs[j])
+				api.releaseValue(ptrs[j])
 			}
 			return nil, wrapErr("wrap bound output", err)
+		}
+		t.buffers = s.retainModelBuffers(t.buffers)
+		for _, buffers := range b.inputs {
+			t.buffers = retainBuffers(t.buffers, buffers)
+		}
+		for _, buffers := range b.outputs {
+			t.buffers = retainBuffers(t.buffers, buffers)
 		}
 		tensors[i] = t
 	}
 	return tensors, nil
 }
 
-// ClearInputs unbinds all inputs. It is a no-op if the binding or its session
-// is closed.
+// ClearInputs 解除所有输入绑定。绑定或会话已关闭时直接返回。
 func (b *IOBinding) ClearInputs() {
 	s, err := b.lockSession("clear bound inputs")
 	if err != nil {
@@ -356,11 +379,14 @@ func (b *IOBinding) ClearInputs() {
 	}
 	defer b.unlockSession(s)
 
-	C.ort_ClearBoundInputs(b.handle)
+	api.clearBoundInputs(b.handle)
+	for _, buffers := range b.inputs {
+		releaseBuffers(buffers)
+	}
+	clear(b.inputs)
 }
 
-// ClearOutputs unbinds all outputs. It is a no-op if the binding or its session
-// is closed.
+// ClearOutputs 解除所有输出绑定。绑定或会话已关闭时直接返回。
 func (b *IOBinding) ClearOutputs() {
 	s, err := b.lockSession("clear bound outputs")
 	if err != nil {
@@ -368,11 +394,14 @@ func (b *IOBinding) ClearOutputs() {
 	}
 	defer b.unlockSession(s)
 
-	C.ort_ClearBoundOutputs(b.handle)
+	api.clearBoundOutputs(b.handle)
+	for _, buffers := range b.outputs {
+		releaseBuffers(buffers)
+	}
+	clear(b.outputs)
 }
 
-// Close releases the binding. It is idempotent. The bound values it owns are
-// independent of the session, so Close is safe after the session is closed.
+// Close 释放 I/O 绑定及其持有的会话引用，可重复调用。
 func (b *IOBinding) Close() error {
 	if b == nil {
 		return nil
@@ -382,7 +411,21 @@ func (b *IOBinding) Close() error {
 	if b.handle == nil {
 		return nil
 	}
-	C.ort_ReleaseIoBinding(b.handle)
+	api.releaseIoBinding(b.handle)
 	b.handle = nil
+	for _, buffers := range b.inputs {
+		releaseBuffers(buffers)
+	}
+	for _, buffers := range b.outputs {
+		releaseBuffers(buffers)
+	}
+	b.inputs, b.outputs = nil, nil
+
+	s := b.session
+	b.session = nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bindings--
+	s.releaseIfUnused()
 	return nil
 }

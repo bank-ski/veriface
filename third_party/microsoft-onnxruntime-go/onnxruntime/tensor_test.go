@@ -363,7 +363,7 @@ func TestNewTensorFromBytesUnsupportedDtype(t *testing.T) {
 }
 
 func TestNewTensorFromBytesFloat16(t *testing.T) {
-	// IEEE 754 half-precision: 1.0 = 0x3C00, 2.0 = 0x4000 (little-endian)
+	// IEEE 754 半精度浮点数的小端编码为 1.0 = 0x3C00，2.0 = 0x4000。
 	data := []byte{0x00, 0x3C, 0x00, 0x40}
 	tensor, err := NewTensorFromBytes(TensorElementDataTypeFloat16, []int64{2}, data)
 	if err != nil {
@@ -557,7 +557,7 @@ func TestShapeElementCount(t *testing.T) {
 	}
 }
 
-// TestTensorInvalidShapeRejected covers the count < 0 bail in both entry points.
+// TestTensorInvalidShapeRejected 验证两个张量创建入口都会拒绝元素计数为负的形状。
 func TestTensorInvalidShapeRejected(t *testing.T) {
 	shape := []int64{1 << 32, 1 << 32, 2}
 
@@ -576,11 +576,10 @@ func TestTensorInvalidShapeRejected(t *testing.T) {
 	})
 }
 
-// TestNewTensorFromBytesByteSizeOverflow reaches the byte-size guard: the
-// element count fits in int64, but count*elemSize does not fit in int. Without
-// the guard the expected byte size wraps and the length check misbehaves.
+// TestNewTensorFromBytesByteSizeOverflow 验证字节数的溢出检查。元素计数可用 int64 表示，
+// 但 count*elemSize 超出 int 的范围，直接相乘会导致长度校验出错。
 func TestNewTensorFromBytesByteSizeOverflow(t *testing.T) {
-	shape := []int64{1 << 62} // 2^62 elements, 2^64 bytes as float32
+	shape := []int64{1 << 62} // 2^62 个 float32 元素占 2^64 字节
 
 	if got := shapeElementCount(shape); got != 1<<62 {
 		t.Fatalf("shapeElementCount(%v) = %d, want %d; test no longer reaches the byte-size guard", shape, got, int64(1)<<62)

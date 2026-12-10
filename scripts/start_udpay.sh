@@ -17,5 +17,5 @@ set +a
 export ORT_LIB_PATH="${ORT_LIB_PATH:-$HOME/Library/Application Support/onnxruntime}"
 
 cd "${ROOT_DIR}"
-CGO_ENABLED=1 go build -o bin/udpay ./cmd/udpay
+CGO_ENABLED=0 go build -o bin/udpay ./cmd/udpay
 exec ./bin/udpay

@@ -8,27 +8,38 @@
 # 构建（线上 amd64）：
 #   docker buildx build --platform linux/amd64 --push -f Dockerfile.face \
 #     -t <registry>/<repo>:face-<TAG>-go-amd64 .
-FROM golang:1.27.4-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS build
 ARG VERSION=dev
 ARG REVISION=unknown
 ARG BUILD_DATE=unknown
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      gcc libc6-dev ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY third_party ./third_party
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=1 go build -trimpath \
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags="-s -w -X main.buildVersion=${VERSION}" \
       -o /out/face-server ./cmd/face-server
 
-# ONNX Runtime 共享库（官方 PyPI wheel，版本与 Dockerfile.app 保持一致）
-FROM python:3.12-slim AS ort
-RUN python -m pip install --no-cache-dir --target=/opt/onnxruntime onnxruntime==1.22.0
+# ONNX Runtime 1.32.0 官方 CPU 发布包，按目标架构校验 SHA-256。
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS ort-amd64
+ADD --checksum=sha256:bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503 \
+    https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz /tmp/onnxruntime.tgz
 
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS ort-arm64
+ADD --checksum=sha256:81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939 \
+    https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-aarch64-1.32.0.tgz /tmp/onnxruntime.tgz
+
+FROM ort-${TARGETARCH} AS ort
+RUN mkdir -p /tmp/ort-release /out/ort \
+ && tar -xzf /tmp/onnxruntime.tgz -C /tmp/ort-release --strip-components=1 \
+ && cp -P /tmp/ort-release/lib/libonnxruntime*.so* \
+      /tmp/ort-release/LICENSE /tmp/ort-release/ThirdPartyNotices.txt /out/ort/
+
+# 运行镜像仅复制共享库及许可文件。
 FROM debian:bookworm-slim AS runtime
 ARG VERSION=dev
 ARG REVISION=unknown
@@ -43,9 +54,8 @@ LABEL org.opencontainers.image.title="veriface-face" \
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libgomp1 libstdc++6 ca-certificates tzdata wget \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=ort /opt/onnxruntime/onnxruntime/capi/libonnxruntime.so.1.22.0 /opt/onnxruntime/
-RUN ln -sf /opt/onnxruntime/libonnxruntime.so.1.22.0 /opt/onnxruntime/libonnxruntime.so \
- && groupadd -r -g 10001 app && useradd -r -u 10001 -g app -s /sbin/nologin app
+COPY --from=ort /out/ort/ /opt/onnxruntime/
+RUN groupadd -r -g 10001 app && useradd -r -u 10001 -g app -s /sbin/nologin app
 
 WORKDIR /app
 COPY --from=build --chown=app:app /out /app/bin

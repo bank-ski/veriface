@@ -242,7 +242,7 @@ func TestTensorIsTensor(t *testing.T) {
 	}
 }
 
-// newFloatTensor returns a live 2-element float32 tensor, closed by the test.
+// newFloatTensor 创建含两个元素的 float32 张量，由测试负责关闭。
 func newFloatTensor(t *testing.T) *Tensor {
 	t.Helper()
 	tensor, err := CreateTensor[float32]([]int64{2}, []float32{1, 2})

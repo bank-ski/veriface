@@ -2,24 +2,14 @@
 
 package onnxruntime
 
-/*
-#include "cshim.h"
-#include <stdlib.h>
-*/
-import "C"
-import (
-	"unsafe"
-)
-
-// ortPath converts path to a NUL-terminated ORTCHAR_T* for the ORT C API.
-// The returned release func must be called once the C call has returned.
+// ortPath 将路径转换为 C API 所用的、以 NUL 结尾的 ORTCHAR_T*。
+// C 调用返回后，调用方须调用返回的释放函数。
 //
-// On POSIX ORTCHAR_T is char, so the path is passed through as UTF-8.
-func ortPath(path string) (*C.ORTCHAR_T, func(), error) {
+// 在 POSIX 平台上，ORTCHAR_T 是 char，路径按 UTF-8 传递。
+func ortPath(path string) (cCharPtr, func(), error) {
 	if err := rejectNUL(path, "path"); err != nil {
 		return nil, func() {}, err
 	}
-	// C.ORTCHAR_T is an alias for C.char here, so C.CString needs no conversion.
-	p := C.CString(path)
-	return p, func() { C.free(unsafe.Pointer(p)) }, nil
+	p, free := cString(path)
+	return p, free, nil
 }

@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,8 +14,6 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -25,13 +21,6 @@ import (
 	"veriface/internal/core/face"
 	"veriface/internal/core/ocr"
 )
-
-// Expected model digests published with the reference engine.
-var expectedSHA = map[string]string{
-	"face_detection_yunet_2023mar.onnx":   "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
-	"face_recognition_sface_2021dec.onnx": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
-	"2.7_80x80_MiniFASNetV2.onnx":         "0cbe5caec95c31de9d2ef845cb85407d76aecd1b6a2c0e343f7d35306bfbccb8",
-}
 
 const maxImageBytes = 12 << 20
 
@@ -56,13 +45,9 @@ func main() {
 	ocrModel := flag.String("ocr-model", "minicpm-ocr", "OCR model alias")
 	flag.Parse()
 
-	if !*skipVerify {
-		if err := verifyModels(*modelDir); err != nil {
-			log.Fatalf("model integrity check failed: %v", err)
-		}
-	}
-
-	engine, err := face.New(face.DefaultConfig(*modelDir))
+	cfg := face.DefaultConfig(*modelDir)
+	cfg.SkipModelCheck = *skipVerify
+	engine, err := face.New(cfg)
 	if err != nil {
 		log.Fatalf("load face engine: %v", err)
 	}
@@ -372,27 +357,6 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(payload)
-}
-
-func verifyModels(dir string) error {
-	for name, want := range expectedSHA {
-		path := filepath.Join(dir, name)
-		f, err := os.Open(path)
-		if err != nil {
-			return fmt.Errorf("open %s: %w", name, err)
-		}
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			f.Close()
-			return fmt.Errorf("hash %s: %w", name, err)
-		}
-		f.Close()
-		got := hex.EncodeToString(h.Sum(nil))
-		if !strings.EqualFold(got, want) {
-			return fmt.Errorf("%s checksum mismatch: got %s want %s", name, got, want)
-		}
-	}
-	return nil
 }
 
 // ---------------------------------------------------------------- OCR proxy
