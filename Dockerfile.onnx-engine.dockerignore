@@ -1,0 +1,19 @@
+# 仅允许 ONNX 引擎构建所需的源码、前端入口与默认 PP-OCR 模型。
+*
+!go.mod
+!go.sum
+!third_party
+!third_party/**
+!cmd
+!cmd/**
+!internal
+!internal/**
+!web
+!web/index.html
+!models
+!models/ppocr
+!models/ppocr/ch_PP-OCRv4_det_mobile.onnx
+!models/ppocr/ch_ppocr_mobile_v2.0_cls_mobile.onnx
+!models/ppocr/doc_ori.onnx
+!models/ppocr/ppocrv6_medium_rec.onnx
+!models/ppocr/ppocrv6_dict.txt

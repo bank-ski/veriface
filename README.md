@@ -82,7 +82,7 @@ go build -o bin/ocr-demo ./cmd/demo
 | `POST /rest/message:send` | HTTP+JSON 非流式 |
 | `POST /rest/message:stream` | HTTP+JSON SSE 流式 |
 | `POST /v1/chat/completions` | OpenAI 兼容，流式/非流式；默认进程内 ONNX，带 `json_schema` 时按受支持字段映射、缺失 `###`；无 schema 返回全文；`OCR_ENGINE=stub` 时返回协议桩 |
-| `GET /v1/models` | 模型别名列表（默认 `minicpm-ocr`，仅兼容别名，工作台不展示） |
+| `GET /v1/models` | 模型别名列表（默认 `onnx-ocr`，工作台不展示） |
 | `GET /health` | 本进程固定健康 `200`（`chat_engine=stub\|onnx`、`capabilities` 由 skill 定义派生）；附带上游探测结果，后端异常不改变 HTTP 状态 |
 | `GET /` | Web 工作台 `web/index.html`；静态目录缺失时退回端点索引 JSON |
 
@@ -141,13 +141,14 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 
 ## 6. 容器镜像
 
-生产 amd64 镜像统一发布至 `udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft`；`face-server` 与 `a2a-server` 仅用于本地 arm64。
+生产 amd64 镜像统一发布至 `udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft`；`face-server` 仅用于本地 arm64，`a2a-server` 同时作为 ONNX OCR 引擎镜像入口。
 
 | 范围 | 镜像 | 内容 | 端口 |
 | --- | --- | --- | --- |
 | amd64 | `udpay/idswyft:veriface-frontend-<RELEASE>` | nginx 采集页，`/api/` 反代 `API_UPSTREAM` | 8080 |
 | amd64 | `udpay/idswyft:veriface-api-<RELEASE>` | `udpay` + ONNX Runtime 1.32.0 | 3001 |
-| amd64 | `udpay/idswyft:veriface-engine-<RELEASE>-cuda-12.8` / `-cpu` | `llama-server` + OCR 工作台 | 18499 |
+| amd64 | `udpay/idswyft:veriface-engine-<RELEASE>-cuda-12.8` | `llama-server` + OCR 工作台 | 18499 |
+| amd64 | `udpay/idswyft:veriface-engine-<YYYYMMDD>-<N>` | `a2a-server` + ONNX Runtime 1.32.0 + PP-OCR 模型（内置） | 18499 |
 | amd64 | `udpay/idswyft:veriface-engine-models-minicpm-ocr-1.0` | OCR GGUF 数据镜像 | — |
 | amd64 | `udpay/idswyft:veriface-face-models-1.0` | 3 个人脸 ONNX 数据镜像 | — |
 | amd64 | `udpay/idswyft:veriface-engine-runtime-cuda-12.8-llama-b13043` | GPU OCR 固定父镜像 | — |

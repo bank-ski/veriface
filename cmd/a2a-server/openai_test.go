@@ -271,6 +271,26 @@ func TestHealthIsOKWithoutBackend(t *testing.T) {
 	}
 }
 
+func TestHealthWithoutUpstreamProbe(t *testing.T) {
+	srv := httptest.NewServer(healthHandler("", "onnx"))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/health")
+	if err != nil {
+		t.Fatalf("get health: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d，ONNX 引擎不应依赖 llama 上游", resp.StatusCode)
+	}
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
+	if out["status"] != "ok" || out["chat_engine"] != "onnx" || out["backend_note"] != "disabled" {
+		t.Fatalf("health=%v，期望 status=ok/chat_engine=onnx/backend_note=disabled", out)
+	}
+}
+
 func TestRootServesStaticIndex(t *testing.T) {
 	srv := newTestChatServer(t)
 	resp, err := http.Get(srv.URL + "/")

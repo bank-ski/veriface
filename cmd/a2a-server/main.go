@@ -107,6 +107,14 @@ func healthHandler(ocrBaseURL, chatEngine string) http.HandlerFunc {
 			"ocr_backend":  ocrBaseURL,
 			"time":         time.Now().Format(time.RFC3339),
 		}
+		if strings.TrimSpace(ocrBaseURL) == "" {
+			// ONNX 引擎镜像不配置 llama 上游，避免 /health 自探测。
+			payload["backend_ok"] = false
+			payload["backend_note"] = "disabled"
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_ = json.NewEncoder(w).Encode(payload)
+			return
+		}
 		if resp, err := client.Get(backendURL); err != nil {
 			payload["backend_ok"] = false
 			payload["backend_error"] = err.Error()
@@ -149,7 +157,7 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:8090", "A2A/OpenAI server listen address")
 	publicURL := flag.String("public-url", "", "Public base URL advertised in the agent card (default: http://<listen>)")
 	ocrURL := flag.String("ocr-url", "http://127.0.0.1:18499/v1", "llama upstream used only for health diagnostics/rollback")
-	modelName := flag.String("model", "minicpm-ocr", "OpenAI model alias returned by /v1/models")
+	modelName := flag.String("model", "onnx-ocr", "OpenAI model alias returned by /v1/models")
 	webDir := flag.String("web-dir", "web", "Static UI directory served at / (protocol workbench)")
 	ocrEngine := flag.String("ocr-engine", "stub", "OCR backend: stub|onnx")
 	ocrModels := flag.String("ocr-models", engine.DefaultModelDir(), "ONNX OCR model directory (det/cls/doc_ori/rec)")
