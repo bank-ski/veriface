@@ -16,7 +16,7 @@ import (
 // 预识别的耗时与字段差异。需要本地 OCR 服务：
 //
 //	OCR_BASE_URL=http://127.0.0.1:18499/v1 UDPAY_OCR_BENCH=1 \
-//	  CGO_ENABLED=1 go test ./internal/adapter/udpay -run TestOCRImageModeCompare -v -count=1
+//	  CGO_ENABLED=0 go test ./internal/adapter/udpay -run TestOCRImageModeCompare -v -count=1
 func TestOCRImageModeCompare(t *testing.T) {
 	if os.Getenv("UDPAY_OCR_BENCH") != "1" {
 		t.Skip("set UDPAY_OCR_BENCH=1 to run OCR image mode comparison")

@@ -7,6 +7,7 @@
 /web/identity-face/node_modules/
 /web/identity-face/dist/
 /web/shared/node_modules/
+/ocr-lab
 
 # 大模型权重：按 models/face/README.md 与 README 中的地址单独下载
 /models/*.gguf
@@ -38,3 +39,14 @@ deploy/*.env.bak
 
 # 含证件样本的本地测试报告
 测试报告-*.md
+/models/ppocr/*.onnx
+/models/ppocr/*.onnx.data
+/models/ppocr/en_dict.txt
+/models/ppocr/ppocr_keys_v1.txt
+/models/ppocr/ppocrv5_dict.txt
+/models/ppocr/ppocrv6_dict.txt
+/models/ppocr/ppocrv6_tiny_dict.txt
+/models/ppocr/ppocrv5_en_dict.txt
+/models/ppocr/ppocrv5_latin_dict.txt
+/models/ppocr/*.yml
+/models/ppocr/doc_ori_inference.yml
