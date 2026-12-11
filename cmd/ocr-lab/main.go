@@ -12,7 +12,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sync"
 
 	"veriface/internal/core/ocr/brazil"
@@ -44,7 +43,7 @@ func main() {
 	recFile := flag.String("rec-onnx", "", "覆盖识别模型文件名（默认 ppocrv6_medium_rec.onnx）")
 	recDict := flag.String("rec-dict", "", "覆盖识别字典文件名（默认 ppocrv6_dict.txt，需与识别模型配套）")
 	flag.Parse()
-	models = newOCRModels(*dir).withRec(*recFile, *recDict)
+	models = newOCRModels(*dir).WithRec(*recFile, *recDict)
 	recipe = brazil.NewScheme()
 
 	if *batchCPUProfile != "" && (*batchDir == "" || *dumpRef != "") {
@@ -187,19 +186,4 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func httpError(w http.ResponseWriter, status int, format string, args ...any) {
 	writeJSON(w, status, map[string]any{"error": fmt.Sprintf(format, args...)})
-}
-
-// defaultModelDir 常规候选路径。
-func defaultModelDir() string {
-	if _, err := os.Stat("models/ppocr"); err == nil {
-		return "models/ppocr"
-	}
-	exe, err := os.Executable()
-	if err == nil {
-		cand := filepath.Join(filepath.Dir(exe), "models", "ppocr")
-		if st, err := os.Stat(cand); err == nil && st.IsDir() {
-			return cand
-		}
-	}
-	return "models/ppocr"
 }

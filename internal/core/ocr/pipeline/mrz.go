@@ -12,6 +12,7 @@ import (
 
 // MRZFields 机读区解析结果。
 type MRZFields struct {
+	Format         string // TD1（3×30 证件卡）或 TD3（2×44 护照）
 	DocumentNumber string // 证件号（TD1 第 1 行）
 	DateOfBirth    string // YYYY-MM-DD
 	ExpiryDate     string // YYYY-MM-DD
@@ -167,6 +168,7 @@ func ParseMRZ(lines []string) (MRZFields, bool) {
 // parseTD1 解析 TD1（3×30，证件卡）。
 func parseTD1(r1, r2, r3 string) MRZFields {
 	var f MRZFields
+	f.Format = "TD1"
 	l1 := mrzPad(r1, 30)
 	l2 := mrzPad(r2, 30)
 	l3 := mrzPad(r3, 30)
@@ -197,28 +199,33 @@ func parseTD1(r1, r2, r3 string) MRZFields {
 // parseTD3 解析 TD3（2×44，护照）。
 func parseTD3(r1, r2 string) MRZFields {
 	var f MRZFields
+	f.Format = "TD3"
 	l1 := mrzPad(r1, 44)
 	l2 := mrzPad(r2, 44)
-	f.DocumentNumber = strings.TrimLeft(l1[5:14], "<")
-	if mrzDigitOK(l1[5:14], l1[14]) {
+	// 第 1 行：1-2 文档码、3-5 签发国、6-44 姓名。
+	// 第 2 行：1-9 护照号、10 校验位、11-13 国籍、14-19 出生、
+	// 20 校验位、21 性别、22-27 有效期、28 校验位、29-42 个人号、
+	// 43 个人号校验位、44 复合校验位（0-indexed 见下方切片）。
+	f.DocumentNumber = strings.TrimLeft(l2[0:9], "<")
+	if mrzDigitOK(l2[0:9], l2[9]) {
 		f.ChecksPassed++
 	}
-	if mrzDigitOK(l2[0:6], l2[6]) {
+	if mrzDigitOK(l2[13:19], l2[19]) {
 		f.ChecksPassed++
 	}
-	if mrzDigitOK(l2[8:14], l2[14]) {
+	if mrzDigitOK(l2[21:27], l2[27]) {
 		f.ChecksPassed++
 	}
-	f.DateOfBirth = mrzDate(l2[0:6], true)
-	f.ExpiryDate = mrzDate(l2[8:14], false)
-	f.Sex = strings.ReplaceAll(l2[7:8], "<", "")
+	f.DateOfBirth = mrzDate(l2[13:19], true)
+	f.ExpiryDate = mrzDate(l2[21:27], false)
+	f.Sex = strings.ReplaceAll(l2[20:21], "<", "")
 	f.Nationality = strings.ReplaceAll(l2[10:13], "<", "")
-	composite := l1[5:44] + l2[0:7] + l2[8:15] + l2[18:29] + l2[30:42]
+	composite := l2[0:10] + l2[13:20] + l2[21:28] + l2[28:43]
 	if mrzDigitOK(composite, l2[43]) {
 		f.CompositeOK = true
 		f.ChecksPassed++
 	}
-	f.NameWords = splitMRZName(l2[5:44])
+	f.NameWords = splitMRZName(l1[5:44])
 	f.Valid = f.ChecksPassed >= 3 && f.DateOfBirth != "" && f.ExpiryDate != ""
 	return f
 }

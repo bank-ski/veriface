@@ -128,7 +128,7 @@ func (s *session) runNext(m *ocrModels) (*stepResult, error) {
 			}
 		}
 	case "orient":
-		if err := m.load(); err != nil {
+		if err := m.Load(); err != nil {
 			return nil, err
 		}
 		// 两面各判一次；若一面可信、另一面不确定，则用可信面的角度重判
@@ -140,7 +140,7 @@ func (s *session) runNext(m *ocrModels) (*stepResult, error) {
 			info pipeline.OrientationResult
 		}
 		for _, sd := range sides(s) {
-			// 注意：nil 的 *faceRunner 塞进接口不是 nil 接口，必须显式转换，
+			// 注意：nil 的 *engine.Runner 塞进接口不是 nil 接口，必须显式转换，
 			// 否则模型缺失时 Orient 里会按"有模型"调用而 panic。
 			var docOri pipeline.OnnxRunner
 			if m.DocOri != nil {
@@ -209,7 +209,7 @@ func (s *session) runNext(m *ocrModels) (*stepResult, error) {
 			}
 		}
 	case "det":
-		if err := m.load(); err != nil {
+		if err := m.Load(); err != nil {
 			return nil, err
 		}
 		for _, sd := range sides(s) {
@@ -224,7 +224,7 @@ func (s *session) runNext(m *ocrModels) (*stepResult, error) {
 			}
 		}
 	case "rec":
-		if err := m.load(); err != nil {
+		if err := m.Load(); err != nil {
 			return nil, err
 		}
 		for _, sd := range sides(s) {

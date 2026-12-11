@@ -1,4 +1,4 @@
-// Package main is a small A2A client for the local MiniCPM-OCR agent.
+// Package main is a small A2A client for the local OCR agent.
 //
 // It discovers the agent card, negotiates the transport automatically, sends an
 // image plus prompt, and prints the recognized text.
@@ -23,7 +23,7 @@ import (
 func main() {
 	agentURL := flag.String("url", "http://127.0.0.1:8090", "A2A agent base URL (agent card is discovered from it)")
 	imagePath := flag.String("image", "", "Path to a PNG/JPG/WEBP image")
-	prompt := flag.String("prompt", "文本识别", "Prompt or mode alias (文本识别, 表格识别, 公式识别, 印章识别, 图表转表)")
+	prompt := flag.String("prompt", "识别图片文字", "Prompt text (ignored by the ONNX pipeline; the image drives recognition)")
 	stream := flag.Bool("stream", false, "Use the streaming (SSE) interface")
 	timeout := flag.Duration("timeout", 3*time.Minute, "Overall request timeout")
 	flag.Parse()

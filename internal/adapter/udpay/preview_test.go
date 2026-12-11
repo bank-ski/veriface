@@ -175,6 +175,13 @@ func TestParseExtraction(t *testing.T) {
 		t.Fatalf("无效 CPF 不应回传: %+v", bad)
 	}
 
+	// 护照 generic 字段：full_name/passport_number/expiry_date。
+	passport := parseExtraction(`{"full_name":"ANNA MARIA","passport_number":"L898902C3","expiry_date":"2012-04-15"}`,
+		false, "passport")
+	if passport.fullName != "ANNA MARIA" || passport.docNumber != "L898902C3" || passport.validUntil != "2012-04-15" {
+		t.Fatalf("unexpected passport extraction: %+v", passport)
+	}
+
 	// 非法 JSON 按不可读处理。
 	if empty := parseExtraction("not json", false, "passport"); empty.fullName != "" || empty.docNumber != "" {
 		t.Fatalf("非 JSON 应留空: %+v", empty)

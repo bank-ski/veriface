@@ -13,6 +13,12 @@ func TestCoreEngineFieldsFor(t *testing.T) {
 		t.Fatal("fieldsFor 必须返回副本")
 	}
 
+	// generic 的业务口径固定 name/cpf、document_number=cpf；护照也不例外。
+	passport := engine.fieldsFor("passport")
+	if len(passport) != 2 || passport[0] != "name" || passport[1] != "cpf" {
+		t.Fatalf("generic passport fields = %v，业务口径固定 name/cpf", passport)
+	}
+
 	engine.PromptMode = "layout"
 	layout := engine.fieldsFor("br_cin")
 	want := map[string]bool{"name": false, "cpf": false, "birth_date": false, "valid_until": false}

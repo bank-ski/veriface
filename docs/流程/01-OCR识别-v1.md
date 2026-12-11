@@ -25,8 +25,10 @@
 | --- | --- | --- |
 | 官方任务 | `text` / `table` / `formula` / `seal` / `chart` | 英文固定指令（`Text Recognition:`、`Table Recognition:`、`Formula Recognition:`、`Seal Recognition:`、`Chart to Table:`） |
 | 版式提示词（`layout`） | `internal/core/ocr/prompts/br_{cin_2022,rg_sp_1983,rg_2018,cnh_2025}.txt` | 中文版式指令；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；`br_rg_2018` 需显式指定 |
-| 通用 KIE（`generic`） | `internal/core/ocr/prompts/generic_kie.txt` | 中文模板（`{{fields}}` 占位）；`udpay` 默认仅抽取 `name`/`cpf` 且 `document_number=cpf`；无版式文件的证件类型与 `face-server` `mode=custom` 均回退此模板 |
+| 通用 KIE（`generic`） | `internal/core/ocr/prompts/generic_kie.txt` | 中文模板（`{{fields}}` 占位）；`udpay` 默认固定 `name`/`cpf` 且 `document_number=cpf`；护照姓名可由 ONNX 从 TD3 回填，护照号/有效期需 `layout`；无版式文件的证件类型与 `face-server` `mode=custom` 均回退此模板 |
 | Web / A2A KIE 示例 | `web/index.html`、`cmd/a2a-server` | 英文指令 `Extract the ... Format the output as a JSON object with keys: ... If an item is not in the image, use "###".` |
+
+`a2a-server` 有两套入口语义。A2A JSON-RPC / HTTP+JSON 与 OpenAI `/v1/chat/completions` 共用同一个进程内 ONNX/stub 识别后端；`-ocr-url` 仅用于健康诊断/回滚，不参与识别。
 
 提示词通过 `go:embed` 编入二进制，修改 `prompts/*.txt` 后需重新构建。`ocr.DetectLayout` 仅提供基于文本的版式检测工具函数，未接入 `udpay CoreEngine`。
 
@@ -148,6 +150,6 @@ sequenceDiagram
 
 ## 风险与约束
 
-- `generic` 模式仅请求 `name`/`cpf`，不抽取有效期与其他版式字段；需完整字段时切换 `OCR_PROMPT_MODE=layout`；
+- `generic` 固定请求 `name`/`cpf`，不抽取有效期与其他版式字段；护照姓名可由 ONNX 从 TD3 机读区回填，但护照号/有效期仍需切换 `OCR_PROMPT_MODE=layout`；非巴西 `national_id`/`cn_resident_id` 在 schema 含 `document_number`/`expiry_date` 时走 ONNX 通用配方（MRZ/标签），适配器不做按类型路由；
 - `multi` 模式固定合并正反面，单次输入 token 更多，CPU 推理耗时高；
 - 1.3B 模型在低质量、反光或分布外版式上仍可能发生相邻字段错填。

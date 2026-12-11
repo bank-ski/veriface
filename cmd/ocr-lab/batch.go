@@ -32,8 +32,8 @@ func batchEval(dir, outDir string, limit int, types string, reportPath, cpuProfi
 		return err
 	}
 	if cpuProfilePath != "" {
-		models.cpuProfile = true
-		if err := models.load(); err != nil {
+		models.CPUProfile = true
+		if err := models.Load(); err != nil {
 			return err
 		}
 		stop, err := startBatchCPUProfile(cpuProfilePath)

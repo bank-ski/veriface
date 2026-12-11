@@ -101,6 +101,8 @@ func (BrazilScheme) Extract(frontRows, backRows []string, declared string) (map[
 		"date_of_birth": merged.DateOfBirth, "issue_date": merged.IssueDate,
 		"expiry_date": merged.ExpiryDate, "issuing_state": merged.IssuingState,
 		"issuing_authority": merged.IssuingAuthority,
+		"issuing_place":     merged.IssuingPlace,
+		"sex":               merged.Sex,
 	}
 }
 

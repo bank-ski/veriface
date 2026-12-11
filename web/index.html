@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MiniCPM-OCR 本地识别工作台</title>
+  <title>智能体工作台</title>
   <style>
     :root {
       --bg-canvas: #0d0e11;
@@ -923,7 +923,7 @@
               <line x1="7" y1="12" x2="17" y2="12" />
             </svg>
           </span>
-          <span class="brand-title">MiniCPM-OCR 工作台</span>
+          <span class="brand-title">智能体工作台</span>
         </div>
         <button class="icon-btn" id="btnCloseSidebar" title="收起侧边栏" aria-label="收起侧边栏">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -952,7 +952,7 @@
       </div>
 
       <div class="sidebar-footer">
-        <div class="status-pill" id="serverStatus" title="本地 llama-server 连接状态">
+        <div class="status-pill" id="serverStatus" title="本地 OCR 智能体连接状态">
           <span class="status-dot" id="statusDot"></span>
           <span class="status-text" id="statusText">正在检测本地服务…</span>
         </div>
@@ -979,7 +979,7 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
             </svg>
-            <span id="modelNameLabel">minicpm-ocr</span>
+            <span id="modelNameLabel">智能体</span>
           </span>
         </div>
         <div class="topbar-right">
@@ -1037,7 +1037,7 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
                 <span>证件 / 文本识别</span>
               </div>
-              <div class="tip-desc">使用官方 Text Recognition 提示词，高精度还原多语言证件与印刷体文本。</div>
+              <div class="tip-desc">识别证件与文档中的印刷体文本，输出阅读顺序文本。</div>
             </button>
             <button type="button" class="tip-card" data-preset="table">
               <div class="tip-title">
@@ -1093,7 +1093,7 @@
                 id="promptInput"
                 class="prompt-input"
                 rows="1"
-                placeholder="上传图片后直接回车，将按“文本识别”模式解析（也可在此输入自定义提示词）…"
+                placeholder="上传图片后直接回车，将按“文本识别”模式解析…"
               ></textarea>
               <button class="send-btn" id="btnSend" title="开始识别" aria-label="开始识别">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" id="sendIcon">
@@ -1454,19 +1454,24 @@
         } else if (mode === "kie") {
           elPromptInput.placeholder = "上传图片后直接回车，将按上方字段列表抽取 JSON…";
         } else {
-          elPromptInput.placeholder = "上传图片后直接回车，将按“" + MODE_PROMPTS[mode].label + "”模式解析（也可输入自定义内容覆盖）…";
+          elPromptInput.placeholder = "上传图片后直接回车，将按“" + MODE_PROMPTS[mode].label + "”模式解析…";
         }
+      }
+
+      function kieFields() {
+        var fields = elKieFields.value
+          .split(/[,，]/)
+          .map(function (s) { return s.trim(); })
+          .filter(Boolean);
+        if (!fields.length) fields = ["name", "cpf", "birth_date"];
+        return fields;
       }
 
       function buildPrompt() {
         var customText = elPromptInput.value.trim();
         if (customText) return customText;
         if (state.mode === "kie") {
-          var fields = elKieFields.value
-            .split(/[,，]/)
-            .map(function (s) { return s.trim(); })
-            .filter(Boolean);
-          if (!fields.length) fields = ["name", "cpf", "birth_date"];
+          var fields = kieFields();
           var quoted = fields.map(function (f) { return '"' + f + '"'; }).join(", ");
           return 'Extract the ' + quoted + '. Format the output as a JSON object with keys: ' + quoted + '. If an item is not in the image, use "###".';
         }
@@ -1683,7 +1688,7 @@
           } else if (err.name === "AbortError") {
             assistantMsg.meta = "已手动停止生成";
           } else {
-            assistantMsg.text = "请求失败：" + err.message + "\n\n请确认本地 llama-server 正在运行（默认端口 18499）。";
+            assistantMsg.text = "请求失败：" + err.message + "\n\n请确认本地 OCR 智能体已启动。";
             assistantMsg.meta = "推理出错";
           }
         } finally {
@@ -1696,6 +1701,28 @@
         }
       }
 
+      // applyModeCapabilities 按后端声明的能力过滤模式栏；未声明时保留全部
+      // （llama-server 等旧后端没有 capabilities 字段）。
+      function applyModeCapabilities(capabilities) {
+        var allowed = Array.isArray(capabilities) ? capabilities : null;
+        var pills = elModeBar.querySelectorAll(".mode-pill");
+        var firstVisible = null;
+        pills.forEach(function (pill) {
+          var mode = pill.getAttribute("data-mode");
+          var visible = !allowed || allowed.indexOf(mode) >= 0;
+          pill.style.display = visible ? "" : "none";
+          if (visible && !firstVisible) firstVisible = pill;
+        });
+        var cards = document.querySelectorAll(".tip-card[data-preset]");
+        cards.forEach(function (card) {
+          var preset = card.getAttribute("data-preset");
+          card.style.display = !allowed || allowed.indexOf(preset) >= 0 ? "" : "none";
+        });
+        if (allowed && allowed.indexOf(state.mode) < 0 && firstVisible) {
+          setMode(firstVisible.getAttribute("data-mode"));
+        }
+      }
+
       async function checkServerHealth() {
         try {
           var hResp = await fetch("/health");
@@ -1705,12 +1732,13 @@
             elStatusDot.className = "status-dot ok";
             elStatusText.textContent = "本地服务已就绪";
           }
+          applyModeCapabilities(hData.capabilities);
           var mResp = await fetch("/v1/models");
           if (mResp.ok) {
             var mData = await mResp.json();
             if (mData.data && mData.data.length) {
               state.model = mData.data[0].id || "minicpm-ocr";
-              elModelNameLabel.textContent = state.model;
+              elModelNameLabel.textContent = "智能体" + (hData.chat_engine ? " · " + hData.chat_engine : "");
             }
           }
         } catch (_) {

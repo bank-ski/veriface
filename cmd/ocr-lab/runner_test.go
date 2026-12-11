@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"veriface/internal/core/ocr/engine"
 )
 
 func TestOCRDetectionStableDuringBatchCPUProfile(t *testing.T) {
@@ -23,8 +25,8 @@ func TestOCRDetectionStableDuringBatchCPUProfile(t *testing.T) {
 	}
 
 	models := newOCRModels(dir)
-	models.cpuProfile = true
-	runner, err := models.openRunner(path)
+	models.CPUProfile = true
+	runner, err := models.OpenRunner(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +39,7 @@ func TestOCRDetectionStableDuringBatchCPUProfile(t *testing.T) {
 	for i := range input {
 		input[i] = float32((i/7+i/width*11+i/(height*width)*13)%32-16) / 8
 	}
-	wantShape, want, err := runner.Run(runner.name, shape, input)
+	wantShape, want, err := runner.Run(runner.Name, shape, input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +52,7 @@ func TestOCRDetectionStableDuringBatchCPUProfile(t *testing.T) {
 	}
 	defer stop()
 	for i := range 24 {
-		gotShape, got, err := runner.Run(runner.name, shape, input)
+		gotShape, got, err := runner.Run(runner.Name, shape, input)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,15 +106,15 @@ func TestOCRModelsValidateRecognitionDictionary(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			models := newOCRModels(dir).withRec(tc.model, tc.dict)
-			err := models.load()
-			for _, runner := range []*faceRunner{models.Det, models.Cls, models.DocOri} {
+			models := newOCRModels(dir).WithRec(tc.model, tc.dict)
+			err := models.Load()
+			for _, runner := range []*engine.Runner{models.Det, models.Cls, models.DocOri} {
 				if runner != nil {
 					t.Cleanup(runner.Close)
 				}
 			}
 			if models.Rec != nil {
-				t.Cleanup(models.Rec.Runner.(*faceRunner).Close)
+				t.Cleanup(models.Rec.Runner.(*engine.Runner).Close)
 			}
 			if len(tc.wantError) != 0 {
 				if err == nil || models.Rec != nil {

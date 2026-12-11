@@ -1,13 +1,9 @@
-// Package main exposes MiniCPM-OCR-1.0 as an A2A (Agent-to-Agent) agent with
-// standard HTTP interfaces: an agent card, JSON-RPC 2.0 binding, and the
-// HTTP+JSON REST binding.
-//
-// The agent itself is an ADK Go LLMAgent whose model points at a local
-// llama-server (OpenAI-compatible Chat Completions API).
+// Package main 以 A2A（Agent-to-Agent）与 OpenAI Chat Completions 两种协议面
+// 暴露本地证件 OCR 智能体。两种协议面共用同一个识别后端（stub 或进程内 ONNX），
+// A2A Agent Card 只声明实际支持的能力。
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"flag"
 	"log"
@@ -19,198 +15,127 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 
 	"google.golang.org/adk/v2/agent"
-	"google.golang.org/adk/v2/agent/llmagent"
-	"google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/model/openaimodel"
 	"google.golang.org/adk/v2/runner"
 	adka2av2 "google.golang.org/adk/v2/server/adka2a/v2"
 	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
 
-	"veriface/internal/core/ocr"
+	"veriface/internal/core/ocr/engine"
 )
 
 const (
-	agentName = "minicpm-ocr"
-	appName   = "minicpm-ocr-a2a"
+	agentName = "veriface-ocr"
+	appName   = "veriface-ocr-a2a"
 
 	jsonRPCPath = "/a2a"
 	restPrefix  = "/rest/"
 )
 
-// normalizeRequest drops conversation history (OCR is stateless) and rewrites
-// the prompt to the canonical instruction when a short alias was sent.
-func normalizeRequest(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
-	if req == nil {
-		return nil, nil
-	}
-	if n := len(req.Contents); n > 1 {
-		req.Contents = req.Contents[n-1:]
-	}
-	if len(req.Contents) == 0 {
-		return nil, nil
-	}
-	last := req.Contents[len(req.Contents)-1]
-	for _, part := range last.Parts {
-		if part == nil || part.Text == "" {
-			continue
-		}
-		part.Text = ocr.CanonicalPrompt(part.Text)
-		break
-	}
-	return nil, nil
+var agentInputModes = []string{"text/plain", "image/png", "image/jpeg", "image/webp"}
+
+// agentSkillDef 把 A2A skill 与工作台模式绑定，保证 Agent Card 与前端能力
+// 来自同一份定义。
+type agentSkillDef struct {
+	Skill         a2a.AgentSkill
+	WorkbenchMode string // 空表示不在工作台展示
 }
 
-func newAgent(ocrBaseURL, modelName string, maxTokens int32) (agent.Agent, error) {
-	m, err := openaimodel.NewModel(context.Background(), modelName, &openaimodel.ClientConfig{
-		// A placeholder key keeps openaimodel from falling back to OPENAI_API_KEY.
-		APIKey:     "local-minicpm-ocr",
-		BaseURL:    ocrBaseURL,
-		API:        openaimodel.APIChatCompletions,
-		HTTPClient: &http.Client{Timeout: 3 * time.Minute},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	temp := float32(0)
-	return llmagent.New(llmagent.Config{
-		Name:        agentName,
-		Model:       m,
-		Description: "MiniCPM-OCR-1.0 本地文档识别智能体，支持文本、表格、公式、印章、图表与关键字段抽取。",
-		// No Instruction: MiniCPM-OCR expects the bare task prompt.
-		GenerateContentConfig: &genai.GenerateContentConfig{
-			Temperature:     &temp,
-			MaxOutputTokens: maxTokens,
+var agentSkillDefs = []agentSkillDef{
+	{
+		WorkbenchMode: "text",
+		Skill: a2a.AgentSkill{
+			ID:          "text-recognition",
+			Name:        "证件文本识别",
+			Description: "识别证件或文档图片中的印刷体文本，按阅读顺序输出纯文本。",
+			Tags:        []string{"ocr", "text", "document", "id-card"},
+			Examples:    []string{"识别这张证件图片中的文字", "请提取图片中的全部文本", "OCR this document image"},
+			OutputModes: []string{"text/plain"},
 		},
-		BeforeModelCallbacks: []llmagent.BeforeModelCallback{normalizeRequest},
-	})
+	},
+}
+
+func agentSkills() []a2a.AgentSkill {
+	skills := make([]a2a.AgentSkill, 0, len(agentSkillDefs))
+	for _, def := range agentSkillDefs {
+		skill := def.Skill
+		skill.InputModes = append([]string(nil), agentInputModes...)
+		skills = append(skills, skill)
+	}
+	return skills
+}
+
+// workbenchCapabilities 从同一份 skill 定义派生工作台模式，避免两份能力清单漂移。
+func workbenchCapabilities() []string {
+	caps := make([]string, 0, len(agentSkillDefs))
+	for _, def := range agentSkillDefs {
+		if def.WorkbenchMode != "" {
+			caps = append(caps, def.WorkbenchMode)
+		}
+	}
+	return caps
 }
 
 func buildAgentCard(baseURL string) *a2a.AgentCard {
-	inputModes := []string{"text/plain", "image/png", "image/jpeg", "image/webp"}
 	return &a2a.AgentCard{
 		Name:        agentName,
-		Description: "基于 MiniCPM-OCR-1.0 的本地文档 OCR 智能体，接收图片与指令，返回文本、表格 HTML、LaTeX 或结构化 JSON。",
+		Description: "本地证件 OCR 智能体：接收证件/文档图片，输出阅读顺序文本。",
 		Version:     "1.0.0",
 		SupportedInterfaces: []*a2a.AgentInterface{
 			a2a.NewAgentInterface(baseURL+jsonRPCPath, a2a.TransportProtocolJSONRPC),
 			a2a.NewAgentInterface(baseURL+"/rest", a2a.TransportProtocolHTTPJSON),
 		},
-		DefaultInputModes:  inputModes,
-		DefaultOutputModes: []string{"text/plain", "application/json"},
+		DefaultInputModes:  append([]string(nil), agentInputModes...),
+		DefaultOutputModes: []string{"text/plain"},
 		Capabilities:       a2a.AgentCapabilities{Streaming: true},
-		Skills: []a2a.AgentSkill{
-			{
-				ID:          "text-recognition",
-				Name:        "文本 / 证件识别",
-				Description: "识别图片中的印刷体、手写体、证件与多语言文本，输出纯文本或 Markdown。",
-				Tags:        []string{"ocr", "text", "document", "id-card"},
-				Examples:    []string{"Text Recognition:", "文本识别", "帮忙识别这张证件照上的文字"},
-				InputModes:  inputModes,
-				OutputModes: []string{"text/plain"},
-			},
-			{
-				ID:          "table-recognition",
-				Name:        "表格识别",
-				Description: "识别表格结构并输出 HTML / Markdown 表格，保留行列与合并关系。",
-				Tags:        []string{"ocr", "table", "html"},
-				Examples:    []string{"Table Recognition:", "表格识别"},
-				InputModes:  inputModes,
-				OutputModes: []string{"text/plain"},
-			},
-			{
-				ID:          "formula-recognition",
-				Name:        "数学公式识别",
-				Description: "将图片中的行间数学公式转换为 LaTeX。",
-				Tags:        []string{"ocr", "formula", "latex", "math"},
-				Examples:    []string{"Formula Recognition:", "公式识别"},
-				InputModes:  inputModes,
-				OutputModes: []string{"text/plain"},
-			},
-			{
-				ID:          "seal-recognition",
-				Name:        "印章识别",
-				Description: "识别公章、合同章、财务章等印章中的文字。",
-				Tags:        []string{"ocr", "seal", "stamp"},
-				Examples:    []string{"Seal Recognition:", "印章识别"},
-				InputModes:  inputModes,
-				OutputModes: []string{"text/plain"},
-			},
-			{
-				ID:          "chart-to-table",
-				Name:        "图表转表格",
-				Description: "把柱状图、折线图、饼图等统计图表还原为表格数据。",
-				Tags:        []string{"ocr", "chart", "table"},
-				Examples:    []string{"Chart to Table:", "图表转表"},
-				InputModes:  inputModes,
-				OutputModes: []string{"text/plain"},
-			},
-			{
-				ID:          "key-information-extraction",
-				Name:        "关键字段抽取 (KIE)",
-				Description: "按指定字段名从图片中抽取结构化 JSON；缺失字段返回 \"###\"。",
-				Tags:        []string{"ocr", "kie", "json", "extraction"},
-				Examples: []string{
-					`Extract the "name", "cpf", "birth_date". Format the output as a JSON object with keys: "name", "cpf", "birth_date". If an item is not in the image, use "###".`,
-				},
-				InputModes:  inputModes,
-				OutputModes: []string{"application/json", "text/plain"},
-			},
-		},
+		Skills:             agentSkills(),
 	}
 }
 
-func healthHandler(ocrBaseURL string) http.HandlerFunc {
+func healthHandler(ocrBaseURL, chatEngine string) http.HandlerFunc {
 	backendURL := strings.TrimRight(ocrBaseURL, "/")
 	backendURL = strings.TrimSuffix(backendURL, "/v1") + "/health"
 	client := &http.Client{Timeout: 2 * time.Second}
 
 	return func(w http.ResponseWriter, _ *http.Request) {
-		status := "ok"
-		backendOK := false
-		backendNote := ""
+		// 本进程健康只看自身；A2A 上游探测结果作为诊断字段附带，不影响 200。
+		// capabilities 描述工作台可展示的模式：ONNX 只暴露全文识别；
+		// response_format 字段映射属于 udpay 协议能力，不是通用 KIE。
+		payload := map[string]any{
+			"status":       "ok",
+			"agent":        agentName,
+			"chat_engine":  chatEngine,
+			"capabilities": workbenchCapabilities(),
+			"ocr_backend":  ocrBaseURL,
+			"time":         time.Now().Format(time.RFC3339),
+		}
 		if resp, err := client.Get(backendURL); err != nil {
-			status = "degraded"
-			backendNote = err.Error()
+			payload["backend_ok"] = false
+			payload["backend_error"] = err.Error()
 		} else {
 			resp.Body.Close()
-			backendOK = resp.StatusCode == http.StatusOK
-			if !backendOK {
-				status = "degraded"
-				backendNote = resp.Status
+			payload["backend_ok"] = resp.StatusCode == http.StatusOK
+			if resp.StatusCode != http.StatusOK {
+				payload["backend_status"] = resp.Status
 			}
 		}
-
-		payload := map[string]any{
-			"status":      status,
-			"agent":       agentName,
-			"ocr_backend": ocrBaseURL,
-			"backend_ok":  backendOK,
-			"time":        time.Now().Format(time.RFC3339),
-		}
-		if backendNote != "" {
-			payload["backend_error"] = backendNote
-		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		if !backendOK {
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}
 		_ = json.NewEncoder(w).Encode(payload)
 	}
 }
 
-func indexHandler(baseURL string) http.HandlerFunc {
+func indexHandler(baseURL, chatEngine string) http.HandlerFunc {
 	info := map[string]any{
-		"agent":        agentName,
-		"version":      "1.0.0",
-		"description":  "MiniCPM-OCR-1.0 A2A 智能体",
-		"agent_card":   baseURL + a2asrv.WellKnownAgentCardPath,
-		"json_rpc":     baseURL + jsonRPCPath,
-		"http_json":    baseURL + "/rest",
-		"health":       baseURL + "/health",
-		"protocol":     "A2A v" + a2a.Version,
-		"prompt_modes": []string{"Text Recognition:", "Table Recognition:", "Formula Recognition:", "Seal Recognition:", "Chart to Table:", "KIE template"},
+		"agent":            agentName,
+		"version":          "1.0.0",
+		"description":      "本地证件 OCR 智能体（A2A + OpenAI 兼容协议面）",
+		"chat_engine":      chatEngine,
+		"agent_card":       baseURL + a2asrv.WellKnownAgentCardPath,
+		"json_rpc":         baseURL + jsonRPCPath,
+		"http_json":        baseURL + "/rest",
+		"chat_completions": baseURL + chatCompletionsPath,
+		"models":           baseURL + modelsPath,
+		"health":           baseURL + "/health",
+		"web":              baseURL + "/",
+		"protocol":         "A2A v" + a2a.Version,
 	}
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -221,11 +146,15 @@ func indexHandler(baseURL string) http.HandlerFunc {
 }
 
 func main() {
-	listen := flag.String("listen", "127.0.0.1:8090", "A2A server listen address")
+	listen := flag.String("listen", "127.0.0.1:8090", "A2A/OpenAI server listen address")
 	publicURL := flag.String("public-url", "", "Public base URL advertised in the agent card (default: http://<listen>)")
-	ocrURL := flag.String("ocr-url", "http://127.0.0.1:18499/v1", "OpenAI-compatible MiniCPM-OCR base URL")
-	modelName := flag.String("model", "minicpm-ocr", "Model alias served by the OCR backend")
-	maxTokens := flag.Int("max-tokens", 4096, "Max output tokens per request")
+	ocrURL := flag.String("ocr-url", "http://127.0.0.1:18499/v1", "llama upstream used only for health diagnostics/rollback")
+	modelName := flag.String("model", "minicpm-ocr", "OpenAI model alias returned by /v1/models")
+	webDir := flag.String("web-dir", "web", "Static UI directory served at / (protocol workbench)")
+	ocrEngine := flag.String("ocr-engine", "stub", "OCR backend: stub|onnx")
+	ocrModels := flag.String("ocr-models", engine.DefaultModelDir(), "ONNX OCR model directory (det/cls/doc_ori/rec)")
+	ocrRec := flag.String("ocr-rec", "", "Override ONNX rec model file name")
+	ocrDict := flag.String("ocr-dict", "", "Override ONNX rec dictionary file name")
 	flag.Parse()
 
 	baseURL := strings.TrimRight(*publicURL, "/")
@@ -233,9 +162,17 @@ func main() {
 		baseURL = "http://" + *listen
 	}
 
-	ag, err := newAgent(strings.TrimRight(*ocrURL, "/"), *modelName, int32(*maxTokens))
+	recognizer, err := newChatRecognizer(*ocrEngine, *ocrModels, *ocrRec, *ocrDict)
 	if err != nil {
-		log.Fatalf("create ADK agent: %v", err)
+		log.Fatalf("create OCR recognizer: %v", err)
+	}
+	ag, err := newChatAgent(recognizer)
+	if err != nil {
+		log.Fatalf("create A2A agent: %v", err)
+	}
+	chat, err := newOpenAIServer(*modelName, recognizer)
+	if err != nil {
+		log.Fatalf("create OpenAI chat server: %v", err)
 	}
 
 	executor := adka2av2.NewExecutor(adka2av2.ExecutorConfig{
@@ -254,8 +191,10 @@ func main() {
 	mux.Handle(jsonRPCPath, a2asrv.NewJSONRPCHandler(handler))
 	mux.Handle(jsonRPCPath+"/", a2asrv.NewJSONRPCHandler(handler))
 	mux.Handle(restPrefix, http.StripPrefix(strings.TrimSuffix(restPrefix, "/"), a2asrv.NewRESTHandler(handler)))
-	mux.HandleFunc("/health", healthHandler(*ocrURL))
-	mux.HandleFunc("/", indexHandler(baseURL))
+	mux.HandleFunc("/health", healthHandler(*ocrURL, *ocrEngine))
+	mux.HandleFunc(chatCompletionsPath, chat.handleChat)
+	mux.HandleFunc(modelsPath, chat.handleModels)
+	mux.Handle("/", rootHandler(baseURL, *webDir, *ocrEngine))
 
 	srv := &http.Server{
 		Addr:              *listen,
@@ -263,11 +202,17 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	log.Printf("MiniCPM-OCR A2A agent listening on %s", *listen)
+	log.Printf("veriface OCR agent listening on %s", *listen)
 	log.Printf("  agent card : %s%s", baseURL, a2asrv.WellKnownAgentCardPath)
-	log.Printf("  JSON-RPC   : %s%s", baseURL, jsonRPCPath)
+	log.Printf("  JSON-RPC   : %s%s (engine %s)", baseURL, jsonRPCPath, *ocrEngine)
 	log.Printf("  HTTP+JSON  : %s/rest", baseURL)
-	log.Printf("  OCR backend: %s (model %s)", *ocrURL, *modelName)
+	log.Printf("  chat       : %s (engine %s)", baseURL+chatCompletionsPath, *ocrEngine)
+	log.Printf("  models     : %s", baseURL+modelsPath)
+	log.Printf("  web        : %s (dir %s)", baseURL+"/", *webDir)
+	if strings.EqualFold(*ocrEngine, "onnx") {
+		log.Printf("  ONNX models: %s", *ocrModels)
+	}
+	log.Printf("  llama probe: %s (health diagnostics only)", *ocrURL)
 
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server failed: %v", err)

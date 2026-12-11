@@ -13,6 +13,9 @@ func TestParseMRZTD1RealSample(t *testing.T) {
 	if !ok {
 		t.Fatalf("校验未通过: %+v", f)
 	}
+	if f.Format != "TD1" {
+		t.Errorf("Format=%q，期望 TD1", f.Format)
+	}
 	if f.DateOfBirth != "1986-05-05" {
 		t.Errorf("DOB=%q，期望 1986-05-05", f.DateOfBirth)
 	}
@@ -27,6 +30,41 @@ func TestParseMRZTD1RealSample(t *testing.T) {
 	}
 	if f.ChecksPassed < 3 {
 		t.Errorf("通过校验位 %d 个，期望 ≥3", f.ChecksPassed)
+	}
+}
+
+func TestParseMRZTD3ICAOSample(t *testing.T) {
+	// ICAO 9303 标准示例（TD3 2×44，护照）。
+	lines := []string{
+		"P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<",
+		"L898902C36UTO7408122F1204159ZE184226B<<<<<10",
+	}
+	f, ok := ParseMRZ(lines)
+	if !ok {
+		t.Fatalf("校验未通过: %+v", f)
+	}
+	if f.Format != "TD3" {
+		t.Errorf("Format=%q，期望 TD3", f.Format)
+	}
+	if f.DocumentNumber != "L898902C3" {
+		t.Errorf("DocNum=%q，期望 L898902C3", f.DocumentNumber)
+	}
+	if f.DateOfBirth != "1974-08-12" || f.ExpiryDate != "2012-04-15" {
+		t.Errorf("DOB=%q Expiry=%q", f.DateOfBirth, f.ExpiryDate)
+	}
+	if f.MRZName() != "ERIKSSON ANNA MARIA" {
+		t.Errorf("Name=%q", f.MRZName())
+	}
+}
+
+func TestParseMRZTD3RejectsBadCheckDigits(t *testing.T) {
+	// 护照号、出生日期、有效期三个校验位都改坏，复合校验也必须失败。
+	lines := []string{
+		"P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<",
+		"L898902C06UTO7408120F1204150ZE184226B<<<<<10",
+	}
+	if f, ok := ParseMRZ(lines); ok {
+		t.Fatalf("坏校验位不应通过: %+v", f)
 	}
 }
 

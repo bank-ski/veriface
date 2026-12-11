@@ -2,7 +2,8 @@
 
 本地化身份核验与文档识别服务，包含：
 
-- **MiniCPM-OCR-1.0**：基于 `llama.cpp` 运行 `Q4_K_M` GGUF，提供中文 Web 工作台（`web/index.html`）、批量 CLI（`cmd/demo`）与 A2A v1.0 智能体（`cmd/a2a-server`、`cmd/a2a-client`）；
+- **证件 OCR 智能体（ONNX）**：进程内 PP-OCR 检测/识别 + 巴西证件配方（护照走 TD3 MRZ），提供 A2A v1.0（当前 1 个文本识别 skill）、OpenAI 兼容 `/v1` 与中文 Web 工作台（`web/index.html`，`cmd/a2a-server`）；
+- **MiniCPM-OCR-1.0（llama.cpp）**：基于 `Q4_K_M` GGUF，供 `face-server` OCR 代理、批量 CLI（`cmd/demo`）与回滚链路使用；
 - **ONNX 人脸与活体**：基于 ONNX Runtime（purego 绑定，无 CGO）运行 YuNet、SFace（128 维）与 MiniFASNetV2，提供独立 HTTP 服务与体验页（`cmd/face-server`、`web/face/`）；
 - **UDPay 身份适配层**：提供 16 个 `/api/v2/identities/*` 端点、进程内 `CoreEngine`、PostgreSQL 持久化与同步 webhook 回调（`cmd/udpay`、`internal/adapter/udpay`）；人脸采集页源码位于 `web/identity-face/`，生产由 `veriface-frontend` 托管于 `/identity/face`。
 
@@ -57,7 +58,8 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 ### udpay OCR 模式
 
 - `OCR_IMAGE_MODE`：`multi`（默认，正反面单次请求）/ `single`（正面优先 + 竖图 90°/270° 重试 + `br_cin`/`br_rg` 缺字段补背面）；
-- `OCR_PROMPT_MODE`：`generic`（默认，仅抽取 `name`/`cpf`，`document_number=cpf`）/ `layout`（完整版式字段）；
+- `OCR_PROMPT_MODE`：`generic`（默认，固定抽取 `name`/`cpf`，`document_number=cpf`；护照姓名可由 ONNX 从 TD3 机读区回填，护照号/有效期需 `layout`）/ `layout`（完整版式字段）；
+- ONNX 版对 `national_id`/`cn_resident_id` 提供通用证件兜底：schema 含 `document_number`/`expiry_date` 时优先 MRZ、其次标签；与 llama 版互相独立，适配器只切 `OCR_BASE_URL`，不做按证件类型路由；
 - 未知模式值启动失败。
 
 ## 2. 批量 OCR CLI（ADK）
@@ -67,7 +69,7 @@ go build -o bin/ocr-demo ./cmd/demo
 ./bin/ocr-demo -dir ./testdata -mode ocr -out ./results_ocr.json
 ```
 
-## 3. A2A 智能体
+## 3. A2A 智能体与 OpenAI 协议面
 
 ```bash
 ./scripts/start_a2a.sh          # 默认 127.0.0.1:8090
@@ -75,20 +77,25 @@ go build -o bin/ocr-demo ./cmd/demo
 
 | 端点 | 说明 |
 | --- | --- |
-| `GET /.well-known/agent-card.json` | Agent Card（6 个 skill，JSON-RPC + HTTP+JSON） |
+| `GET /.well-known/agent-card.json` | Agent Card（1 个 skill：证件文本识别；JSON-RPC + HTTP+JSON） |
 | `POST /a2a` | A2A JSON-RPC 1.0（`SendMessage` / `SendStreamingMessage` / `GetTask` / `CancelTask`） |
 | `POST /rest/message:send` | HTTP+JSON 非流式 |
 | `POST /rest/message:stream` | HTTP+JSON SSE 流式 |
-| `GET /health` | 探测 OCR 上游（异常返回 503 `degraded`） |
-| `GET /` | 端点索引 JSON |
+| `POST /v1/chat/completions` | OpenAI 兼容，流式/非流式；默认进程内 ONNX，带 `json_schema` 时按受支持字段映射、缺失 `###`；无 schema 返回全文；`OCR_ENGINE=stub` 时返回协议桩 |
+| `GET /v1/models` | 模型别名列表（默认 `minicpm-ocr`，仅兼容别名，工作台不展示） |
+| `GET /health` | 本进程固定健康 `200`（`chat_engine=stub\|onnx`、`capabilities` 由 skill 定义派生）；附带上游探测结果，后端异常不改变 HTTP 状态 |
+| `GET /` | Web 工作台 `web/index.html`；静态目录缺失时退回端点索引 JSON |
 
-调用要求：携带请求头 `A2A-Version: 1.0`，JSON-RPC 方法名使用驼峰形式（如 `SendMessage`）。
+> `scripts/start_a2a.sh` 默认 `OCR_ENGINE=onnx`，需要 `ORT_LIB_PATH` 与 `models/ppocr`；`OCR_ENGINE=stub` 回到协议桩。A2A 与 OpenAI 面共用同一个识别后端：A2A 当前只声明全文识别，ONNX 的 `response_format` 字段映射仍供 udpay 使用，不作为通用 KIE 展示。`-ocr-url` 仅用于 `/health` 诊断/回滚，不再参与 A2A OCR。a2a 镜像默认仍以 stub 运行，ONNX 运行时与模型卷在 M2 部署补齐。
+
+相关环境变量：`OCR_ENGINE`（`onnx`/`stub`）、`OCR_MODELS`、`OCR_REC`、`OCR_DICT`、`ORT_LIB_PATH`；也可直接使用 `-ocr-engine`、`-ocr-models`、`-ocr-rec`、`-ocr-dict` 参数。
+
+A2A 调用需携带 `A2A-Version: 1.0`，JSON-RPC 方法名使用驼峰形式（如 `SendMessage`）。`/v1/*` 协议面不读取该请求头。ONNX 模式下 A2A 提示词仅作为消息文本，识别由图片驱动。
 
 ```bash
 go build -o bin/a2a-client ./cmd/a2a-client
-./bin/a2a-client -image "testdata/巴西证件/CIN/3/正面.png" -prompt "文本识别"
-./bin/a2a-client -stream -image "testdata/巴西证件/CIN/4/正面.jpg" \
-  -prompt 'Extract the "name", "cpf", "birth_date", "valid_until". Format the output as a JSON object with keys: "name", "cpf", "birth_date", "valid_until". If an item is not in the image, use "###".'
+./bin/a2a-client -image "testdata/巴西证件/CIN/3/正面.png" -prompt "识别图片文字"
+./bin/a2a-client -stream -image "testdata/巴西证件/CIN/4/正面.jpg" -prompt "识别图片文字"
 ```
 
 ## 4. 人脸核验与静默活体服务
@@ -177,7 +184,7 @@ bash scripts/deploy_all.sh <RELEASE>
 ```text
 cmd/
   face-server/     人脸比对、活体、动作、OCR 代理 HTTP 服务（purego 调 ONNX Runtime）
-  a2a-server/      A2A v1.0 智能体服务
+  a2a-server/      A2A v1.0 智能体 + OpenAI 兼容协议面（ONNX/stub）
   a2a-client/      A2A 客户端 CLI
   udpay/           UDPay 身份适配层入口（purego + PostgreSQL）
   demo/            ADK 批量 OCR CLI
