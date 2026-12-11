@@ -1,0 +1,76 @@
+package pipeline
+
+import "testing"
+
+// CIN/40 背面真实机读区（TD1 3×30，巴西 CIN）。
+func TestParseMRZTD1RealSample(t *testing.T) {
+	lines := []string{
+		"IDBRA354449028335444902850<<8",
+		"8605054F3507175BRA<<<<<<<<<<<4",
+		"PRISC<RIBEIRO<SIQUEIRA<ARIANE",
+	}
+	f, ok := ParseMRZ(lines)
+	if !ok {
+		t.Fatalf("校验未通过: %+v", f)
+	}
+	if f.DateOfBirth != "1986-05-05" {
+		t.Errorf("DOB=%q，期望 1986-05-05", f.DateOfBirth)
+	}
+	if f.ExpiryDate != "2035-07-17" {
+		t.Errorf("Expiry=%q，期望 2035-07-17", f.ExpiryDate)
+	}
+	if f.DocumentNumber != "354449028" {
+		t.Errorf("DocNum=%q，期望 354449028", f.DocumentNumber)
+	}
+	if f.Sex != "F" || f.Nationality != "BRA" {
+		t.Errorf("Sex=%q Nat=%q", f.Sex, f.Nationality)
+	}
+	if f.ChecksPassed < 3 {
+		t.Errorf("通过校验位 %d 个，期望 ≥3", f.ChecksPassed)
+	}
+}
+
+func TestMRZCheckDigit(t *testing.T) {
+	// ICAO 9303 示例：L898902C< 的校验位为 3。
+	if got := mrzCheckDigit("L898902C<"); got != 3 {
+		t.Errorf("mrzCheckDigit(L898902C<)=%d，期望 3", got)
+	}
+	// 巴西样例：354449028 → 3
+	if got := mrzCheckDigit("354449028"); got != 3 {
+		t.Errorf("mrzCheckDigit(354449028)=%d，期望 3", got)
+	}
+	// 860505 → 4
+	if got := mrzCheckDigit("860505"); got != 4 {
+		t.Errorf("mrzCheckDigit(860505)=%d，期望 4", got)
+	}
+}
+
+func TestParseMRZRejectsGarbage(t *testing.T) {
+	if _, ok := ParseMRZ([]string{"NOME", "CPF 123"}); ok {
+		t.Fatal("非机读区文本不应通过")
+	}
+	// 校验位错误应拒绝。
+	if _, ok := ParseMRZ([]string{
+		"IDBRA354449028935444902850<<8",
+		"8605059F3507175BRA<<<<<<<<<<<4",
+		"PRISC<RIBEIRO<SIQUEIRA<ARIANE",
+	}); ok {
+		t.Fatal("校验位错误不应通过")
+	}
+}
+
+func TestMRZBoxes(t *testing.T) {
+	// 三条长行 + 一条普通行。
+	boxes := []TextBox{}
+	add := func(x0, y0, x1, y1 float64) {
+		boxes = append(boxes, TextBox{Quad: Quad{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}})
+	}
+	add(20, 100, 700, 120)
+	add(20, 125, 700, 145)
+	add(20, 150, 700, 170)
+	add(20, 300, 300, 330) // 普通行（不够长）
+	got := MRZBoxes(boxes, 720)
+	if len(got) != 3 {
+		t.Fatalf("MRZBoxes 返回 %d 行，期望 3", len(got))
+	}
+}
