@@ -8,7 +8,8 @@ import (
 
 // DetOptions 是文本检测参数（PP-OCR DB 默认口径）。
 type DetOptions struct {
-	MaxSide   int     // 长边上限（32 倍数对齐）
+	MaxSide   int     // 缩放边长基准（LimitType=max 时为长边上限，min 时为短边下限）
+	LimitType string  // "max"（仅缩小大图，PP-OCR v4 口径）或 "min"（放大小图，官方 FAQ 推荐 CPU 口径）；空按 max
 	BinThresh float64 // 概率图二值化阈值
 	BoxThresh float64 // 连通域平均分阈值
 	Unclip    float64 // box 扩张系数（面积×系数/周长）
@@ -16,7 +17,9 @@ type DetOptions struct {
 	Padding   float64 // 推理前四周白边比例（贴边文本行易漏检，BR 口径 0.1–0.2）
 }
 
-// DefaultDetOptions 返回 PaddleOCR 默认参数（含 10% 白边 padding）。
+// DefaultDetOptions 返回检测参数（含 10% 白边 padding）。DB 阈值 0.3/0.5/1.6
+// 是 PP-OCRv6_medium_det 在 90 份本地证件上的实测最优（官方默认 0.2/0.45/1.4
+// 校验通过 27/90，低于本组 30/90；参数可经 OCR_LAB_DET_* 环境变量覆盖做 A/B）。
 func DefaultDetOptions() DetOptions {
 	return DetOptions{MaxSide: 1280, BinThresh: 0.3, BoxThresh: 0.5, Unclip: 1.6, MinArea: 12, Padding: 0.1}
 }
@@ -35,9 +38,22 @@ func Detect(r OnnxRunner, img *image.NRGBA, opt DetOptions) ([]TextBox, error) {
 	drawDraw(padded, image.Rect(px, py, px+w, py+h), img)
 
 	pw, ph := padded.Rect.Dx(), padded.Rect.Dy()
+	// 官方 DetResizeForTest 语义：limit_type=max 时仅当长边超过基准才缩小；
+	// limit_type=min 时短边不足基准则等比放大（只放大不缩小）。
+	limitType := opt.LimitType
+	if limitType == "" {
+		limitType = "max"
+	}
 	ratio := 1.0
-	if mx := max(pw, ph); mx > opt.MaxSide {
-		ratio = float64(opt.MaxSide) / float64(mx)
+	switch limitType {
+	case "min":
+		if mn := min(pw, ph); mn < opt.MaxSide {
+			ratio = float64(opt.MaxSide) / float64(mn)
+		}
+	default:
+		if mx := max(pw, ph); mx > opt.MaxSide {
+			ratio = float64(opt.MaxSide) / float64(mx)
+		}
 	}
 	rw := roundUp32(int(float64(pw)*ratio + 0.5))
 	rh := roundUp32(int(float64(ph)*ratio + 0.5))

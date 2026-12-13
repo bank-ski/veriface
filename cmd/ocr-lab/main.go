@@ -42,8 +42,9 @@ func main() {
 	dumpRef := flag.String("dump", "", "单样本诊断：CIN/5（需配合 -batch 指样本根目录）")
 	recFile := flag.String("rec-onnx", "", "覆盖识别模型文件名（默认 ppocrv6_medium_rec.onnx）")
 	recDict := flag.String("rec-dict", "", "覆盖识别字典文件名（默认 ppocrv6_dict.txt，需与识别模型配套）")
+	detFile := flag.String("det-onnx", "", "覆盖检测模型文件名（默认 PP-OCRv6_medium_det.onnx）")
 	flag.Parse()
-	models = newOCRModels(*dir).WithRec(*recFile, *recDict)
+	models = newOCRModels(*dir).WithDet(*detFile).WithRec(*recFile, *recDict)
 	recipe = brazil.NewScheme()
 
 	if *batchCPUProfile != "" && (*batchDir == "" || *dumpRef != "") {

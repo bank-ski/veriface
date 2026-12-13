@@ -129,6 +129,7 @@ type Models struct {
 	Dir        string
 	RecFile    string
 	RecDict    string
+	DetFile    string
 	CPUProfile bool // 首次加载前由批量评测设置
 
 	once      sync.Once
@@ -152,11 +153,25 @@ func (m *Models) WithRec(file, dict string) *Models {
 	return m
 }
 
+// WithDet 覆盖 det 模型文件名（A/B 评测用）。
+func (m *Models) WithDet(file string) *Models {
+	if file != "" {
+		m.DetFile = file
+	}
+	return m
+}
+
 // Load 首次调用时加载全部模型；失败结果会被缓存。
 func (m *Models) Load() error {
 	m.once.Do(func() {
 		files := map[string]string{
-			"det": "ch_PP-OCRv4_det_mobile.onnx",
+			// 默认 det = PP-OCRv6_medium_det（59MB，PaddleOCR v6 三档中
+			// 精度最高档）：90 份本地证件实测校验通过 30/90（v4 mobile 为
+			// 21/90），姓名 +3；代价是每份约 +0.8s、镜像 +56MB。
+			// 备选（WithDet 切换）：ch_PP-OCRv4_det_mobile.onnx（4.7MB，
+			// 低耗时场景）；官方 DB 参数 thresh 0.2/box 0.45/unclip 1.4 在
+			// 本集上反而比现行参数差（见 det 模型切换评测记录）。
+			"det": "PP-OCRv6_medium_det.onnx",
 			"cls": "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
 			// 默认 rec = PP-OCRv6_medium：变音符号正确、多语种覆盖、体积性能好；
 			// 已知取舍是该模型不输出词间空格。
@@ -169,6 +184,9 @@ func (m *Models) Load() error {
 		}
 		if m.RecFile != "" {
 			files["rec"] = m.RecFile
+		}
+		if m.DetFile != "" {
+			files["det"] = m.DetFile
 		}
 		dictFile := "ppocrv6_dict.txt"
 		if m.RecDict != "" {

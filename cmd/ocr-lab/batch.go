@@ -571,7 +571,7 @@ func dumpOrientProbe(img *image.NRGBA) {
 	}
 	angles := map[int]*image.NRGBA{0: img, 90: pipeline.Rotate90CW(img), 180: pipeline.Rotate180(img), 270: pipeline.Rotate270CW(img)}
 	for _, a := range []int{0, 90, 180, 270} {
-		boxes, err := pipeline.Detect(models.Det, angles[a], pipeline.DefaultDetOptions())
+		boxes, err := pipeline.Detect(models.Det, angles[a], detOptions())
 		if err != nil {
 			fmt.Printf("  %3d°: det 失败 %v\n", a, err)
 			continue

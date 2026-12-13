@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -301,13 +302,37 @@ func (s *session) runNext(m *ocrModels) (*stepResult, error) {
 	return res, nil
 }
 
-// detOptions 保留整图检测尺寸的配置入口。
+// detOptions 检测参数的配置入口（A/B 评测用）：缩放基准与 DB 后处理阈值
+// 均可由环境变量覆盖。官方 PP-OCRv6 det 口径为 thresh 0.2 / box_thresh 0.45
+// / unclip 1.4 + limit min:960；v4 口径为 0.3 / 0.5 / 1.6 + max 缩放。
 func detOptions() pipeline.DetOptions {
 	opts := pipeline.DefaultDetOptions()
 	if v := os.Getenv("OCR_LAB_DET_MAXSIDE"); v != "" {
 		var n int
 		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 640 {
 			opts.MaxSide = n
+		}
+	}
+	if v := os.Getenv("OCR_LAB_DET_LIMIT"); v != "" {
+		var n int
+		var t string
+		if _, err := fmt.Sscanf(v, "%4s:%d", &t, &n); err == nil && n >= 640 && (t == "min" || t == "max") {
+			opts.LimitType, opts.MaxSide = t, n
+		}
+	}
+	if v := os.Getenv("OCR_LAB_DET_THRESH"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f < 1 {
+			opts.BinThresh = f
+		}
+	}
+	if v := os.Getenv("OCR_LAB_DET_BOX_THRESH"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f < 1 {
+			opts.BoxThresh = f
+		}
+	}
+	if v := os.Getenv("OCR_LAB_DET_UNCLIP"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			opts.Unclip = f
 		}
 	}
 	return opts
