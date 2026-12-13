@@ -20,8 +20,12 @@ type DetOptions struct {
 // DefaultDetOptions 返回检测参数（含 10% 白边 padding）。DB 阈值 0.3/0.5/1.6
 // 是 PP-OCRv6_medium_det 在 90 份本地证件上的实测最优（官方默认 0.2/0.45/1.4
 // 校验通过 27/90，低于本组 30/90；参数可经 OCR_LAB_DET_* 环境变量覆盖做 A/B）。
+// MaxSide 1600：竖拍证件（720×1280）加 padding 后长边 1408 在 1280 下必被
+// 缩放，底纹压字字段会漏检（实测 CIN/162 的 CPF 缩 9% 后概率图卡在
+// BinThresh 0.3 之下）；90 份对照 1600 与 1280 持平（CIN/RG/CNH 命中与
+// 校验全部落在 ±2 噪声内），代价每份约 +0.2s。
 func DefaultDetOptions() DetOptions {
-	return DetOptions{MaxSide: 1280, BinThresh: 0.3, BoxThresh: 0.5, Unclip: 1.6, MinArea: 12, Padding: 0.1}
+	return DetOptions{MaxSide: 1600, BinThresh: 0.3, BoxThresh: 0.5, Unclip: 1.6, MinArea: 12, Padding: 0.1}
 }
 
 var detMean = [3]float32{0.485, 0.456, 0.406}
