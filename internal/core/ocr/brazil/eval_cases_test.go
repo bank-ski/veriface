@@ -303,3 +303,71 @@ func TestRgBareLabelNoDots(t *testing.T) {
 		t.Fatalf("RG=%q err=%v，期望裸标签解析 29342545", side.RG, err)
 	}
 }
+
+func TestCinParaibaCoRowIssueDateAndState(t *testing.T) {
+	// Paraíba 联邦 CIN：LOCAL 与 Emissão 共排，值行「JOÃO PESSOA / PB
+	// 30/07/2024」被 place 截断时回收签发日期与州；机关 SESDS-PB 在
+	// 白名单。此前 IssueDate/IssuingState 双空触发必填 invalid（实测
+	// CIN/74 双面合并校验失败）。
+	back := []string{
+		"Filiacao /Filiation",
+		"ANTONIO NUNES PEREIRA",
+		"Orgao Expedidor / Card Issuer",
+		"Secretaria de Estado da Seguranca e da Defesa Social-",
+		"SESDS-PB",
+		"Local / Place of Issue nississue",
+		"JOAO PESSOA / PB 30/07/2024",
+	}
+	front := []string{
+		"REPUBLICA FEDERATIVA DO BRASIL",
+		"IDENTIDADE NACIONAL",
+		"NOME ALANCLAY NUNES PEREIRA",
+		"CPF 111.444.777-35",
+		"DATA DE NASCIMENTO 29/07/1970",
+		"VALIDADE 29/07/2034",
+	}
+	_, fields := BrazilScheme{}.Extract(front, back, "br_cin")
+	if fields["issue_date"] != "2024-07-30" {
+		t.Fatalf("issue_date=%q，期望共排日期回收 2024-07-30", fields["issue_date"])
+	}
+	if fields["issuing_state"] != "PB" {
+		t.Fatalf("issuing_state=%q，期望尾段州回填 PB", fields["issuing_state"])
+	}
+	res := BrazilScheme{}.Validate(front, back, "br_cin", "2026-12-13", fields)
+	if res.Verdict != "pass" {
+		t.Fatalf("verdict=%q detail=%q，期望双面合并校验通过", res.Verdict, res.Detail)
+	}
+}
+
+func TestCinSpLirgdAuthorityAndLeadingSerial(t *testing.T) {
+	// SP 联邦 CIN：机关 IIRGD 的 II→L 误读（LIRGD-SP）+ place 值行行首
+	// 粘连装饰编号（8716-3 RIBEIRÃO PRETO 02/07/2026）。此前机关白名单
+	// 不认变体、行首编号让共排回收整行跳过（实测 CIN/250 双面合并校验
+	// invalid）。
+	back := []string{
+		"Filiacao /Filiation",
+		"Onghe Expedidor / Cand lsaue",
+		"LIRGD-SP",
+		"Local/ Place of Issue Emissao Issue",
+		"8716-3 RIBEIRAO PRETO 02/07/2026",
+	}
+	front := []string{
+		"REPUBLICA FEDERATIVA DO BRASIL",
+		"CARTEIRA DE IDENTIDADE",
+		"NOME SONIA MARIA DOS SANTOS",
+		"CPF 111.444.777-35",
+		"DATA DE NASCIMENTO 04/10/1982",
+		"VALIDADE 02/07/2036",
+	}
+	_, fields := BrazilScheme{}.Extract(front, back, "br_cin")
+	if fields["issuing_authority"] == "" || fields["issuing_state"] != "SP" {
+		t.Fatalf("authority=%q state=%q，期望 LIRGD 误读识别 SP", fields["issuing_authority"], fields["issuing_state"])
+	}
+	if fields["issuing_place"] != "RIBEIRAO PRETO" {
+		t.Fatalf("place=%q，期望剥行首编号后提取 RIBEIRAO PRETO", fields["issuing_place"])
+	}
+	res := BrazilScheme{}.Validate(front, back, "br_cin", "2026-12-13", fields)
+	if res.Verdict != "pass" {
+		t.Fatalf("verdict=%q detail=%q，期望双面合并校验通过", res.Verdict, res.Detail)
+	}
+}

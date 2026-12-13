@@ -42,7 +42,7 @@ var (
 	reBilingualRgTitle = regexp.MustCompile(`^RE[A-Z]*[ \t]+GERAL[ \t]*-[ \t]*[A-Z]{2,4}[ \t]*/[ \t]*[A-Z]+[ \t]+[A-Z]+`)
 	reRgBody           = regexp.MustCompile(`^(?:N[Oº°.]\s*)?([A-Z]{0,3}[\s.,-]*\d[\d.,\s-]{3,18}[\dX])`)
 	reViaCount         = regexp.MustCompile(`\b\d{1,2}[ªºA.]*[ \t]*VIA`)
-	reAuthority        = regexp.MustCompile(`\b(?:SSP|SDS|SESP|SEJUSP|PC|PCMG|PCERJ|IFP|IIRGD|IGP|ITEP)(?:\s*[-/.]\s*|\s+)(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b`)
+	reAuthority        = regexp.MustCompile(`\b(?:SSP|SDS|SESP|SEJUSP|SESDS|PC|PCMG|PCERJ|IFP|[IL]IRGD|IGP|ITEP)(?:\s*[-/.]\s*|\s+)(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b`)
 	reStateInAuth      = regexp.MustCompile(`[-/.\s](AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b`)
 	reOrgaoLabel       = regexp.MustCompile(`ORGAO\s+(?:EXPEDIDOR|EMISSOR)`)
 	reSecretaria       = regexp.MustCompile(`SECRETARIA (?:D[AE] )?(?:ESTADO D[AE] )?SEGURANCA(?: PUBLICA)?|POLICIA (?:CIVIL|CIENTIFICA)|INSTITUTO DE IDENTIFICACAO`)
@@ -339,7 +339,27 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 	for _, v := range candidates(text, reLocalLabel, nil) {
 		cand := strings.TrimSpace(strings.TrimSuffix(v, "PLACE OF ISSUE"))
 		cand = strings.TrimSpace(stripLabelNoise(cand))
+		// 行首粘连的装饰编号/序列（实测「8716-3 RIBEIRÃO PRETO …」）先剥，
+		// 否则 IndexAny 命中行首（i=0）导致整行跳过、共排日期与州都丢。
+		cand = regexp.MustCompile(`^\d{1,4}[-–.]\d{0,2}[ \t]+`).ReplaceAllString(cand, "")
 		if i := strings.IndexAny(cand, "0123456789/"); i > 0 {
+			tail := cand[i:]
+			// 截断尾段先回收共排信息（联邦 CIN 2022 的 Local 与
+			// Emissão 同排：实测「JOÃO PESSOA / PB 30/07/2024」）：
+			// 行尾完整日期是签发日期，"/ 州缩写"回填签发州。
+			if side.IssueDate == "" {
+				for _, m := range reDate.FindAllString(tail, -1) {
+					if d := ParseDate(m); d != "" {
+						side.IssueDate = d
+						break
+					}
+				}
+			}
+			if side.IssuingState == "" {
+				if m := reStateInAuth.FindStringSubmatch(tail); m != nil {
+					side.IssuingState = m[1]
+				}
+			}
 			cand = strings.TrimSpace(cand[:i])
 		}
 		cand = strings.Join(strings.Fields(cand), " ")
@@ -381,9 +401,12 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 			}
 		}
 	}
-	if side.IssueDate, err = uniqueDate(candidates(text, reIssueLabel, nil)); err != nil {
-		recordErr(err)
-		side.IssueDate = ""
+	// 标签层提取仅在拿到值时覆盖：LOCAL 共排回收的签发日期（place 截断
+	// 尾段）不得被空结果冲掉（实测 CIN/74）。
+	if v, derr := uniqueDate(candidates(text, reIssueLabel, nil)); derr != nil {
+		recordErr(derr)
+	} else if v != "" {
+		side.IssueDate = v
 	}
 	if side.ExpiryDate, err = uniqueDate(candidates(text, reExpiryLabel, nil)); err != nil {
 		recordErr(err)
@@ -674,7 +697,10 @@ func isoParts(iso string) (y, m, d int) {
 
 // FindIdentityTitle 找 CARTEIRA DE IDENTIDADE（可含 NACIONAL）卡头词。
 func FindIdentityTitle(lines []string) string {
-	re := regexp.MustCompile(`\bCARTEIRA\s*DE\s*/?\s*IDENTIDADE\b(?:\s+NACIONAL\b)?`)
+	// 联邦 CIN 存在无 CARTEIRA 前缀的「IDENTIDADE NACIONAL」卡头写法
+	//（与 classifyCardHead 的特征一致），此前只认 CARTEIRA 开头会误判
+	// 该版式非证件（实测 CIN/74 合成复现）。
+	re := regexp.MustCompile(`\b(?:CARTEIRA\s*DE\s*/?\s*IDENTIDADE(?:\s+NACIONAL)?|IDENTIDADE\s+NACIONAL)`)
 	joined := strings.Join(lines, "\n")
 	return re.FindString(joined)
 }
