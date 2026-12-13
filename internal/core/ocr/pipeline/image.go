@@ -5,6 +5,13 @@ import (
 	"image"
 	"image/draw"
 
+	// 解码格式随本包注册：任何 import pipeline 的入口（a2a-server / ocr-lab 等）
+	// 不再依赖顶层 ocr 包或传递依赖是否恰好被引入。格式集合须与
+	// TestDecodeImageFormats 保持一致。
+	_ "golang.org/x/image/webp"
+	_ "image/jpeg"
+	_ "image/png"
+
 	xdraw "golang.org/x/image/draw"
 )
 
@@ -90,7 +97,7 @@ func ToGray(src *image.NRGBA) []float64 {
 	return gray
 }
 
-// DecodeImage 解码 jpeg/png 并统一为 NRGBA。
+// DecodeImage 解码 jpeg/png/webp 并统一为 NRGBA。
 func DecodeImage(data []byte) (*image.NRGBA, error) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
