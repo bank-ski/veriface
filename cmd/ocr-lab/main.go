@@ -75,6 +75,8 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/upload", handleUpload)
+	mux.HandleFunc("POST /api/browse", handleBrowse)
+	mux.HandleFunc("POST /api/open", handleOpen)
 	mux.HandleFunc("POST /api/next", handleNext)
 
 	const webDir = "web/ocr-lab/dist"
@@ -92,6 +94,17 @@ type uploadResponse struct {
 	Steps     []stepMeta        `json:"steps"`
 	Result    *stepResult       `json:"result"`
 	Originals map[string]string `json:"originals"`
+	FrontPath string            `json:"frontPath,omitempty"` // /api/open 的来源文件（树高亮用）
+	BackPath  string            `json:"backPath,omitempty"`
+}
+
+// decodeJSONBody 读取并解析一个 JSON 请求体。
+func decodeJSONBody(r *http.Request, v any) error {
+	defer r.Body.Close()
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		return fmt.Errorf("解析 JSON: %w", err)
+	}
+	return nil
 }
 
 func readSide(r *http.Request, field, label string) (*sideState, error) {
@@ -130,26 +143,12 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	s, err := newSession(front, back, r.FormValue("type"), recipe)
+	resp, err := startSessionFromSides(front, back, r.FormValue("type"), "", "")
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "创建会话: %v", err)
+		httpError(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
-	// 上传即执行第一步（质量门，不依赖模型）。
-	res, err := s.runNext(models)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "质量门: %v", err)
-		return
-	}
-	sessions.mu.Lock()
-	sessions.m[s.id] = s
-	sessions.mu.Unlock()
-
-	originals := map[string]string{"front": jpegDataURL(front.orig)}
-	if back != nil {
-		originals["back"] = jpegDataURL(back.orig)
-	}
-	writeJSON(w, http.StatusOK, uploadResponse{ID: s.id, Steps: stepDefs, Result: res, Originals: originals})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 type nextRequest struct {
@@ -158,8 +157,8 @@ type nextRequest struct {
 
 func handleNext(w http.ResponseWriter, r *http.Request) {
 	var req nextRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		httpError(w, http.StatusBadRequest, "解析 JSON: %v", err)
+	if err := decodeJSONBody(r, &req); err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
 	sessions.mu.Lock()

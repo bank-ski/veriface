@@ -8,8 +8,10 @@ const props = defineProps<{
   hasSession: boolean
   finished: boolean
   busy: boolean
+  sampleLabel?: string
+  sampleTitle?: string
 }>()
-const emit = defineEmits<{ (e: 'upload'): void; (e: 'next'): void }>()
+const emit = defineEmits<{ (e: 'next'): void }>()
 
 const which = ref(0)
 watch(() => props.result?.index, () => { which.value = 0 })
@@ -38,8 +40,8 @@ const cropTitle = computed(() =>
 <template>
   <div class="viewer card">
     <div class="tools">
-      <t-button theme="primary" :loading="busy && !hasSession" @click="emit('upload')">上传证件（可双面）</t-button>
-      <t-button :disabled="!hasSession || finished || busy" @click="emit('next')">{{ nextLabel }}</t-button>
+      <t-button theme="primary" :disabled="!hasSession || finished || busy" :loading="busy && hasSession" @click="emit('next')">{{ nextLabel }}</t-button>
+      <span v-if="sampleLabel" class="sample" :title="sampleTitle">{{ sampleLabel }}</span>
       <div v-if="hasImage2" class="tabs">
         <t-radio-group v-model="which" variant="default-filled" size="small">
           <t-radio-button :value="0">归一前</t-radio-button>
@@ -49,7 +51,7 @@ const cropTitle = computed(() =>
       <span v-if="result" class="meta">{{ result.title }} · {{ result.durationMs }} ms · {{ result.index + 1 }}/{{ result.total }}</span>
     </div>
 
-    <div v-if="!hasSession" class="dropzone">JPG / PNG，一次选择 1–2 张：第 1 张为正面，第 2 张为背面（可选）</div>
+    <div v-if="!hasSession" class="dropzone">在左侧文件树中点击证件图片开始（正面图会自动配对同目录的反面）</div>
 
     <div v-if="result" class="imgs" :class="{ dual: sideEntries.length > 1 }">
       <figure v-for="e in sideEntries" :key="e.key" class="fig">
@@ -102,6 +104,16 @@ const cropTitle = computed(() =>
   color: var(--td-text-color-placeholder);
   font-size: 12px;
   margin-left: auto;
+}
+
+.sample {
+  color: var(--td-text-color-secondary);
+  font-size: 12.5px;
+  font-family: ui-monospace, Menlo, monospace;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dropzone {

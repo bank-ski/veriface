@@ -76,7 +76,7 @@ const esc = (s: unknown) => String(s ?? '')
   <div class="panel card">
     <div class="panel-title">{{ result ? result.title + ' · 数据' : '数据面板' }}</div>
 
-    <div v-if="!result" class="empty">等待上传</div>
+    <div v-if="!result" class="empty">等待选择图片</div>
 
     <template v-else-if="result.step === 'quality'">
       <div class="kv">

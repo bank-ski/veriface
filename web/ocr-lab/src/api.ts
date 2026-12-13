@@ -25,6 +25,15 @@ export interface UploadResponse {
   steps: StepMeta[]
   result: StepResult
   originals: Record<string, string>
+  frontPath?: string
+  backPath?: string
+}
+
+export interface TreeNode {
+  name: string
+  path: string
+  dir: boolean
+  children?: TreeNode[]
 }
 
 async function unwrap<T>(res: Response): Promise<T> {
@@ -38,6 +47,22 @@ export async function uploadImages(front: File, back?: File | null): Promise<Upl
   fd.append('front', front)
   if (back) fd.append('back', back)
   return unwrap(await fetch('/api/upload', { method: 'POST', body: fd }))
+}
+
+export async function browseDir(path: string): Promise<{ root: TreeNode }> {
+  return unwrap(await fetch('/api/browse', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  }))
+}
+
+export async function openSample(front: string): Promise<UploadResponse> {
+  return unwrap(await fetch('/api/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ front }),
+  }))
 }
 
 export async function nextStep(id: string): Promise<StepResult> {
