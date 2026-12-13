@@ -23,20 +23,62 @@ func (BrazilScheme) Types() []string {
 	return []string{string(TypeRG), string(TypeCIN), string(TypeCNH)}
 }
 
-// DetectType 申报类型优先（KYC 语义），无申报按卡头词路由。
+// DetectType 卡头分类优先，申报只做家族内消歧（对齐商业 KYC 的
+// 「先分类、后提取」分层：分类证据可以推翻申报，申报不能推翻卡头）。
 func (BrazilScheme) DetectType(rows []string, declared string) string {
+	return resolveKind(classifyCardHead(rows), declared)
+}
+
+// cardClass 卡头正向分类结果。kind 为卡面主身份；strong 表示命中了
+// 独占性卡头标题（可推翻申报）。
+type cardClass struct {
+	kind   string // br_cnh / br_cin / identity（RG-CIN 家族）/ foreign_ctps / unknown
+	strong bool
+	note   string
+}
+
+// classifyCardHead 按卡头标题做正向分类。判据只取一张卡的主身份标题
+// （顶部部委/卡名行）；RG/CIN 合并卡上的他证号栏（CTPS 12345、
+// TITULO ELEITOR …）是角落内容，不是卡头，不影响主判定——这正是
+// 黑名单式拒识反复误伤的根因，见 rejectCTPS 的历史教训。
+func classifyCardHead(rows []string) cardClass {
+	joined := Normalize(strings.Join(rows, "\n"))
+	switch {
+	case strings.Contains(joined, "CARTEIRA NACIONAL DE HABILITACAO"):
+		return cardClass{kind: string(TypeCNH), strong: true, note: "卡头 CARTEIRA NACIONAL DE HABILITACAO"}
+	case strings.Contains(joined, "CARTEIRA DE TRABALHO"):
+		return cardClass{kind: "foreign_ctps", strong: true, note: "卡头 CARTEIRA DE TRABALHO（CTPS）"}
+	case strings.Contains(joined, "IDENTIDADE NACIONAL"),
+		strings.Contains(joined, "REGISTRO GERAL - CPF"),
+		strings.Contains(joined, "REGISTRO GERAL-CPF"):
+		return cardClass{kind: string(TypeCIN), strong: true, note: "卡头为联邦 CIN 版式"}
+	case strings.Contains(joined, "CARTEIRA DE IDENTIDADE"),
+		strings.Contains(joined, "REGISTRO GERAL"):
+		// 州 RG 与老 CIN 共用 CARTEIRA DE IDENTIDADE 卡头，家族内
+		// 分不出，交申报消歧。
+		return cardClass{kind: "identity", strong: false, note: "卡头 CARTEIRA DE IDENTIDADE / REGISTRO GERAL（RG-CIN 家族）"}
+	}
+	return cardClass{kind: "unknown", strong: false, note: "卡头证据不足"}
+}
+
+// resolveKind 分类结果与申报合成最终类型：强卡头推翻申报（申报 CNH
+// 但卡头是驾照/CIN 时以卡为准）；家族内（RG/CIN）与证据不足时用申报；
+// 申报无效默认 RG（旧行为）。
+func resolveKind(cc cardClass, declared string) string {
+	if cc.strong {
+		switch cc.kind {
+		case string(TypeCNH), string(TypeCIN):
+			return cc.kind
+		}
+		// foreign_ctps 在 Extract 层拒识；DetectType 无拒识通道，
+		// 落到申报/默认，保持接口兼容。
+	}
 	switch Type(declared) {
 	case TypeCIN, TypeRG, TypeCNH:
 		return declared
 	}
-	joined := Normalize(strings.Join(rows, "\n"))
-	if strings.Contains(joined, "CARTEIRA NACIONAL DE HABILITACAO") {
-		return string(TypeCNH)
-	}
-	if strings.Contains(joined, "IDENTIDADE NACIONAL") ||
-		strings.Contains(joined, "REGISTRO GERAL - CPF") ||
-		strings.Contains(joined, "REGISTRO GERAL-CPF") {
-		return string(TypeCIN)
+	if cc.strong {
+		return cc.kind
 	}
 	return string(TypeRG)
 }
@@ -47,6 +89,19 @@ func (BrazilScheme) Extract(frontRows, backRows []string, declared string) (map[
 	panel := map[string]any{
 		"documentType":  string(kind),
 		"typeDetection": typeDetectionNote(kind),
+	}
+
+	// 卡头分类（对齐商业 KYC 分层：先分类后提取）。强卡头为配方外
+	// 证件（如 CTPS）时拒识——返回键集一致的空字段，交调用方按
+	// 证件类型不符处理，引导用户重传；支持的类型以卡头为准路由。
+	cc := classifyCardHead(frontRows)
+	if cc.kind == "foreign_ctps" {
+		panel["documentType"] = ""
+		panel["typeDetection"] = cc.note + "，与申报类型不符，已拒识"
+		return panel, emptyBrazilFields()
+	}
+	if cc.strong {
+		panel["typeDetection"] = cc.note + "（以卡头为准，申报 " + declared + "）"
 	}
 
 	if kind == TypeCNH {
@@ -259,5 +314,15 @@ func mrzData(m pipeline.MRZFields) map[string]any {
 		"documentNumber": m.DocumentNumber, "dateOfBirth": m.DateOfBirth,
 		"expiryDate": m.ExpiryDate, "sex": m.Sex, "nationality": m.Nationality,
 		"name": m.MRZName(),
+	}
+}
+
+// emptyBrazilFields 与 Extract 各分支返回键集一致的空字段（拒识用）。
+func emptyBrazilFields() map[string]string {
+	return map[string]string{
+		"document_type": "", "full_name": "", "cpf": "", "rg": "",
+		"document_number": "", "date_of_birth": "", "issue_date": "",
+		"expiry_date": "", "issuing_state": "", "issuing_authority": "",
+		"issuing_place": "", "sex": "",
 	}
 }

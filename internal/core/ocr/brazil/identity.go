@@ -26,11 +26,17 @@ var (
 	reCPFLabel = regexp.MustCompile(`\bCPF\b`)
 	// OCR 把「/」读成数字（NOME7 NAME）会破坏 \b 词边界，故不加 \b；
 	// 首字母 N 被读成 H（"Home/ Nam"，Goiás 双语版式高频变体）也算。
-	reNomeLabel        = regexp.MustCompile(`^[NH]OME`)
-	reNascLabel        = regexp.MustCompile(`(?:DATA\s+D[EO]\s+)?NASCIMENTO\b`)
-	reIssueLabel       = regexp.MustCompile(`(?:DATA\s+D[AE]\s+)?(?:EXPEDICAO|EMISSAO)\b`)
-	reExpiryLabel      = regexp.MustCompile(`(?:DATA\s+D[AE]\s+)?VALIDADE\b`)
-	reRgLabel          = regexp.MustCompile(`^(?:REGISTRO\s+GERAL|R\.?G\.)`)
+	reNomeLabel   = regexp.MustCompile(`^[NH]OME`)
+	reNascLabel   = regexp.MustCompile(`(?:DATA\s+D[EO]\s+)?NASCIMENTO\b`)
+	reIssueLabel  = regexp.MustCompile(`(?:DATA\s+D[AE]\s+)?(?:EXPEDICAO|EMISSAO)\b`)
+	reExpiryLabel = regexp.MustCompile(`(?:DATA\s+D[AE]\s+)?VALIDADE\b`)
+	reRgLabel     = regexp.MustCompile(`^(?:RE?GISTRO[ \t]*GERAL|R\.?G\.|RG[ \t]+)`)
+	// 校验位后随「空格+序号+via」（实测「-# # via DAT」）：序号截去保
+	// 留校验位；「数字+ª VIA」（「######## #ª VIA」）同理截序号。VIA 的
+	// OCR 大小写混乱（vIa）一律 (?i)。
+	reViaTail          = regexp.MustCompile(`(-\d{1,2})[ \t]+\d[ \t]*[ªº]?[ \t]*VIA`)
+	reViaBareTail      = regexp.MustCompile(`(\d)[ \t]+\d?[ªº][ \t]*VIA`)
+	reViaStrip         = regexp.MustCompile(`[ \t]*\d[ \t]*ª?VIA`)
 	reSexLabel         = regexp.MustCompile(`^[ \t.-]*(?:SEXO|SEX)[ \t]*[/\-]?[ \t]*(?:SEX)?\b`)
 	reLocalLabel       = regexp.MustCompile(`^[ \t.-]*(?:LOCAL|PLACE[ \t]+OF[ \t]+ISSUE)\b`)
 	reBilingualRgTitle = regexp.MustCompile(`^RE[A-Z]*[ \t]+GERAL[ \t]*-[ \t]*[A-Z]{2,4}[ \t]*/[ \t]*[A-Z]+[ \t]+[A-Z]+`)
@@ -422,12 +428,25 @@ func uniqueNonEmpty(values []string) []string {
 func parseRgNumber(v string) []string {
 	cut := v
 	hasVia := false
-	if m := reViaCount.FindStringIndex(cut); m != nil && m[0] > 4 {
-		cut = cut[:m[0]]
+	// 尾部 via 序号段截断（实测「-## # VIA DAT」「######## #ª VIA」）：
+	// 截去「空格+序号+VIA」整段。序号与号码之间有空格明确分离，剩余的
+	// 一/两位是完整校验位——hasVia 不置位，不触发后面的剥末位（否则
+	// SP 新版式两位校验位「-82 2 VIA」会被误剥成一位）。
+	if loc := reViaTail.FindStringSubmatchIndex(cut); loc != nil {
+		cut = cut[:loc[0]] + cut[loc[2]:loc[3]]
+	} else if loc := reViaBareTail.FindStringSubmatchIndex(cut); loc != nil {
+		cut = cut[:loc[0]] + cut[loc[2]:loc[3]]
+	}
+	// 校验位后粘连 via 序号（「-12VIA」= 校验位 1 + 序号 2）：剥序号+VIA，
+	// 校验位保留——旧实现整段截到 VIA 前会把校验位一起截掉，产出丢位
+	// 候选并挤掉形状兜底层。
+	if reViaStrip.MatchString(cut) {
 		hasVia = true
-	} else if i := strings.Index(cut, "VIA"); i > 4 {
+		cut = reViaStrip.ReplaceAllString(cut, "")
+	}
+	if i := strings.Index(cut, "VIA"); i > 4 {
+		hasVia = true
 		cut = cut[:i]
-		hasVia = true
 	}
 	cut = strings.TrimSpace(cut)
 	// "-82 2Via"：两位校验位含 via 标记时，末位是 2ª via 序号而非校验位

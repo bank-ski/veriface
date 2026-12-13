@@ -66,7 +66,7 @@ func TestCNHAnchorFindsCPFWithNumericLabelPrefix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rows := [][]pipeline.Line{
 				{line("40 CPF", 20, 30, 32, 7), line("5 REGISTRO", 145, 30, 74, 7)},
-				{line(tc.number, 24, 41, 93, 14), line("11144477735", 156, 41, 80, 14)},
+				{line(tc.number, 24, 41, 93, 14), line("11144477736", 156, 41, 80, 14)},
 			}
 			recipe := NewScheme()
 			prepared := recipe.AnchorRows(rows, tc.kind)

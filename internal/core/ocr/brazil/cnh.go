@@ -24,14 +24,27 @@ func cnhLabels(lines []string) []string {
 	out := make([]string, 0, len(lines)+4)
 	for i := 0; i < len(lines); i++ {
 		line := Normalize(lines[i])
-		// 「4D CPF 5 Nº REGISTRO」标签行 + 值行（CPF + 11 位）→ 拆回两行。
+		// 「4D CPF 5 Nº REGISTRO」标签行 + 值行 → 拆回两行。值行的两组
+		// 数字（点分 + 裸 11 位）按 CPF 校验位定字段序：正规版式 CPF 点分
+		// 在前；合并框乱序时 REGISTRO 点分在前、CPF 是裸 11 位（实测
+		// CNH/47、73 的「REG点分 裸CPF AB」）→ 反序。两组都过不了校验位
+		// 则不拆（旁边数字不得冒充 CPF）。
 		if reCnhPairLbl.MatchString(line) && i+1 < len(lines) {
 			if m := reCnhNumRow.FindStringSubmatch(Normalize(lines[i+1])); m != nil {
-				out = append(out,
-					"CPF "+strings.Join(strings.Fields(m[2]), ""),
-					"REGISTRO "+m[3])
-				i++
-				continue
+				if ValidCPF(onlyDigits(m[2])) {
+					out = append(out,
+						"CPF "+strings.Join(strings.Fields(m[2]), ""),
+						"REGISTRO "+m[3])
+					i++
+					continue
+				}
+				if ValidCPF(m[3]) && onlyDigits(m[3]) == m[3] {
+					out = append(out,
+						"CPF "+m[3],
+						"REGISTRO "+strings.Join(strings.Fields(m[2]), ""))
+					i++
+					continue
+				}
 			}
 		}
 		// 「DATA EMISSAO 4B VALIDADE」合并标签 → 拆行，值在下下行。
@@ -88,13 +101,52 @@ func stripRowNumber(line string) string {
 	}
 	stripped := stripNumberPrefix(rest)
 	if stripped == rest {
+		// 多编号粘连（实测「2 6 1 NOME E SOBRENOME」——2/6/1 三个栏位
+		// 编号被并进一个文字框）：逐个剥行首编号 token。护栏是剥完必须
+		// 剩已知标签词，纯数值行（CPF/日期/号码）剥完剩数字或非标签词，
+		// 一律拒绝剥离保留原行。
+		stripped = stripNumberTokens(rest)
+		if stripped == rest {
+			return line
+		}
+		stripped = strings.TrimLeft(stripped, " \t.-:*")
+		if reCnhLabelStart.MatchString(stripped) {
+			return stripped
+		}
 		return line
 	}
 	stripped = strings.TrimLeft(stripped, " \t.-:")
 	if stripped != "" && stripped[0] >= 'A' && stripped[0] <= 'Z' {
 		return stripped
 	}
+	// 旧剥法只剥了一个编号、剩余仍以数字开头（多编号粘连）：接通用
+	// 剥法收尾，同样要求剥完剩标签词。
+	stripped = strings.TrimLeft(stripNumberTokens(stripped), " \t.-:*")
+	if reCnhLabelStart.MatchString(stripped) {
+		return stripped
+	}
 	return line
+}
+
+// reCnhLabelStart CNH 编号版式的栏位标签词（剥编号后的剩余行必须以此
+// 开头才接受剥离结果）。
+var reCnhLabelStart = regexp.MustCompile(`^(?:NOME|DATA|LOCAL|NASCIMENTO|EMISSAO|EXPEDICAO|VALIDADE|DOC|IDENTIDADE|ORG|EMISSOR|CPF|REGISTRO|NUMERO|CAT|ACC|CNH|PRIMEIRA|SEGUNDA|SOCIAL|PSOCIAL)\b`)
+
+// stripNumberTokens 循环剥行首单个编号 token（一位数字 + 可选类别字母
+// A-D + 可选分隔符），覆盖任意个数的粘连； callers 侧以标签词校验防误剥。
+func stripNumberTokens(s string) string {
+	rest := s
+	for {
+		r := []rune(rest)
+		if len(r) == 0 || r[0] < '1' || r[0] > '9' {
+			return rest
+		}
+		j := 1
+		if len(r) > 1 && r[1] >= 'A' && r[1] <= 'D' {
+			j = 2
+		}
+		rest = strings.TrimLeft(rest[j:], " \t.*:-")
+	}
 }
 
 func stripNumberPrefix(s string) string {
@@ -147,11 +199,12 @@ func ExtractCnhSide(lines []string) (CnhSide, error) {
 			names = append(names, cand)
 		}
 	}
-	name, err := unique(names)
-	if err != nil {
-		return side, err
+	// 字段级隔离：unique 冲突只留空该字段并继续（多值歧义交双面一致性
+	// 校验把关），不整面丢弃——姓名候选被标签残片污染时曾把 CPF/
+	// 登记号/日期一起拖空（实测 CNH/47、73 整面全挂）。
+	if name, err := unique(names); err == nil {
+		side.FullName = name
 	}
-	side.FullName = name
 
 	// CPF / 登记号。
 	var cpfs, regs []string
@@ -160,31 +213,50 @@ func ExtractCnhSide(lines []string) (CnhSide, error) {
 			cpfs = append(cpfs, onlyDigits(m))
 		}
 	}
+	if len(cpfs) == 0 {
+		// 4D 标签整行丢失时 CPF 值以独立数字行在场（实测行「CPF***」
+		// 形态，标签词不在行内）；或与 REGISTRO 号合并成一行（「点分9+2位
+		// 裸11位 AB」——首分隔符还可能是逗号，实测 CNH/40）。非锚定搜
+		// 裸 11 位（\b 边界防 12+ 位串的部分匹配），校验位过滤 + unique
+		// 把关；REGISTRO 号同为 11 位，校验位不过即自然排除。
+		// 含 REGISTRO 标签词的行其 11 位是登记号（部分恰好过 CPF 校验位，
+		// 如 01234567890），跳过防张冠李戴；合并值行（「点分 裸11位 AB」）
+		// 实测不含标签词，不受影响。
+		reBare11 := regexp.MustCompile(`\b\d{11}\b`)
+		for _, line := range text {
+			if strings.Contains(line, "REGISTRO") {
+				continue
+			}
+			if m := reBare11.FindString(line); m != "" && ValidCPF(m) {
+				cpfs = append(cpfs, m)
+			}
+		}
+	}
 	for _, v := range candidates(text, reCnhRegLabel, nil) {
 		if m := regexp.MustCompile(`^\d{11}`).FindString(strings.TrimLeft(v, " \t")); m != "" {
 			regs = append(regs, m)
 		}
 	}
-	if side.CPF, err = unique(cpfs); err != nil {
-		return side, err
+	if v, err := unique(cpfs); err == nil {
+		side.CPF = v
 	}
-	if side.DocumentNo, err = unique(regs); err != nil {
-		return side, err
+	if v, err := unique(regs); err == nil {
+		side.DocumentNo = v
 	}
 
 	// 日期：出生单独；签发/有效期可能共用一行值（相邻编号标签被合并）。
-	if side.DateOfBirth, err = uniqueDate(candidates(text, regexp.MustCompile(`^(?:DATA[^\n]*?\s)?NASCIMENTO\b`), nil)); err != nil {
-		return side, err
+	if v, err := uniqueDate(candidates(text, regexp.MustCompile(`^(?:DATA[^\n]*?\s)?NASCIMENTO\b`), nil)); err == nil {
+		side.DateOfBirth = v
 	}
 	if paired, ok := pairedIssueExpiry(text); ok {
 		side.IssueDate, side.ExpiryDate = paired[0], paired[1]
 		return side, nil
 	}
-	if side.IssueDate, err = uniqueDate(candidates(text, reCnhIssued, nil)); err != nil {
-		return side, err
+	if v, err := uniqueDate(candidates(text, reCnhIssued, nil)); err == nil {
+		side.IssueDate = v
 	}
-	if side.ExpiryDate, err = uniqueDate(candidates(text, reCnhExpiry, nil)); err != nil {
-		return side, err
+	if v, err := uniqueDate(candidates(text, reCnhExpiry, nil)); err == nil {
+		side.ExpiryDate = v
 	}
 	return side, nil
 }
