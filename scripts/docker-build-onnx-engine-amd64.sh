@@ -14,7 +14,7 @@ if [[ ! $TAG =~ ^[0-9]{8}-[0-9]+$ ]]; then
   exit 2
 fi
 for model in \
-  models/ppocr/ch_PP-OCRv4_det_mobile.onnx \
+  models/ppocr/PP-OCRv6_medium_det.onnx \
   models/ppocr/ch_ppocr_mobile_v2.0_cls_mobile.onnx \
   models/ppocr/doc_ori.onnx \
   models/ppocr/ppocrv6_medium_rec.onnx \
