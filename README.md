@@ -21,7 +21,27 @@
 - [生产部署](docs/功能/08-生产部署.md)
 - [AGENTS.md](AGENTS.md)
 
-## 1. 本地 OCR 服务
+## 0. 模型准备（首次启动前）
+
+模型权重不入库，启动 ONNX OCR、人脸服务或构建模型相关镜像前，先把文件放到 `models/`。逐条下载命令、SHA-256 校验与替换说明见：
+
+- [models/ppocr/README.md](models/ppocr/README.md)：ONNX OCR 默认 5 个文件（det / rec / dict / doc_ori / cls）；
+- [models/face/README.md](models/face/README.md)：YuNet、SFace、MiniFASNetV2 三个 ONNX。
+
+| 用途 | 目标文件 | 官方来源 |
+| --- | --- | --- |
+| 文本检测 | `models/ppocr/PP-OCRv6_medium_det.onnx` | [PaddlePaddle/PP-OCRv6_medium_det_onnx](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det_onnx) 的 `inference.onnx` |
+| 文本识别 | `models/ppocr/ppocrv6_medium_rec.onnx` | [PaddlePaddle/PP-OCRv6_medium_rec_onnx](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx) 的 `inference.onnx` |
+| 识别字典 | `models/ppocr/ppocrv6_dict.txt` | [PaddleOCR `ppocrv6_dict.txt`](https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/utils/dict/ppocrv6_dict.txt) |
+| 文档方向 | `models/ppocr/doc_ori.onnx` | [PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx](https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx) 的 `inference.onnx` |
+| 行方向 | `models/ppocr/ch_ppocr_mobile_v2.0_cls_mobile.onnx` | [RapidOCR `ch_ppocr_mobile_v2.0_cls_infer.onnx`](https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx) |
+| 人脸检测/比对/活体 | `models/face/*.onnx` | [models/face/README.md](models/face/README.md)（YuNet、SFace 有直链；MiniFASNetV2 为上游 `.pth` 的 ONNX 转换产物） |
+
+本地 ONNX 还需要 ONNX Runtime 1.32.0 原生库：从 [microsoft/onnxruntime v1.32.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0) 下载对应平台包（macOS arm64 为 `onnxruntime-osx-arm64-1.32.0.tgz`），把 `lib/libonnxruntime*.dylib` 放到 `~/Library/Application Support/onnxruntime/`，或通过 `ORT_LIB_PATH` 指向库文件所在目录。
+
+> 仅用 ONNX 引擎时不需要 MiniCPM GGUF；下一节的 GGUF 只用于 llama.cpp 回滚链路。生产 `veriface-engine-<YYYYMMDD>-<N>` 镜像已内置上述 OCR 模型，构建机仍需先准备 `models/ppocr`。
+
+## 1. 本地 OCR 服务（llama.cpp / MiniCPM）
 
 ```bash
 # 下载权重（不入库）

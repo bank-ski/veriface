@@ -13,6 +13,27 @@
 - YuNet、SFace：[OpenCV Model Zoo](https://github.com/opencv/opencv_zoo)
 - MiniFASNetV2：[Silent-Face-Anti-Spoofing](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing) 的 `2.7_80x80_MiniFASNetV2` 导出 ONNX
 
+## 直接下载
+
+YuNet、SFace 已按上表摘要校验通过；这两个文件在 OpenCV Model Zoo 使用 Git LFS，必须走 `media.githubusercontent.com`（`raw.githubusercontent.com` 会返回 LFS 指针）：
+
+```bash
+mkdir -p models/face
+curl -fL --retry 3 -o models/face/face_detection_yunet_2023mar.onnx \
+  https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+curl -fL --retry 3 -o models/face/face_recognition_sface_2021dec.onnx \
+  https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
+```
+
+MiniFASNetV2 上游只发布 PyTorch `.pth`，本目录的 ONNX 是转换产物，没有官方直链；可从团队模型镜像取出：
+
+```bash
+docker create --name veriface-face-models \
+  udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:veriface-face-models-1.0
+docker cp veriface-face-models:/models/face/2.7_80x80_MiniFASNetV2.onnx models/face/
+docker rm veriface-face-models
+```
+
 ## SHA-256
 
 ```text
