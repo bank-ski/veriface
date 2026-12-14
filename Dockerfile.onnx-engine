@@ -61,7 +61,7 @@ WORKDIR /app
 COPY --from=build --chown=app:app /out /app/bin
 COPY --chown=app:app web/index.html /app/web/index.html
 # 默认 PP-OCR 模型随镜像发布；模型升级需重新构建 tag。
-COPY --chown=app:app models/ppocr/ch_PP-OCRv4_det_mobile.onnx \
+COPY --chown=app:app models/ppocr/PP-OCRv6_medium_det.onnx \
     models/ppocr/ch_ppocr_mobile_v2.0_cls_mobile.onnx \
     models/ppocr/doc_ori.onnx \
     models/ppocr/ppocrv6_medium_rec.onnx \
