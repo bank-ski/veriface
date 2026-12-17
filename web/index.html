@@ -1479,6 +1479,12 @@
         // 月份缩写/双语月份（JUL、OUT/OCT、JULIJUL、SETISEP、00T）。
         var reMon = /(\d{1,2})(?:[\/.\-]|\s+)(?:[A-Z]{3,12}|00T)(?:\s*\/\s*[A-Z]{3,12})?(?:[\/.\-]|\s+)(\d{4})(?!\d)/gi;
         while ((m = reMon.exec(src))) cands.push({ idx: m.index, raw: m[0] });
+        // OCR 偶发吞掉月份与年份间分隔符（「15/042009」→「15/04/2009」）。
+        var reFused = /\b(\d{1,2})[\/.\-](\d{2})(\d{4})(?!\d)/g;
+        while ((m = reFused.exec(src))) {
+          var fixed = m[1] + "/" + m[2] + "/" + m[3];
+          if (ocrDateIso(fixed)) cands.push({ idx: m.index, raw: fixed });
+        }
         cands.sort(function (a, b) { return a.idx - b.idx; });
         for (var i = 0; i < cands.length; i++) {
           if (ocrDateIso(cands[i].raw)) out.push(cands[i].raw);
@@ -1534,16 +1540,29 @@
         return /^[A-ZÀ-Ý' -]{2,40}$/.test(lu) && !/[\/.:]/.test(lu);
       }
 
+      function ocrStripTrailingDateLike(s) {
+        return (s || "")
+          .replace(/\s+\d{1,2}[\/.\-]\d{1,2}[\/.\-]?\d{2,4}.*$/, "")
+          .replace(/\s+\d{1,4}(?:[\/.\-]\d{1,4}){1,2}\s*$/, "")
+          .trim();
+      }
+
       function ocrExtendName(name, startIdx, lines, linesU) {
-        var out = name;
+        var extras = [];
         for (var k = startIdx; k < linesU.length && k <= startIdx + 2; k++) {
           var rawL = lines[k].trim();
           var lu = linesU[k];
           if (!lu) continue;
           if (!ocrIsNameContinuation(rawL, lu)) break;
-          out += " " + ocrClean(lu);
+          extras.push(lu);
         }
-        return out;
+        if (!extras.length) return name;
+        // 旧州 RG 漏检 FILIAÇÃO 标签时，NOME 值行下连续两行大写姓名是父母行
+        //（第二行常以 "E " 开头，如「OTAVIANO …」「E IZETE …」），不能并入姓名。
+        if (extras.length >= 2 && (extras.some(function (x) { return /^E\s+/.test(x); }) || name.split(/\s+/).length >= 2)) {
+          return name;
+        }
+        return ocrClean(name + " " + extras.join(" "));
       }
 
       function ocrExtractName(lines, linesU) {
@@ -1551,17 +1570,17 @@
           var lu = linesU[i];
           if (!/\bNOME\b/.test(lu)) continue;
           if (/NOME\s*SOCIAL|SOCIAL\s*NAME/.test(lu)) continue;
-          var m = lu.match(/NOME(?:\s*\/\s*NAME)?(?:\s+E\s+SOBRENOME)?(?:\s+HABILITA[CÇ][AÃ]O|\s+HABILITACAO)?\s*[:.\-]?\s*(.*)$/);
+          var m = lu.match(/NOME(?:\s*\/\s*NAME)?(?:\s+(?:E|&)\s+SOBRENOME)?(?:\s+HABILITA[CÇ][AÃ]O|\s+HABILITACAO)?\s*[:.\-]?\s*(.*)$/);
           var rest = m ? m[1].trim() : "";
-          rest = rest.replace(/^(?:E\s+SOBRENOME|HABILITACAO|HABILITA[CÇ][AÃ]O|DO\s+TITULAR)\s*/g, "");
-          if (ocrDates(rest).length) rest = rest.replace(/\s*\d{2}[\/.\-]\d{2}[\/.\-]\d{4}.*$/, "").trim();
+          rest = rest.replace(/^(?:(?:E|&)\s+SOBRENOME|SOBRENOME|HABILITACAO|HABILITA[CÇ][AÃ]O|DO\s+TITULAR)\s*/g, "");
+          rest = ocrStripTrailingDateLike(rest);
           if (ocrLooksLikeName(rest)) return ocrExtendName(ocrClean(rest), i + 1, lines, linesU);
           for (var j = i + 1; j < linesU.length && j <= i + 3; j++) {
             var rawL = lines[j].trim();
             var cand = linesU[j];
             if (!cand || ocrIsLabelLine(cand)) break;
             if (/[a-z]/.test(rawL) && rawL !== rawL.toUpperCase()) break;
-            if (ocrDates(cand).length) cand = cand.replace(/\d{2}[\/.\-]\d{2}[\/.\-]\d{4}/g, "").trim();
+            cand = ocrStripTrailingDateLike(cand);
             if (ocrLooksLikeName(cand)) return ocrExtendName(ocrClean(cand), j + 1, lines, linesU);
           }
         }
@@ -1593,6 +1612,35 @@
             if (ocrLooksLikeName(lu)) out.push(lu);
           }
           if (out.length) return out.join(" · ");
+        }
+        // 旧州 RG 模板漏检 FILIAÇÃO 标签：NOME 值行下连续两行大写姓名视为父母行。
+        for (var k = 0; k < linesU.length; k++) {
+          if (!/\bNOME\b/.test(linesU[k]) || /NOME\s*SOCIAL|SOCIAL\s*NAME/.test(linesU[k])) continue;
+          var nm = linesU[k].match(/NOME(?:\s*\/\s*NAME)?(?:\s+(?:E|&)\s+SOBRENOME)?\s*[:.\-]?\s*(.+)$/);
+          if (!nm || !ocrLooksLikeName(nm[1])) continue;
+          var extras = [];
+          for (var j = k + 1; j < linesU.length && j <= k + 2; j++) {
+            var rawL = lines[j].trim();
+            var lu = linesU[j];
+            if (!lu) continue;
+            if (ocrIsLabelLine(lu) || !ocrIsNameContinuation(rawL, lu)) break;
+            extras.push(lu);
+          }
+          if (extras.length === 2) {
+            var mother = extras[1].replace(/^E\s+/, "");
+            return ocrClean(extras[0]) + " · " + ocrClean(mother);
+          }
+        }
+        // 兜底：OCR 漏检 FILIACAO 标签时，查找文本后部连续两行姓名（旧版 CNH 父母栏）。
+        function isParentLine(lu) {
+          if (!lu || ocrIsLabelLine(lu) || /\d/.test(lu)) return false;
+          if (/BRASILEIR|REPUBLICA|ESTADO|SECRETARIA|MINISTERIO|TRANSITO|CARTEIRA|HABILITA|DRIVER|PERMISO|ASSINATURA|OBSERV|LOCAL|CURITIBA|PARANA|NACIONALIDADE|NACIJHAIDADE/.test(lu)) return false;
+          return ocrLooksLikeName(lu);
+        }
+        for (var tn = linesU.length - 2; tn >= 0; tn--) {
+          if (!isParentLine(linesU[tn]) || !isParentLine(linesU[tn + 1])) continue;
+          var second = linesU[tn + 1].replace(/^E\s+/, "");
+          return ocrClean(linesU[tn]) + " · " + ocrClean(second);
         }
         return "";
       }
@@ -1669,6 +1717,9 @@
             if (ocrValidCpf(cm[2])) return ocrFormatCpf(cm[2]);
           }
         }
+        // 标签被 OCR 吞掉时的 9 位 + 连字符 + 2 位形状兜底。
+        var m3 = u.match(/\b(\d{9})\s*-\s*(\d{2})\b/);
+        if (m3) return ocrFormatCpf(m3[1] + m3[2]);
         return "";
       }
 
@@ -1691,7 +1742,7 @@
 
         var birthDate = "", birthPlace = "";
         for (var bi = 0; bi < linesU.length; bi++) {
-          if (!/NASCIMENTO/.test(linesU[bi])) continue;
+          if (!/NASCIMENTO|NASC\.|LOCAL\s+E\s+UF|DATA\s+LOCAL/.test(linesU[bi])) continue;
           var win = linesU[bi] + " " + (linesU[bi + 1] || "") + " " + (linesU[bi + 2] || "");
           var bd = ocrFirstDate(win);
           if (!bd) continue;
@@ -1711,11 +1762,11 @@
         var issueDate = "", expiryDate = "", firstHab = nameLineDate;
         for (var di = 0; di < linesU.length; di++) {
           var l = linesU[di];
-          if (/DATA\s*EMISSAO/.test(l) && /VALIDADE/.test(l)) {
-            var ds2 = ocrDates((linesU[di + 1] || "") + " " + (linesU[di + 2] || ""));
+          if (/DATA\s*EMISSAO/.test(l) && /VALIDADE|YALNASE|VALID/.test(l)) {
+            var ds2 = ocrDates(l + " " + (linesU[di + 1] || "") + " " + (linesU[di + 2] || ""));
             if (ds2.length >= 2) { issueDate = ds2[0]; expiryDate = ds2[1]; break; }
           }
-          if (/VALIDADE/.test(l) && /1\s*[ªA°º.]?\s*HABILITACAO/.test(l)) {
+          if (/VALIDADE/.test(l) && /1\s*[º°ªA.]*\s*HABILITACAO/.test(l)) {
             var ds3 = ocrDates((linesU[di + 1] || "") + " " + (linesU[di + 2] || ""));
             if (ds3.length >= 2) { expiryDate = ds3[0]; if (!firstHab) firstHab = ds3[1]; break; }
           }
@@ -1729,14 +1780,14 @@
         }
         if (!expiryDate) {
           for (var ei = 0; ei < linesU.length; ei++) {
-            if (!/VALIDADE/.test(linesU[ei]) || /DATA\s*EMISSAO/.test(linesU[ei])) continue;
+            if (!/VALIDADE|YALNASE/.test(linesU[ei]) || /DATA\s*EMISSAO/.test(linesU[ei])) continue;
             var edate = ocrFirstDate((linesU[ei] || "") + " " + (linesU[ei + 1] || ""));
             if (edate) { expiryDate = edate; break; }
           }
         }
         if (!firstHab) {
           for (var hi = 0; hi < linesU.length; hi++) {
-            if (!/1\s*[ªA°º.]?\s*HABILITACAO/.test(linesU[hi])) continue;
+            if (!/1\s*[º°ªA.]*\s*HABILITACAO/.test(linesU[hi])) continue;
             var hdate = ocrFirstDate(linesU[hi] + " " + (linesU[hi + 1] || "") + " " + (linesU[hi + 2] || ""));
             if (hdate) { firstHab = hdate; break; }
           }
@@ -1753,6 +1804,10 @@
           var im = restI.match(/(\d{4,12}[-\d]*)\s+([A-Z]{2,8}(?:\s*\/\s*[A-Z]{2,4})?)/);
           if (im) { docIdentity = im[1] + " · " + ocrClean(im[2]); break; }
         }
+        if (!docIdentity) {
+          var dim = u.match(/\b(\d{5,12}[-\d]*)\s+(SSP|SESP|DETRAN|DPT|II?RGD|SDS|PC)\s*[\/-]?\s*([A-Z]{2})\b/);
+          if (dim) docIdentity = dim[1] + " · " + dim[2] + "/" + dim[3];
+        }
         ocrAddField(fields, seen, "身份证件号 / 签发机关", docIdentity, "", "doc_identity");
 
         var cpf = ocrFindCpf(raw, u);
@@ -1765,6 +1820,13 @@
           var rwin = (linesU[ri] || "") + " " + (linesU[ri + 1] || "") + " " + (linesU[ri + 2] || "");
           var rm = rwin.match(/\b\d{11}\b/);
           if (rm && (!cpf || rm[0] !== cpf.replace(/\D/g, ""))) { regNo = rm[0]; break; }
+        }
+        if (!regNo) {
+          // 旧版合并栏：CPF 与登记号同排（如「021975509-83 0451883960」）。
+          for (var rj = 0; rj < linesU.length; rj++) {
+            var rm2 = linesU[rj].match(/\b\d{9}[-\/]\d{2}\s+(\d{9,11})\b/);
+            if (rm2) { regNo = rm2[1]; break; }
+          }
         }
         ocrAddField(fields, seen, "登记号", regNo, "", "register_number");
 
@@ -1786,6 +1848,10 @@
           var nat = linesU[nit].replace(/^.*?NACIONALIDADE(?:\s*\/\s*NATIONALITY)?\s*[:.\-]?\s*/, "").trim();
           if (!nat || /^[\d\s\/]+$/.test(nat)) nat = linesU[nit + 1] || "";
           if (nat) { nationality = nat.split(/\s+(?=\d)/)[0].trim(); break; }
+        }
+        if (!nationality) {
+          var natm = u.match(/\b(BRASILEIR[OA](?:\(A\))?)\b/);
+          if (natm) nationality = natm[1];
         }
         ocrAddField(fields, seen, "国籍", nationality, "", "nationality");
 
@@ -1812,7 +1878,7 @@
           if (!/OBSERVACOES/.test(linesU[obi])) continue;
           var afterObs = linesU[obi].replace(/^.*?OBSERVACOES\s*[:.\-]?\s*/, "").trim();
           if (!afterObs || /^[\d\s]+$/.test(afterObs)) afterObs = linesU[obi + 1] || "";
-          if (afterObs && afterObs.length <= 60) notes = afterObs;
+          if (afterObs && afterObs.length <= 60 && !/ASSINATURA|EMISSOR|LOCAL|CURITIBA|PARANA/.test(afterObs)) notes = afterObs;
           break;
         }
         ocrAddField(fields, seen, "备注", notes, "", "notes");
@@ -1892,9 +1958,10 @@
               !/DATA|VALIDADE|EXPIRY|NASC|SEXO|NACIONALIDADE|PLACE|BIRTH/.test(natv)) {
             natCands.push(natv);
           }
-          if (ni > 0) natCands.push(linesU[ni - 1]);
           if (ni + 1 < linesU.length) natCands.push(linesU[ni + 1]);
           if (ni + 2 < linesU.length) natCands.push(linesU[ni + 2]);
+          // 值在标签上一行（旋转/双栏阅读顺序）的兜底放最后，避免把上一行的签发机关当成出生地。
+          if (ni > 0) natCands.push(linesU[ni - 1]);
           for (var nc = 0; nc < natCands.length; nc++) {
             var placeHit = ocrPlaceFromLine(natCands[nc]);
             if (placeHit) { naturalidade = placeHit; break; }
@@ -2291,7 +2358,11 @@
         var raw = (rawText || "").trim();
         if (!raw) return null;
         var u = ocrFoldUpper(raw);
-        var isCnh = /CARTEIRA\s*NACIONAL\s*DE\s*HABILITA|HABILITA[CÇ][AÃ]O\s*\/\s*DRIVER\s*LICENSE|CAT\.?\s*HAB/.test(u);
+        var isCnh = /CARTEIRA\s*NACIONAL\s*DE\s*HABILITA|HABILITA[CÇ][AÃ]O\s*\/\s*DRIVER\s*LICENSE|CAT\.?\s*HAB/.test(u)
+          || /DRIVER\s+LICENSE/.test(u)
+          || /MINISTERIO\s+DOS\s+TRANSPORTES/.test(u)
+          || /SECRETARIA\s+NACIONAL\s+DE\s+TRANSITO/.test(u)
+          || /CARTEA\s+IONAL|HABILTA[CÇ][AÃ]O/.test(u);
         if (isCnh) return ocrParseCnh(raw, u);
         var passportWords = /\bPASSAPORTE\b|\bPASSPORT\b|\bBASSPORT\b/.test(u);
         var passportMrz = raw.split(/\r?\n/).some(function (ln) {

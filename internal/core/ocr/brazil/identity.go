@@ -59,7 +59,8 @@ var (
 	// Go RE2 无 (?!NASC)：日期要求紧跟数字，NASC 本身不会命中。
 	reDataDeDate = regexp.MustCompile(`DATA\s+D[AE]\s+(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\b`)
 	// OCR 把 NOME 读成 NONE/NOMA 并粘在姓名前；仅在剥后仍是姓名形状时剥。
-	reNomeOcrLabel = regexp.MustCompile(`^(?:NONE|NOMA|NOMB|HOMB|N0ME)\s+`)
+	reNomeOcrLabel  = regexp.MustCompile(`^(?:NONE|NOMA|NOMB|HOMB|N0ME)\s+`)
+	reNameTailNoise = regexp.MustCompile(`[ \t]+\d{1,2}[ \t]*$`)
 )
 
 // extractPreprocess 归一行并做文本再分行（idswyft 的三处 replace 语义）：
@@ -118,11 +119,82 @@ func isNameFragment(cand string) bool {
 		return true
 	}
 	for _, w := range strings.Fields(cand) {
-		if len(w) < 2 {
+		// 葡语姓名的连接词 E 可以是单字符（如父母行「E ANA ...」），其余单字符词仍视为残片。
+		if len(w) < 2 && w != "E" {
 			return true
 		}
 	}
 	return false
+}
+
+// nameCandidates 从 NOME 标签行提取姓名候选：值在标签同行时直接采用，
+// 且最多再接 1 行折行；若紧跟两行大写姓名（旧州 RG 漏检 FILIAÇÃO 标签时
+// 的父母行），不能把父母行并入姓名。标签行无值时向下找 1–3 行。
+func nameCandidates(lines []string) []string {
+	merged := joinRegistroGeral(lines)
+	clean := func(v string) string {
+		cand := RepairOcrNameDigits(strings.TrimSpace(stripLabelNoise(reNameStop.Split(v, 2)[0])))
+		cand = strings.TrimSpace(reNameTailNoise.ReplaceAllString(cand, ""))
+		cand = stripNomeLabelVariant(cand)
+		if isNameShape(cand) && !IsNextLabel(cand) && !isNameFragment(cand) {
+			return cand
+		}
+		return ""
+	}
+	var out []string
+	for i, line := range merged {
+		loc := reNomeLabel.FindStringIndex(strings.TrimSpace(line))
+		if loc == nil {
+			continue
+		}
+		if strings.Contains(line, "OCIAL") || strings.Contains(line, "SOBRENOME") {
+			continue
+		}
+		rest := stripBilingualLabelSuffix(strings.TrimSpace(line[loc[1]:]))
+		r := strings.TrimSpace(stripLabelNoise(rest))
+		if strings.Contains(r, "OCIAL") || strings.Contains(r, "SOBRENOME") ||
+			strings.Contains(r, "SOAAL") || strings.Contains(r, "SOCAL") {
+			continue
+		}
+		if rest != "" {
+			if cand := clean(rest); cand != "" {
+				extras := []string{}
+				for off := 1; off <= 2 && i+off < len(merged); off++ {
+					v := merged[i+off]
+					if IsNextLabel(v) || isEnglishLabelLine(v) {
+						break
+					}
+					if isNoiseLine(v) {
+						continue
+					}
+					if extra := clean(v); extra != "" {
+						extras = append(extras, extra)
+					} else {
+						break
+					}
+				}
+				if len(extras) == 1 {
+					cand = cand + " " + extras[0]
+				}
+				out = append(out, cand)
+				continue
+			}
+		}
+		for off := 1; off <= 3 && i+off < len(merged); off++ {
+			v := merged[i+off]
+			if IsNextLabel(v) {
+				break
+			}
+			if isEnglishLabelLine(v) || isNoiseLine(v) {
+				continue
+			}
+			if cand := clean(v); cand != "" {
+				out = append(out, cand)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // nameNearNomeLabel NOME 标签存在但值行隔了噪声行的版式（如 Maranhão
@@ -256,20 +328,7 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 	side.CPF = cpf
 
 	// —— 姓名 ——
-	var nameCands []string
-	for _, v := range candidates(text, reNomeLabel, func(rest string) bool {
-		// 仅 Nome Social 的 OCR 变体（3OCIAL/SOCIAL/SOAAL/SOCAL/
-		// SOBRENOME）整行跳过；英文标签残片（7 NAME）留给形状校验过滤。
-		r := strings.TrimSpace(stripLabelNoise(rest))
-		return strings.Contains(r, "OCIAL") || strings.Contains(r, "SOBRENOME") ||
-			strings.Contains(r, "SOAAL") || strings.Contains(r, "SOCAL")
-	}) {
-		cand := RepairOcrNameDigits(strings.TrimSpace(stripLabelNoise(reNameStop.Split(v, 2)[0])))
-		cand = stripNomeLabelVariant(cand)
-		if isNameShape(cand) && !IsNextLabel(cand) && !isNameFragment(cand) {
-			nameCands = append(nameCands, cand)
-		}
-	}
+	nameCands := nameCandidates(text)
 	labeled, err := unique(nameCands)
 	recordErr(err)
 	if labeled == "" {

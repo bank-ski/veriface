@@ -594,3 +594,20 @@ func TestRgSplitRegistroGeralAndPreviousLineDob(t *testing.T) {
 		t.Fatalf("IssueDate=%q，期望 2013-12-11", side.IssueDate)
 	}
 }
+
+func TestRgNameStopsBeforeUnlabeledParents(t *testing.T) {
+	// 旧州 RG 漏检 FILIAÇÃO 标签：NOME 值行下两行大写姓名是父母行，不是姓名续行。
+	side, err := ExtractIdentitySide([]string{
+		"NOME MARIA EXEMPLO TESTE",
+		"JOSE EXEMPLO DA SILVA",
+		"E ANA EXEMPLO SOUZA",
+		"DATA NASCIMENTO ORGAO EXPEDIDOR FATOR RH",
+		"01/01/1950 SSP-SP",
+	}, TypeRG)
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if side.FullName != "MARIA EXEMPLO TESTE" {
+		t.Fatalf("FullName=%q，期望 MARIA EXEMPLO TESTE", side.FullName)
+	}
+}
