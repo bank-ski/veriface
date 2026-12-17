@@ -245,7 +245,7 @@ func ExtractCnhSide(lines []string) (CnhSide, error) {
 	}
 
 	// 日期：出生单独；签发/有效期可能共用一行值（相邻编号标签被合并）。
-	if v, err := uniqueDate(candidates(text, regexp.MustCompile(`^(?:DATA[^\n]*?\s)?NASCIMENTO\b`), nil)); err == nil {
+	if v, err := uniqueDate(candidates(text, regexp.MustCompile(`^(?:.*?\bDATA\b.*?\s)?NASCIMENTO\b`), nil)); err == nil {
 		side.DateOfBirth = v
 	}
 	if paired, ok := pairedIssueExpiry(text); ok {

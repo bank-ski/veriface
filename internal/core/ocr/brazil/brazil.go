@@ -58,22 +58,30 @@ var stateCodes = []string{"AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", 
 	"MT", "MS", "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR",
 	"SC", "SP", "SE", "TO"}
 
-var reNextLabel = regexp.MustCompile(`^(?:NOME|FILIACAO|CPF|REGISTRO|DATA|NASCIMENTO|NATURALIDADE|VALIDADE|SEXO|NACIONALIDADE|ORGAO|ASSINATURA|DOC\.?\s*ORIGEM)\b`)
+var reNextLabel = regexp.MustCompile(`^(?:NOME|FILIACAO|FIJACAO|PIJACAO|PILIACAO|FILACAO|FILJACAO|FILUACAO|ILUACAO|ILIACAO|ILUACAO|CPF|REGISTRO|DATA|NASCIMENTO|NATURALIDADE|VALIDADE|SEXO|NACIONALIDADE|ORGAO|ASSINATURA|DOC\.?\s*ORIGEM)\b`)
 
 // IsNextLabel 判断行是否以字段标签开头（值行收集的停止条件）。
 func IsNextLabel(line string) bool { return reNextLabel.MatchString(line) }
 
 // candidates 收集 label 命中行的值候选：同行 label 后剩余文本，以及后续
-// 1–2 行（遇字段标签停、跳过纯英文标签行）。lines 为 Normalize 后的行序列。
+// 1–3 行（遇字段标签停、跳过纯英文标签行与无字母数字的噪声行，如 "***年*"）。
+// lines 为 Normalize 后的行序列。
 func candidates(lines []string, label *regexp.Regexp, reject func(rest string) bool) []string {
 	merged := joinRegistroGeral(lines)
 	var out []string
 	for i, line := range merged {
-		loc := label.FindStringIndex(line)
-		if loc == nil {
+		end := -1
+		if label == reCPFLabel {
+			// Go RE2 不支持 (?=\d|\b) lookahead；用等价扫描器兼容
+			// 「CPF111444777/35」这类标签与数字粘连的写法。
+			end = cpfLabelEnd(line)
+		} else if loc := label.FindStringIndex(line); loc != nil {
+			end = loc[1]
+		}
+		if end < 0 {
 			continue
 		}
-		rest := stripBilingualLabelSuffix(strings.TrimSpace(line[loc[1]:]))
+		rest := stripBilingualLabelSuffix(strings.TrimSpace(line[end:]))
 		if reject != nil && reject(rest) {
 			// 标签变体行（Nome Social 等）：其邻行也是标签而非值，整行跳过。
 			continue
@@ -82,12 +90,12 @@ func candidates(lines []string, label *regexp.Regexp, reject func(rest string) b
 			out = append(out, rest)
 		}
 
-		for offset := 1; offset <= 2 && i+offset < len(merged); offset++ {
+		for offset := 1; offset <= 3 && i+offset < len(merged); offset++ {
 			value := merged[i+offset]
 			if reNextLabel.MatchString(value) {
 				break
 			}
-			if isEnglishLabelLine(value) {
+			if isEnglishLabelLine(value) || isNoiseLine(value) {
 				continue
 			}
 			out = append(out, value)
@@ -95,6 +103,18 @@ func candidates(lines []string, label *regexp.Regexp, reject func(rest string) b
 		}
 	}
 	return out
+}
+
+// isNoiseLine 噪声行：不含任何 ASCII 字母或数字（星号/CJK 乱码占位等），
+// 不能当作标签值。
+func isNoiseLine(line string) bool {
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // joinRegistroGeral 把跨行的 REGISTRO / GERAL 合并为一行。
@@ -194,10 +214,12 @@ func allSame(s string) bool {
 	return len(s) > 0
 }
 
-var reDate = regexp.MustCompile(`\b(\d{1,2})[/.\-\s]+(\d{1,2}|JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)[/.\-\s]+(\d{4})\b`)
+// 日期前不加 \b：OCR 常把 CPF 校验位与日期粘连（"...9605/05/1998"），
+// 从 "05/05/2000" 开始仍应命中；月份额外兼容 OCR 把 OUT 读成 00T。
+var reDate = regexp.MustCompile(`(\d{1,2})[/.\-\s]+(00T|\d{1,2}|JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)[/.\-\s]+(\d{4})\b`)
 
 var monthNames = map[string]int{"JAN": 1, "FEV": 2, "MAR": 3, "ABR": 4, "MAI": 5,
-	"JUN": 6, "JUL": 7, "AGO": 8, "SET": 9, "OUT": 10, "NOV": 11, "DEZ": 12}
+	"JUN": 6, "JUL": 7, "AGO": 8, "SET": 9, "OUT": 10, "NOV": 11, "DEZ": 12, "00T": 10}
 
 // ParseDate 支持 dd/mm/yyyy、月份缩写（JAN..DEZ）与多分隔符，返回 ISO 日期；
 // 非法日期（如 31/02）返回空。
@@ -207,10 +229,10 @@ func ParseDate(value string) string {
 		return ""
 	}
 	month := 0
-	if d := onlyDigits(m[2]); d != "" {
+	if v, ok := monthNames[m[2]]; ok {
+		month = v
+	} else if d := onlyDigits(m[2]); d != "" {
 		month, _ = strconv.Atoi(d)
-	} else {
-		month = monthNames[m[2]]
 	}
 	day, _ := strconv.Atoi(m[1])
 	year, _ := strconv.Atoi(m[3])

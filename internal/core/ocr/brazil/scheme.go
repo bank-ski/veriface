@@ -85,7 +85,12 @@ func resolveKind(cc cardClass, declared string) string {
 
 // Extract 逐面提取并合并版式行与机读区字段。
 func (BrazilScheme) Extract(frontRows, backRows []string, declared string) (map[string]any, map[string]string) {
-	kind := Type(BrazilScheme{}.DetectType(frontRows, declared))
+	// 身份证件按双面同时检查：卡头分类/类型路由合并正反面文本，
+	// 避免正面为肖像面或背面才有标题时误路由。
+	allRows := make([]string, 0, len(frontRows)+len(backRows))
+	allRows = append(allRows, frontRows...)
+	allRows = append(allRows, backRows...)
+	kind := Type(BrazilScheme{}.DetectType(allRows, declared))
 	panel := map[string]any{
 		"documentType":  string(kind),
 		"typeDetection": typeDetectionNote(kind),
@@ -94,7 +99,7 @@ func (BrazilScheme) Extract(frontRows, backRows []string, declared string) (map[
 	// 卡头分类（对齐商业 KYC 分层：先分类后提取）。强卡头为配方外
 	// 证件（如 CTPS）时拒识——返回键集一致的空字段，交调用方按
 	// 证件类型不符处理，引导用户重传；支持的类型以卡头为准路由。
-	cc := classifyCardHead(frontRows)
+	cc := classifyCardHead(allRows)
 	if cc.kind == "foreign_ctps" {
 		panel["documentType"] = ""
 		panel["typeDetection"] = cc.note + "，与申报类型不符，已拒识"

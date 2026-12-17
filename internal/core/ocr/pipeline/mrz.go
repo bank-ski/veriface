@@ -145,7 +145,20 @@ func ParseMRZ(lines []string) (MRZFields, bool) {
 		// 第 1 行可能只有 1-2 个 '<'（"IDBRA3544490283...<<8"），不能按
 		// '<' 密度过滤；凡含 '<' 且长度像机读行即收。
 		if len(c) >= 20 && strings.Contains(c, "<") {
-			raw = append(raw, c)
+			// 行分组偶尔把上下两/三条机读行并成一行（空格连接），mrzChars
+			// 去空格后长度恰为 44/30 的整数倍：按行宽拆回多行再参与滑窗。
+			switch {
+			case len(c) > 44 && len(c)%44 == 0:
+				for p := 0; p < len(c); p += 44 {
+					raw = append(raw, c[p:p+44])
+				}
+			case len(c) > 30 && len(c)%30 == 0:
+				for p := 0; p < len(c); p += 30 {
+					raw = append(raw, c[p:p+30])
+				}
+			default:
+				raw = append(raw, c)
+			}
 		}
 	}
 	if len(raw) < 2 {
@@ -172,7 +185,7 @@ func parseTD1(r1, r2, r3 string) MRZFields {
 	l1 := mrzPad(r1, 30)
 	l2 := mrzPad(r2, 30)
 	l3 := mrzPad(r3, 30)
-	f.DocumentNumber = strings.TrimLeft(l1[5:14], "<")
+	f.DocumentNumber = strings.Trim(l1[5:14], "<")
 	if mrzDigitOK(l1[5:14], l1[14]) {
 		f.ChecksPassed++
 	}
@@ -206,7 +219,7 @@ func parseTD3(r1, r2 string) MRZFields {
 	// 第 2 行：1-9 护照号、10 校验位、11-13 国籍、14-19 出生、
 	// 20 校验位、21 性别、22-27 有效期、28 校验位、29-42 个人号、
 	// 43 个人号校验位、44 复合校验位（0-indexed 见下方切片）。
-	f.DocumentNumber = strings.TrimLeft(l2[0:9], "<")
+	f.DocumentNumber = strings.Trim(l2[0:9], "<")
 	if mrzDigitOK(l2[0:9], l2[9]) {
 		f.ChecksPassed++
 	}

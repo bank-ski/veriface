@@ -80,3 +80,39 @@ func TestCNHAnchorFindsCPFWithNumericLabelPrefix(t *testing.T) {
 		})
 	}
 }
+
+func TestAnchorRowsSupportsAbbreviatedBirthLabel(t *testing.T) {
+	line := func(text string, x0, y0, x1, y1 float64) pipeline.Line {
+		return pipeline.Line{Text: text, Quad: pipeline.Quad{
+			{X: x0, Y: y0}, {X: x1, Y: y0}, {X: x1, Y: y1}, {X: x0, Y: y1},
+		}}
+	}
+	// 旧州 RG 的 DATA NASC. 缩写 + 值被噪声行隔开：几何锚点补出出生日期。
+	rows := [][]pipeline.Line{
+		{line("DATA NASC.", 10, 100, 120, 120)},
+		{line("FILIACAO JOSE", 10, 140, 200, 160)},
+		{line("12/02/2002", 10, 170, 150, 190)},
+	}
+	out := NewScheme().AnchorRows(rows, "")
+	if !slices.Contains(out, "DATA DE NASCIMENTO 12/02/2002") {
+		t.Fatalf("anchor rows=%q，期望补出 DATA DE NASCIMENTO 12/02/2002", out)
+	}
+}
+
+func TestAnchorRowsSupportsIssueLabelWithoutDe(t *testing.T) {
+	line := func(text string, x0, y0, x1, y1 float64) pipeline.Line {
+		return pipeline.Line{Text: text, Quad: pipeline.Quad{
+			{X: x0, Y: y0}, {X: x1, Y: y0}, {X: x1, Y: y1}, {X: x0, Y: y1},
+		}}
+	}
+	// 旧州 RG 变体 DATA EXPEDICAO（省略 DE）也能作为几何锚点。
+	rows := [][]pipeline.Line{
+		{line("DATA EXPEDICAO", 10, 100, 160, 120)},
+		{line("FILIACAO JOSE", 10, 140, 200, 160)},
+		{line("15/08/2022", 10, 170, 150, 190)},
+	}
+	out := NewScheme().AnchorRows(rows, "")
+	if !slices.Contains(out, "DATA DE EMISSAO 15/08/2022") {
+		t.Fatalf("anchor rows=%q，期望补出 DATA DE EMISSAO 15/08/2022", out)
+	}
+}

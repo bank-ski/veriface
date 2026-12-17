@@ -2,6 +2,7 @@ package brazil
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -23,11 +24,14 @@ type IdentitySide struct {
 
 var (
 	reCPFShape = regexp.MustCompile(`\b(?:\d{3}\s*\.\s*\d{3}\s*\.\s*\d{3}\s*[-/]\s*\d{2}|\d{9}\s*/\s*\d{2}|\d{11})\b`)
-	reCPFLabel = regexp.MustCompile(`\bCPF\b`)
+	// 允许标签与数字粘连（「CPF111444777/35」）：Go RE2 无 lookahead，
+	// candidates 对 reCPFLabel 走 cpfLabelEnd 等价扫描。
+	reCPFLabel = regexp.MustCompile(`\bCPF`)
 	// OCR 把「/」读成数字（NOME7 NAME）会破坏 \b 词边界，故不加 \b；
 	// 首字母 N 被读成 H（"Home/ Nam"，Goiás 双语版式高频变体）也算。
-	reNomeLabel   = regexp.MustCompile(`^[NH]OME`)
-	reNascLabel   = regexp.MustCompile(`(?:DATA\s+D[EO]\s+)?NASCIMENTO\b`)
+	reNomeLabel = regexp.MustCompile(`^[NH]OME`)
+	// 支持「DATA NASC. NATURALIDADE」缩写版式，但「C.NASC ...」无 DATA 前缀不命中。
+	reNascLabel   = regexp.MustCompile(`(?:NASCIMENTO\b|DATA\s+(?:D[EO]\s+)?NASC(?:\.|\b))`)
 	reIssueLabel  = regexp.MustCompile(`(?:DATA\s+D[AE]\s+)?(?:EXPEDICAO|EMISSAO)\b`)
 	reExpiryLabel = regexp.MustCompile(`(?:DATA\s+D[AE]\s+)?VALIDADE\b`)
 	reRgLabel     = regexp.MustCompile(`^(?:RE?GISTRO[ \t]*GERAL|R\.?G\.|RG[ \t]+)`)
@@ -42,10 +46,20 @@ var (
 	reBilingualRgTitle = regexp.MustCompile(`^RE[A-Z]*[ \t]+GERAL[ \t]*-[ \t]*[A-Z]{2,4}[ \t]*/[ \t]*[A-Z]+[ \t]+[A-Z]+`)
 	reRgBody           = regexp.MustCompile(`^(?:N[Oº°.]\s*)?([A-Z]{0,3}[\s.,-]*\d[\d.,\s-]{3,18}[\dX])`)
 	reViaCount         = regexp.MustCompile(`\b\d{1,2}[ªºA.]*[ \t]*VIA`)
-	reAuthority        = regexp.MustCompile(`\b(?:SSP|SDS|SESP|SEJUSP|SESDS|PC|PCMG|PCERJ|IFP|[IL]IRGD|IGP|ITEP)(?:\s*[-/.]\s*|\s+)(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b`)
+	reAuthority        = regexp.MustCompile(`\b(?:SSP|SDS|SESP|SEJUSP|SESDS|PC|PCMG|PCERJ|IFP|[IL]IRGD|IGP|ITEP|DETRAN|DPT)(?:\s*[-/.]\s*|\s+)(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b`)
 	reStateInAuth      = regexp.MustCompile(`[-/.\s](AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b`)
 	reOrgaoLabel       = regexp.MustCompile(`ORGAO\s+(?:EXPEDIDOR|EMISSOR)`)
 	reSecretaria       = regexp.MustCompile(`SECRETARIA (?:D[AE] )?(?:ESTADO D[AE] )?SEGURANCA(?: PUBLICA)?|POLICIA (?:CIVIL|CIENTIFICA)|INSTITUTO DE IDENTIFICACAO`)
+	// OCR 会把 DETRAN 读成 "DE TRAN"；两种都认（\s* 也覆盖 DETRAN 本体）。
+	reDetran = regexp.MustCompile(`\bDE\s*TRAN\b`)
+	// 姓名里的 NASCIMENTO 不是标签截止词（如 "ANA DO NASCIMENTO SILVA"）；
+	// DATA 仍会截止 "DATA NASCIMENTO"。
+	reNameStop = regexp.MustCompile(`\s+(?:FILIACAO|DATA|CPF|SEXO)\b`)
+	// 「DATA DE <日期>」共排但 EXPEDICAO/EMISSAO 被拆行/读坏时的兜底。
+	// Go RE2 无 (?!NASC)：日期要求紧跟数字，NASC 本身不会命中。
+	reDataDeDate = regexp.MustCompile(`DATA\s+D[AE]\s+(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\b`)
+	// OCR 把 NOME 读成 NONE/NOMA 并粘在姓名前；仅在剥后仍是姓名形状时剥。
+	reNomeOcrLabel = regexp.MustCompile(`^(?:NONE|NOMA|NOMB|HOMB|N0ME)\s+`)
 )
 
 // extractPreprocess 归一行并做文本再分行（idswyft 的三处 replace 语义）：
@@ -115,9 +129,6 @@ func isNameFragment(cand string) bool {
 // 双语 CIN 的 "Nome/Name …" 下隔 "S 0" 才是姓名行）：标签行下 1–3 行内
 // 取首个姓名形状行。
 func nameNearNomeLabel(lines []string) string {
-	// 值行右侧常粘邻栏标签（"... TOMAZ SAO PAULO-SP NAS."），
-	// NAS = NASCIMENTO 缩写，一并作为值的截止词。
-	reStop := regexp.MustCompile(`\s+(?:FILIACAO|DATA|CPF|NASCIMENTO|SEXO|NAS)\b`)
 	reTailNoise := regexp.MustCompile(`[ \t]+\d{1,2}[ \t]*$`)
 	for i, line := range lines {
 		if !reNomeLabel.MatchString(strings.TrimSpace(line)) {
@@ -134,7 +145,7 @@ func nameNearNomeLabel(lines []string) string {
 			if IsNextLabel(v) {
 				break
 			}
-			cand := RepairOcrNameDigits(strings.TrimSpace(stripLabelNoise(reStop.Split(v, 2)[0])))
+			cand := RepairOcrNameDigits(strings.TrimSpace(stripLabelNoise(reNameStop.Split(v, 2)[0])))
 			cand = strings.TrimSpace(reTailNoise.ReplaceAllString(cand, ""))
 			if isNameShape(cand) && !IsNextLabel(cand) {
 				return cand
@@ -201,16 +212,16 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 	// —— CPF ——
 	var cpfs []string
 	for _, v := range candidates(text, reCPFLabel, nil) {
-		if m := reCPFShape.FindString(v); m != "" {
-			cpfs = append(cpfs, onlyDigits(m))
+		if token := cpfToken(v, true); token != "" {
+			cpfs = append(cpfs, token)
 		}
 	}
 	if kind == TypeCIN && len(uniqueNonEmpty(cpfs)) == 0 {
 		// 双语 CPF 标签损坏：标题行下一行的格式化数字（校验位须通过）。
 		for i, line := range text {
 			if reBilingualRgTitle.MatchString(line) && i+1 < len(text) {
-				if m := reCPFShape.FindString(text[i+1]); m != "" && ValidCPF(m) {
-					cpfs = append(cpfs, onlyDigits(m))
+				if token := cpfToken(text[i+1], true); token != "" && ValidCPF(token) {
+					cpfs = append(cpfs, token)
 				}
 			}
 		}
@@ -246,9 +257,6 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 
 	// —— 姓名 ——
 	var nameCands []string
-	// 值行右侧粘邻栏标签（"... TOMAZ SAO PAULO-SP NAS."）时以 NAS
-	//（NASCIMENTO 缩写）为截止词。
-	reStop := regexp.MustCompile(`\s+(?:FILIACAO|DATA|CPF|NASCIMENTO|SEXO|NAS)\b`)
 	for _, v := range candidates(text, reNomeLabel, func(rest string) bool {
 		// 仅 Nome Social 的 OCR 变体（3OCIAL/SOCIAL/SOAAL/SOCAL/
 		// SOBRENOME）整行跳过；英文标签残片（7 NAME）留给形状校验过滤。
@@ -256,7 +264,8 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 		return strings.Contains(r, "OCIAL") || strings.Contains(r, "SOBRENOME") ||
 			strings.Contains(r, "SOAAL") || strings.Contains(r, "SOCAL")
 	}) {
-		cand := RepairOcrNameDigits(strings.TrimSpace(stripLabelNoise(reStop.Split(v, 2)[0])))
+		cand := RepairOcrNameDigits(strings.TrimSpace(stripLabelNoise(reNameStop.Split(v, 2)[0])))
+		cand = stripNomeLabelVariant(cand)
 		if isNameShape(cand) && !IsNextLabel(cand) && !isNameFragment(cand) {
 			nameCands = append(nameCands, cand)
 		}
@@ -276,12 +285,29 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 		// 标签行的上一行，机构头之下。
 		labeled = nameAboveFiliation(text)
 	}
-	side.FullName = labeled
+	side.FullName = stripNomeLabelVariant(labeled)
 
 	// —— RG ——
 	var rgCands []string
 	for _, v := range candidates(text, reRgLabel, nil) {
 		rgCands = append(rgCands, parseRgNumber(v)...)
+	}
+	if len(rgCands) == 0 && kind == TypeRG {
+		// OCR 把两栏标签拆成「REGISTRO DATA DE」/「GERAL 12.345.678-9 …」：
+		// 相邻两行拼回 REGISTRO GERAL 值再按原规则解析。
+		for i, line := range text {
+			if !strings.HasPrefix(line, "REGISTRO") {
+				continue
+			}
+			for off := 1; off <= 2 && i+off < len(text); off++ {
+				nxt := text[i+off]
+				if !strings.HasPrefix(nxt, "GERAL") {
+					continue
+				}
+				rest := strings.TrimSpace(strings.TrimPrefix(nxt, "GERAL"))
+				rgCands = append(rgCands, parseRgNumber(rest)...)
+			}
+		}
 	}
 	rg, err := unique(rgCands)
 	recordErr(err)
@@ -401,18 +427,170 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 			}
 		}
 	}
+	if side.DateOfBirth == "" {
+		// 旋转/双栏 OCR 把值排在标签上一行（实测「CIDADE-GO 14/OUT/1999」
+		// 在「NATURALIDADE DATA DE NASCIMENTO」上方）；优先上一行，再向后找。
+		for i, line := range text {
+			if !strings.Contains(line, "NASCIMENTO") && !strings.Contains(line, "NASC.") {
+				continue
+			}
+			if i > 0 && strings.Contains(line, "NATURALIDADE") {
+				prev := text[i-1]
+				if !strings.Contains(prev, "EXPEDICAO") && !strings.Contains(prev, "EMISSAO") &&
+					!strings.Contains(prev, "VALIDADE") && !strings.Contains(prev, "ORIGEM") {
+					if d := ParseDate(prev); d != "" {
+						side.DateOfBirth = d
+						break
+					}
+				}
+			}
+			for off := 1; off <= 2 && i+off < len(text); off++ {
+				nxt := text[i+off]
+				if IsNextLabel(nxt) || strings.Contains(nxt, "ORIGEM") {
+					break
+				}
+				if d := ParseDate(nxt); d != "" {
+					side.DateOfBirth = d
+					break
+				}
+			}
+			if side.DateOfBirth != "" {
+				break
+			}
+		}
+	}
 	// 标签层提取仅在拿到值时覆盖：LOCAL 共排回收的签发日期（place 截断
 	// 尾段）不得被空结果冲掉（实测 CIN/74）。
-	if v, derr := uniqueDate(candidates(text, reIssueLabel, nil)); derr != nil {
+	issueDate, derr := uniqueDate(candidates(text, reIssueLabel, nil))
+	if derr != nil {
 		recordErr(derr)
-	} else if v != "" {
-		side.IssueDate = v
+	} else if issueDate != "" {
+		side.IssueDate = issueDate
+	}
+	if side.IssueDate == "" && derr == nil {
+		// 「DATA DE <日期>」共排但 EXPEDICAO/EMISSAO 被拆行/读坏（旧卡两栏打印）。
+		if fallback := issueDateFromDataDe(text); fallback != "" {
+			side.IssueDate = fallback
+		}
 	}
 	if side.ExpiryDate, err = uniqueDate(candidates(text, reExpiryLabel, nil)); err != nil {
 		recordErr(err)
 		side.ExpiryDate = ""
 	}
 	return side, firstErr
+}
+
+// cpfToken 从候选文本取 CPF：优先标准形态；allowLoose 时容忍 OCR
+// 标点噪声（须校验位通过）。
+func cpfToken(v string, allowLoose bool) string {
+	if m := reCPFShape.FindString(v); m != "" {
+		return onlyDigits(m)
+	}
+	if allowLoose {
+		if digits := looseCPF(v); digits != "" {
+			return digits
+		}
+	}
+	return ""
+}
+
+// looseCPF 等价于 Java RE_CPF_LOOSE = (?<!\d)(?:\d[\s./-]*){11}(?!\d)：
+// Go RE2 无 lookaround，用逐位扫描实现；返回首个校验位合法的 11 位数字串。
+func looseCPF(v string) string {
+	for i := 0; i < len(v); i++ {
+		if !isDigitByte(v[i]) {
+			continue
+		}
+		if i > 0 && isDigitByte(v[i-1]) {
+			continue
+		}
+		j := i
+		digits := make([]byte, 0, 11)
+		for j < len(v) && len(digits) < 11 {
+			c := v[j]
+			if isDigitByte(c) {
+				digits = append(digits, c)
+				j++
+				continue
+			}
+			if isCPFSep(c) {
+				j++
+				continue
+			}
+			break
+		}
+		if len(digits) != 11 {
+			continue
+		}
+		if j < len(v) && isDigitByte(v[j]) {
+			continue
+		}
+		candidate := string(digits)
+		if ValidCPF(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func isDigitByte(c byte) bool { return c >= '0' && c <= '9' }
+
+func isCPFSep(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '\f', '\v', '.', '/', '-':
+		return true
+	}
+	return false
+}
+
+// cpfLabelEnd 等价于 Java \bCPF(?=\d|\b) 的匹配结束位置（CPF 之后）；
+// 后随数字（粘连标签）或词边界皆命中，后随字母/下划线不命中。
+func cpfLabelEnd(line string) int {
+	for search := 0; search < len(line); {
+		i := strings.Index(line[search:], "CPF")
+		if i < 0 {
+			return -1
+		}
+		i += search
+		beforeOK := i == 0 || !isASCIIWordByte(line[i-1])
+		after := i + 3
+		afterOK := after >= len(line) || !isASCIIWordByte(line[after]) || isDigitByte(line[after])
+		if beforeOK && afterOK {
+			return after
+		}
+		search = i + 1
+	}
+	return -1
+}
+
+func isASCIIWordByte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+// stripNomeLabelVariant OCR 把 NOME 读成 NONE/NOMA 等并粘在姓名前时剥掉
+// 前缀（剥后须仍是姓名形状）。
+func stripNomeLabelVariant(s string) string {
+	t := strings.TrimSpace(s)
+	if loc := reNomeOcrLabel.FindStringIndex(t); loc != nil {
+		rest := strings.TrimSpace(t[loc[1]:])
+		if isNameShape(rest) {
+			return rest
+		}
+	}
+	return t
+}
+
+// issueDateFromDataDe 「DATA DE <日期>」共排而 EXPEDICAO/EMISSAO 标签
+// 被拆行/读坏时的签发日期兜底。
+func issueDateFromDataDe(lines []string) string {
+	for _, line := range lines {
+		if m := reDataDeDate.FindStringSubmatch(line); m != nil {
+			if d := ParseDate(m[1]); d != "" {
+				return d
+			}
+		}
+	}
+	return ""
 }
 
 func uniqueDate(values []string) (string, error) {
@@ -519,20 +697,98 @@ func parseAuthority(text, authorityValues []string) (authority, state string, ex
 		}
 	}
 	if state == "" {
-		for name, code := range statesByFullName {
-			re := regexp.MustCompile(`\b(?:ESTADO D[AEO]|ESTADO D[AO]S)\s+` + name + `\b`)
-			if re.MatchString(joined) {
-				state = code
-				break
-			}
-		}
+		state = stateFromFullName(joined)
 	}
 	if authority == "" && state != "" {
 		if m := reSecretaria.FindString(joined); m != "" {
 			authority = m
 		}
 	}
+	if authority == "" {
+		if reDetran.MatchString(joined) {
+			authority = "DETRAN"
+			if state != "" {
+				authority += "-" + state
+			}
+		} else if strings.Contains(joined, "DPT") && strings.Contains(joined, "INSTITUTO DE IDENTIFICACAO") {
+			authority = "DPT"
+		}
+	}
 	return authority, state, explicit
+}
+
+// stateFromFullName 州全名匹配：优先 "ESTADO DO/D[AEO] <州名>"；容忍首字母
+// E 被 OCR 吞掉（STADO DO RIO DE JANEIRO）与尾部 1–2 位噪声字母（JANEIROL）；
+// 长名先匹配避免 PARA/PARANÁ 前缀误配。仍不命中时对 "ESTADO ..." 后面的
+// 州名做编辑距离模糊匹配（如 JANHEIOL → JANEIRO）。
+func stateFromFullName(joined string) string {
+	names := make([]string, 0, len(statesByFullName))
+	for name := range statesByFullName {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
+	for _, name := range names {
+		re := regexp.MustCompile(`\bE?STADO\s+D[AEO]?S?\s+` + regexp.QuoteMeta(name) + `[A-Z]{0,2}\b`)
+		if re.MatchString(joined) {
+			return statesByFullName[name]
+		}
+	}
+	if regexp.MustCompile(`\bDISTRITO FEDERAL\b`).MatchString(joined) {
+		return "DF"
+	}
+	reFuzzy := regexp.MustCompile(`\bE?STADO\s+D[AEO]?S?\s+([A-Z][A-Z ]{3,30})`)
+	for _, m := range reFuzzy.FindAllStringSubmatch(joined, -1) {
+		cand := strings.TrimSpace(m[1])
+		best := ""
+		bestSim := 0.0
+		for _, name := range names {
+			if sim := similarity(cand, name); sim > bestSim {
+				bestSim = sim
+				best = name
+			}
+		}
+		if bestSim >= 0.72 {
+			return statesByFullName[best]
+		}
+	}
+	return ""
+}
+
+// similarity 1 - Levenshtein / maxLen（州头模糊匹配用）。
+func similarity(a, b string) float64 {
+	ra, rb := []rune(a), []rune(b)
+	la, lb := len(ra), len(rb)
+	if la == 0 || lb == 0 {
+		return 0
+	}
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			m := cur[j-1] + 1
+			if v := prev[j] + 1; v < m {
+				m = v
+			}
+			if v := prev[j-1] + cost; v < m {
+				m = v
+			}
+			cur[j] = m
+		}
+		prev, cur = cur, prev
+	}
+	maxLen := la
+	if lb > maxLen {
+		maxLen = lb
+	}
+	return 1.0 - float64(prev[lb])/float64(maxLen)
 }
 
 func isAuthorityShape(v string) bool {
@@ -664,9 +920,10 @@ func mergeSide(a *IdentitySide, b IdentitySide) {
 	if a.Sex == "" {
 		a.Sex = b.Sex
 	}
-	if b.AuthorityExplicit && !a.AuthorityExplicit {
+	if b.IssuingAuthority != "" &&
+		(a.IssuingAuthority == "" || (b.AuthorityExplicit && !a.AuthorityExplicit)) {
 		a.IssuingAuthority = b.IssuingAuthority
-		a.AuthorityExplicit = true
+		a.AuthorityExplicit = b.AuthorityExplicit
 	}
 }
 

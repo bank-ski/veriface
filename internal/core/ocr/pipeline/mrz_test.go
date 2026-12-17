@@ -1,6 +1,9 @@
 package pipeline
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // CIN/40 背面真实机读区（TD1 3×30，巴西 CIN）。
 func TestParseMRZTD1RealSample(t *testing.T) {
@@ -110,5 +113,52 @@ func TestMRZBoxes(t *testing.T) {
 	got := MRZBoxes(boxes, 720)
 	if len(got) != 3 {
 		t.Fatalf("MRZBoxes 返回 %d 行，期望 3", len(got))
+	}
+}
+
+func TestParseMergedTD3Row(t *testing.T) {
+	// 行分组把 TD3 两条机读行并成一行（空格连接）：mrzChars 后 88 位应拆回 2×44。
+	f, ok := ParseMRZ([]string{
+		"P<BRACARVALHO<DOS<SANTOS<<VINICIUS<HENRIQUE< " +
+			"FW095400<3BRA9811289M2805276<<<<<<<<<<<<<<08",
+	})
+	if !ok {
+		t.Fatalf("合并行校验未通过: %+v", f)
+	}
+	if f.Format != "TD3" || f.DocumentNumber != "FW095400" {
+		t.Errorf("Format=%q DocNum=%q", f.Format, f.DocumentNumber)
+	}
+	if f.DateOfBirth != "1998-11-28" || f.ExpiryDate != "2028-05-27" {
+		t.Errorf("DOB=%q Expiry=%q", f.DateOfBirth, f.ExpiryDate)
+	}
+	if f.Nationality != "BRA" || f.Sex != "M" {
+		t.Errorf("Nat=%q Sex=%q", f.Nationality, f.Sex)
+	}
+	if f.MRZName() != "CARVALHO DOS SANTOS VINICIUS HENRIQUE" {
+		t.Errorf("Name=%q", f.MRZName())
+	}
+}
+
+func TestParseTD1TrimsTrailingFillerInDocumentNumber(t *testing.T) {
+	// TD1 证件号尾部 filler 不保留（「F552454P<」→「F552454P」）。
+	f, ok := ParseMRZ([]string{
+		"I<BRAF552454P<9" + strings.Repeat("<", 15),
+		"9806010F3103304VEN" + strings.Repeat("<", 11) + "0",
+		"MARIN<MONTANO<<YORBELYS<YOSLI<",
+	})
+	if !ok {
+		t.Fatalf("校验未通过: %+v", f)
+	}
+	if f.DocumentNumber != "F552454P" {
+		t.Errorf("DocNum=%q，期望 F552454P", f.DocumentNumber)
+	}
+	if f.DateOfBirth != "1998-06-01" || f.ExpiryDate != "2031-03-30" {
+		t.Errorf("DOB=%q Expiry=%q", f.DateOfBirth, f.ExpiryDate)
+	}
+	if f.Nationality != "VEN" || f.Sex != "F" {
+		t.Errorf("Nat=%q Sex=%q", f.Nationality, f.Sex)
+	}
+	if f.MRZName() != "MARIN MONTANO YORBELYS YOSLI" {
+		t.Errorf("Name=%q", f.MRZName())
 	}
 }

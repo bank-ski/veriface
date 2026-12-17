@@ -558,6 +558,124 @@
       color: var(--fg-primary);
     }
 
+    /* Human-readable document card */
+    .doc-card {
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-canvas);
+      overflow: hidden;
+    }
+
+    .doc-head {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: linear-gradient(135deg, var(--accent-soft), transparent 65%);
+    }
+
+    .doc-badge-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .doc-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .doc-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      color: var(--fg-primary);
+      line-height: 1.35;
+    }
+
+    .doc-sub {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--fg-secondary);
+      line-height: 1.5;
+    }
+
+    .doc-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--border-subtle);
+    }
+
+    .doc-grid.single {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .doc-field {
+      background: var(--bg-surface);
+      padding: 9px 12px;
+      min-width: 0;
+    }
+
+    .doc-label {
+      display: block;
+      margin-bottom: 2px;
+      font-size: 11.5px;
+      color: var(--fg-muted);
+    }
+
+    .doc-value {
+      display: block;
+      font-size: 14px;
+      color: var(--fg-primary);
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .doc-value.muted { color: var(--fg-muted); }
+
+    .doc-value small {
+      margin-left: 6px;
+      font-size: 11.5px;
+      color: var(--fg-muted);
+      font-weight: 400;
+    }
+
+    .doc-raw {
+      border-top: 1px solid var(--border-subtle);
+      padding: 9px 14px 10px;
+    }
+
+    .doc-raw summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      color: var(--fg-secondary);
+      user-select: none;
+    }
+
+    .doc-raw summary:hover { color: var(--fg-primary); }
+
+    .doc-raw .ocr-output {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      max-height: 280px;
+      overflow: auto;
+      font-size: 12.5px;
+    }
+
     /* Composer */
     .composer-wrap {
       flex-shrink: 0;
@@ -1283,6 +1401,1006 @@
         });
       }
 
+      // ===== OCR 结果可读化：把巴西证件文本解析为字段卡片 =====
+      var BR_STATE_NAMES = {
+        AC: "Acre", AL: "Alagoas", AP: "Amapá", AM: "Amazonas", BA: "Bahia",
+        CE: "Ceará", DF: "Distrito Federal", ES: "Espírito Santo", GO: "Goiás",
+        MA: "Maranhão", MT: "Mato Grosso", MS: "Mato Grosso do Sul", MG: "Minas Gerais",
+        PA: "Pará", PB: "Paraíba", PR: "Paraná", PE: "Pernambuco", PI: "Piauí",
+        RJ: "Rio de Janeiro", RN: "Rio Grande do Norte", RS: "Rio Grande do Sul",
+        RO: "Rondônia", RR: "Roraima", SC: "Santa Catarina", SP: "São Paulo",
+        SE: "Sergipe", TO: "Tocantins"
+      };
+
+      var KIE_LABELS = {
+        name: "姓名", full_name: "姓名", cpf: "CPF（税号）", birth_date: "出生日期",
+        date_of_birth: "出生日期", rg_number: "RG 证件号", rg: "RG 证件号",
+        naturalidade: "出生地点", filiation: "父母 / 亲属", issue_date: "签发日期",
+        valid_until: "有效期至", expiry_date: "有效期至", sex: "性别",
+        document_number: "证件号", register_number: "登记号", category: "准驾类别",
+        doc_identity: "身份证件号 / 签发机关", passport_number: "护照号",
+        nationality: "国籍", issuing_authority: "签发机关",
+        issuing_place: "签发地点", issuing_state: "签发州"
+      };
+
+      function ocrFoldUpper(s) {
+        return (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+      }
+
+      function ocrClean(s) {
+        return (s || "").replace(/\s+/g, " ").trim();
+      }
+
+      var OCR_MONTHS = {
+        JAN: 1, FEV: 2, MAR: 3, ABR: 4, MAI: 5, JUN: 6,
+        JUL: 7, AGO: 8, SET: 9, OUT: 10, NOV: 11, DEZ: 12,
+        "00T": 10  // OCR 把 OUT 读成 00T（旧州 RG 日期常见）
+      };
+
+      function ocrMonthNumber(tok) {
+        // 双语月份（"OUT/OCT"、"FEV/FEB"）取前半段。
+        var up = (tok || "").toUpperCase().split("/")[0].trim();
+        if (/^\d{1,2}$/.test(up)) return Number(up);
+        if (OCR_MONTHS[up]) return OCR_MONTHS[up];
+        // OCR 可能把月份读/粘成更长的串（"JULIJUL"、"SETISEP"、"SETSEP"）；
+        // 取前三个字母映射月份。
+        var first3 = up.slice(0, 3);
+        return OCR_MONTHS[first3] || 0;
+      }
+
+      function ocrDateIso(raw) {
+        var m = /^(\d{1,2})(?:[\/.\-]+|\s+)(\d{1,2}|[A-Z0-9]{3,12}(?:\s*\/\s*[A-Z]{3,12})?)(?:[\/.\-]+|\s+)(\d{4})$/.exec((raw || "").trim().toUpperCase());
+        if (!m) return "";
+        var day = Number(m[1]);
+        var mon = ocrMonthNumber(m[2]);
+        var year = Number(m[3]);
+        if (!mon || mon < 1 || mon > 12 || day < 1 || day > 31 || year < 1850) return "";
+        var dt = new Date(Date.UTC(year, mon - 1, day));
+        if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== mon - 1 || dt.getUTCDate() !== day) return "";
+        return year + "-" + (mon < 10 ? "0" + mon : mon) + "-" + (day < 10 ? "0" + day : day);
+      }
+
+      function ocrIsoToBr(iso) {
+        var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+        return m ? m[3] + "/" + m[2] + "/" + m[1] : "";
+      }
+
+      function ocrDates(s) {
+        var out = [];
+        var src = s || "";
+        var cands = [];
+        // 纯数字日期：要求前后分隔符一致，避免把 CPF 点分/连字符片段误当日期
+        //（「111.444.777-3505/05/1998」中「95.108-9605」不能吞掉后面的日期）。
+        // 不要求日期前有非数字边界：CPF 校验位与出生日期粘连时，日期从
+        //「05/05/1998」开始（前面紧挨数字 6）。
+        var reNum = /(\d{1,2})([\/.\-])(\d{1,2})\2(\d{4})(?!\d)/g;
+        var m;
+        while ((m = reNum.exec(src))) cands.push({ idx: m.index, raw: m[0] });
+        // 月份缩写/双语月份（JUL、OUT/OCT、JULIJUL、SETISEP、00T）。
+        var reMon = /(\d{1,2})(?:[\/.\-]|\s+)(?:[A-Z]{3,12}|00T)(?:\s*\/\s*[A-Z]{3,12})?(?:[\/.\-]|\s+)(\d{4})(?!\d)/gi;
+        while ((m = reMon.exec(src))) cands.push({ idx: m.index, raw: m[0] });
+        cands.sort(function (a, b) { return a.idx - b.idx; });
+        for (var i = 0; i < cands.length; i++) {
+          if (ocrDateIso(cands[i].raw)) out.push(cands[i].raw);
+        }
+        return out;
+      }
+
+      function ocrFirstDate(s) {
+        var ds = ocrDates(s);
+        return ds.length ? ds[0] : "";
+      }
+
+      function ocrLooksLikeName(s) {
+        var t = ocrClean(ocrFoldUpper(s));
+        if (!t || t.length < 4 || t.length > 90 || /\d/.test(t)) return false;
+        var bad = /^(CARTEIRA|NACIONAL|IDENTIDADE|REPUBLICA|FEDERATIVA|GOVERNO|SECRETARIA|INSTITUTO|POLICIA|FILIACAO|FILIATION|NACIONALIDADE|NATIONALITY|DATA|CPF|REGISTRO|ASSINATURA|HABILITACAO|SOBRENOME|NOME|SOCIAL|BRASIL|ESTADO|MINISTERIO|DEPARTAMENTO|LOCAL|OBSERVACOES|DOC|ORGAO|EXPEDIDOR|PESSOA|NAME|SURNAME|GIVEN)$/;
+        var words = t.split(/\s+/).filter(Boolean);
+        if (!words.length || bad.test(words[0])) return false;
+        for (var i = 0; i < words.length; i++) {
+          if (bad.test(words[i])) return false;
+        }
+        return words.length >= 2 || t.length >= 15;
+      }
+
+      function ocrAddField(fields, seen, label, value, hint, key) {
+        var v = ocrClean(value);
+        if (!v) return;
+        if (key) {
+          if (seen[key]) return;
+          seen[key] = true;
+        }
+        fields.push({ label: label, value: v, hint: hint || "" });
+      }
+
+      function ocrAddDate(fields, seen, label, raw, key) {
+        if (!raw) return;
+        var iso = ocrDateIso(raw);
+        ocrAddField(fields, seen, label, iso || raw, iso ? raw : "", key);
+      }
+
+      function ocrSplitLines(raw) {
+        var lines = (raw || "").split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+        return { lines: lines, linesU: lines.map(ocrFoldUpper) };
+      }
+
+      function ocrIsLabelLine(lu) {
+        return /^(NOME(?:\s*\/\s*NAME)?|NOME\s+SOCIAL|FILIACAO|FILIATION|FIJACAO|PIJACAO|PILIACAO|FILACAO|FILJACAO|FILUACAO|ILUACAO|ILIACAO|LILUACAO|REGISTRO|RG\b|CPF|DATA|NASC|NATURALIDADE|SEXO|NACIONALIDADE|NATIONALITY|ORGAO|ORG\b|ASSINATURA|LOCAL|OBSERVACAO|OBSERVACOES|EMISSAO|EXPEDICAO|VALIDADE|LEI\b|DOC|CAT|3\s|4\s|7\s)/.test(lu);
+      }
+
+      function ocrIsNameContinuation(rawL, lu) {
+        if (!lu || ocrIsLabelLine(lu) || /\d/.test(lu)) return false;
+        if (/[a-z]/.test(rawL) && rawL !== rawL.toUpperCase()) return false;
+        return /^[A-ZÀ-Ý' -]{2,40}$/.test(lu) && !/[\/.:]/.test(lu);
+      }
+
+      function ocrExtendName(name, startIdx, lines, linesU) {
+        var out = name;
+        for (var k = startIdx; k < linesU.length && k <= startIdx + 2; k++) {
+          var rawL = lines[k].trim();
+          var lu = linesU[k];
+          if (!lu) continue;
+          if (!ocrIsNameContinuation(rawL, lu)) break;
+          out += " " + ocrClean(lu);
+        }
+        return out;
+      }
+
+      function ocrExtractName(lines, linesU) {
+        for (var i = 0; i < linesU.length; i++) {
+          var lu = linesU[i];
+          if (!/\bNOME\b/.test(lu)) continue;
+          if (/NOME\s*SOCIAL|SOCIAL\s*NAME/.test(lu)) continue;
+          var m = lu.match(/NOME(?:\s*\/\s*NAME)?(?:\s+E\s+SOBRENOME)?(?:\s+HABILITA[CÇ][AÃ]O|\s+HABILITACAO)?\s*[:.\-]?\s*(.*)$/);
+          var rest = m ? m[1].trim() : "";
+          rest = rest.replace(/^(?:E\s+SOBRENOME|HABILITACAO|HABILITA[CÇ][AÃ]O|DO\s+TITULAR)\s*/g, "");
+          if (ocrDates(rest).length) rest = rest.replace(/\s*\d{2}[\/.\-]\d{2}[\/.\-]\d{4}.*$/, "").trim();
+          if (ocrLooksLikeName(rest)) return ocrExtendName(ocrClean(rest), i + 1, lines, linesU);
+          for (var j = i + 1; j < linesU.length && j <= i + 3; j++) {
+            var rawL = lines[j].trim();
+            var cand = linesU[j];
+            if (!cand || ocrIsLabelLine(cand)) break;
+            if (/[a-z]/.test(rawL) && rawL !== rawL.toUpperCase()) break;
+            if (ocrDates(cand).length) cand = cand.replace(/\d{2}[\/.\-]\d{2}[\/.\-]\d{4}/g, "").trim();
+            if (ocrLooksLikeName(cand)) return ocrExtendName(ocrClean(cand), j + 1, lines, linesU);
+          }
+        }
+        // 无 NOME 标签的旧州版式：姓名印在 FILIACAO 标签上一行。
+        for (var k = 1; k < linesU.length; k++) {
+          if (/^(?:FILIACAO|FIJACAO|PIJACAO|PILIACAO|FILACAO|FILJACAO|FILUACAO|ILUACAO|ILIACAO|LILUACAO|FILIATION)|ILIACAO/.test(linesU[k])) {
+            var prev = linesU[k - 1];
+            if (ocrLooksLikeName(prev)) return ocrClean(prev);
+          }
+        }
+        return "";
+      }
+
+      function ocrExtractFiliation(lines, linesU) {
+        var filiationLabel = /(?:FILIACAO|FIJACAO|PIJACAO|PILIACAO|FILACAO|FILJACAO|FILUACAO|ILUACAO|ILIACAO|LILUACAO|FILIATION)/;
+        for (var i = 0; i < linesU.length; i++) {
+          if (!filiationLabel.test(linesU[i])) continue;
+          var out = [];
+          var rest = linesU[i].replace(/^.*?(?:FILIACAO|FIJACAO|PIJACAO|PILIACAO|FILACAO|FILJACAO|FILUACAO|ILUACAO|ILIACAO|LILUACAO|FILIATION)\s*[:.\-]?\s*/, "").trim();
+          if (ocrLooksLikeName(rest)) out.push(rest);
+          for (var j = i + 1; j < linesU.length && j <= i + 5 && out.length < 2; j++) {
+            var rawL = lines[j].trim();
+            var lu = linesU[j];
+            if (!lu) continue;
+            if (/^(NACIONALIDADE|NATIONALITY|DATA|CPF|REGISTRO|CAT|ASSINATURA|LOCAL|OBSERVACOES|7\s|DOC|LEI\b|ORGAO)/.test(lu)) break;
+            if (/(ELEITOR|CTPS|SERIE|NIS|PASEP|CERT|MILITAR|IDENTIDADE\s+PROFISSIONAL|POLEGAR|CNH|CNS|FATOR\s*RH|OBSERVACAO)/.test(lu)) break;
+            if (/^[0-9\s.\/-]+$/.test(lu)) break;
+            if (/[a-z]/.test(rawL) && rawL !== rawL.toUpperCase()) break;
+            if (ocrLooksLikeName(lu)) out.push(lu);
+          }
+          if (out.length) return out.join(" · ");
+        }
+        return "";
+      }
+
+      function ocrFormatCpf(d) {
+        if (!/^\d{11}$/.test(d || "")) return d || "";
+        return d.slice(0, 3) + "." + d.slice(3, 6) + "." + d.slice(6, 9) + "-" + d.slice(9);
+      }
+
+      function ocrValidCpf(d) {
+        if (!/^\d{11}$/.test(d || "") || /^(\d)\1{10}$/.test(d)) return false;
+        var sum = 0;
+        for (var i = 0; i < 9; i++) sum += Number(d.charAt(i)) * (10 - i);
+        var d1 = (sum * 10) % 11;
+        if (d1 === 10) d1 = 0;
+        if (d1 !== Number(d.charAt(9))) return false;
+        sum = 0;
+        for (var j = 0; j < 10; j++) sum += Number(d.charAt(j)) * (11 - j);
+        var d2 = (sum * 10) % 11;
+        if (d2 === 10) d2 = 0;
+        return d2 === Number(d.charAt(10));
+      }
+
+      // 在 CPF 标签窗口内容忍圆点/连字符/斜杠与「CPF 后紧跟日期」的粘连。
+      function ocrLooseCpfToken(s) {
+        var src = s || "";
+        for (var i = 0; i < src.length; i++) {
+          if (!/\d/.test(src[i])) continue;
+          if (i > 0 && /\d/.test(src[i - 1])) continue;
+          var j = i, digits = "";
+          while (j < src.length && digits.length < 11) {
+            var ch = src[j];
+            if (/\d/.test(ch)) { digits += ch; j++; continue; }
+            if (/[\s.\/-]/.test(ch)) { j++; continue; }
+            break;
+          }
+          if (digits.length !== 11 || !ocrValidCpf(digits)) continue;
+          var rest = src.slice(j);
+          // 允许紧跟出生日期/签发日期（CPF 校验位与日期粘连），其他多出的数字视为非 CPF。
+          if (/^\d/.test(rest) && !/^\d{2}[\/.\-]\d{2}[\/.\-]\d{4}/.test(rest)) continue;
+          return ocrFormatCpf(digits);
+        }
+        return "";
+      }
+
+      function ocrFindCpf(raw, u, linesU) {
+        var m = u.match(/\b(\d{3}\.\d{3}\.\d{3}-\d{2})/);
+        if (m) {
+          var dm = m[1].replace(/\D/g, "");
+          if (ocrValidCpf(dm)) return ocrFormatCpf(dm);
+          return m[1];
+        }
+        // 旧版 SP RG 常见格式：9 位 + "/" + 2 位校验位（如 111444777/35）。
+        var legacy = u.match(/\b(\d{9})\s*\/\s*(\d{2})\b/);
+        if (legacy) {
+          var legacyDigits = legacy[1] + legacy[2];
+          return ocrValidCpf(legacyDigits) ? ocrFormatCpf(legacyDigits) : legacy[1] + "/" + legacy[2];
+        }
+        var m2 = u.match(/CPF\s*[:\-]?\s*(\d{3}\s*\.?\s*\d{3}\s*\.?\s*\d{3}\s*-?\s*\d{2})/);
+        if (m2) {
+          var d2 = m2[1].replace(/\D/g, "");
+          return d2.length === 11 ? (ocrValidCpf(d2) ? ocrFormatCpf(d2) : ocrClean(m2[1])) : ocrClean(m2[1]);
+        }
+        // 无标点/被标点噪声打断/与日期粘连的 CPF：在 CPF 标签所在行及后续行窗口按校验位筛选。
+        linesU = linesU || ocrSplitLines(raw).linesU;
+        for (var i = 0; i < linesU.length; i++) {
+          if (!/CPF/.test(linesU[i])) continue;
+          var win = (linesU[i] || "") + " " + (linesU[i + 1] || "") + " " + (linesU[i + 2] || "");
+          var loose = ocrLooseCpfToken(win);
+          if (loose) return loose;
+          var re = /(^|\D)(\d{11})(?=\D|$)/g;
+          var cm;
+          while ((cm = re.exec(win))) {
+            if (ocrValidCpf(cm[2])) return ocrFormatCpf(cm[2]);
+          }
+        }
+        return "";
+      }
+
+      function ocrParseCnh(raw, u) {
+        var parts = ocrSplitLines(raw);
+        var lines = parts.lines, linesU = parts.linesU;
+        var fields = [], seen = {};
+        var name = ocrExtractName(lines, linesU);
+        ocrAddField(fields, seen, "姓名", name, "", "name");
+
+        var nameLineDate = "";
+        if (name) {
+          for (var ni = 0; ni < linesU.length; ni++) {
+            if (linesU[ni].indexOf(name) >= 0) {
+              nameLineDate = ocrFirstDate(linesU[ni]);
+              if (nameLineDate) break;
+            }
+          }
+        }
+
+        var birthDate = "", birthPlace = "";
+        for (var bi = 0; bi < linesU.length; bi++) {
+          if (!/NASCIMENTO/.test(linesU[bi])) continue;
+          var win = linesU[bi] + " " + (linesU[bi + 1] || "") + " " + (linesU[bi + 2] || "");
+          var bd = ocrFirstDate(win);
+          if (!bd) continue;
+          birthDate = bd;
+          for (var bj = bi; bj < Math.min(linesU.length, bi + 3); bj++) {
+            var pm = linesU[bj].match(/([A-Z][A-Z\s'.-]{2,})\s*\/\s*([A-Z]{2})\b/);
+            if (pm && !/DATA|LOCAL|NASCIMENTO|NATURALIDADE|UF/.test(pm[1])) {
+              birthPlace = ocrClean(pm[1]) + " / " + pm[2];
+              break;
+            }
+          }
+          break;
+        }
+        ocrAddDate(fields, seen, "出生日期", birthDate, "birth_date");
+        ocrAddField(fields, seen, "出生地点", birthPlace, "", "birth_place");
+
+        var issueDate = "", expiryDate = "", firstHab = nameLineDate;
+        for (var di = 0; di < linesU.length; di++) {
+          var l = linesU[di];
+          if (/DATA\s*EMISSAO/.test(l) && /VALIDADE/.test(l)) {
+            var ds2 = ocrDates((linesU[di + 1] || "") + " " + (linesU[di + 2] || ""));
+            if (ds2.length >= 2) { issueDate = ds2[0]; expiryDate = ds2[1]; break; }
+          }
+          if (/VALIDADE/.test(l) && /1\s*[ªA°º.]?\s*HABILITACAO/.test(l)) {
+            var ds3 = ocrDates((linesU[di + 1] || "") + " " + (linesU[di + 2] || ""));
+            if (ds3.length >= 2) { expiryDate = ds3[0]; if (!firstHab) firstHab = ds3[1]; break; }
+          }
+        }
+        if (!issueDate) {
+          for (var ii = 0; ii < linesU.length; ii++) {
+            if (!/DATA\s*EMISSAO|DATA\s*DE\s*EXPEDICAO/.test(linesU[ii])) continue;
+            var idate = ocrFirstDate((linesU[ii] || "") + " " + (linesU[ii + 1] || ""));
+            if (idate) { issueDate = idate; break; }
+          }
+        }
+        if (!expiryDate) {
+          for (var ei = 0; ei < linesU.length; ei++) {
+            if (!/VALIDADE/.test(linesU[ei]) || /DATA\s*EMISSAO/.test(linesU[ei])) continue;
+            var edate = ocrFirstDate((linesU[ei] || "") + " " + (linesU[ei + 1] || ""));
+            if (edate) { expiryDate = edate; break; }
+          }
+        }
+        if (!firstHab) {
+          for (var hi = 0; hi < linesU.length; hi++) {
+            if (!/1\s*[ªA°º.]?\s*HABILITACAO/.test(linesU[hi])) continue;
+            var hdate = ocrFirstDate(linesU[hi] + " " + (linesU[hi + 1] || "") + " " + (linesU[hi + 2] || ""));
+            if (hdate) { firstHab = hdate; break; }
+          }
+        }
+        ocrAddDate(fields, seen, "首次领证", firstHab, "first_habilitation");
+        ocrAddDate(fields, seen, "签发日期", issueDate, "issue_date");
+        ocrAddDate(fields, seen, "有效期至", expiryDate, "expiry_date");
+
+        var docIdentity = "";
+        for (var oi = 0; oi < linesU.length; oi++) {
+          if (!/DOC\.?\s*IDENTIDADE/.test(linesU[oi])) continue;
+          var restI = linesU[oi].replace(/^.*?DOC\.?\s*IDENTIDADE\s*\/?\s*(?:ORG\.?\s*EMISSOR\s*\/?\s*UF)?\s*[:.\-]?\s*/, "").trim();
+          if (!/\d/.test(restI)) restI = linesU[oi + 1] || "";
+          var im = restI.match(/(\d{4,12}[-\d]*)\s+([A-Z]{2,8}(?:\s*\/\s*[A-Z]{2,4})?)/);
+          if (im) { docIdentity = im[1] + " · " + ocrClean(im[2]); break; }
+        }
+        ocrAddField(fields, seen, "身份证件号 / 签发机关", docIdentity, "", "doc_identity");
+
+        var cpf = ocrFindCpf(raw, u);
+        ocrAddField(fields, seen, "CPF（税号）", cpf, "", "cpf");
+
+        var regNo = "";
+        for (var ri = 0; ri < linesU.length; ri++) {
+          if (!/N[º°O.]?\s*REGISTRO|N\s*[º°O.]?\s*REGISTRO|REGISTRO/.test(linesU[ri])) continue;
+          if (/REGISTRO\s+GERAL/.test(linesU[ri]) && !/N[º°O.]?\s*REGISTRO/.test(linesU[ri])) continue;
+          var rwin = (linesU[ri] || "") + " " + (linesU[ri + 1] || "") + " " + (linesU[ri + 2] || "");
+          var rm = rwin.match(/\b\d{11}\b/);
+          if (rm && (!cpf || rm[0] !== cpf.replace(/\D/g, ""))) { regNo = rm[0]; break; }
+        }
+        ocrAddField(fields, seen, "登记号", regNo, "", "register_number");
+
+        var category = "";
+        var catRe = /\b(ACC|AB|AC|AD|AE|A1|B1|C1|D1|E|A|B|C|D)\b/g;
+        for (var ci = 0; ci < linesU.length; ci++) {
+          if (!/CAT\.?\s*HAB|CATEGORIA/.test(linesU[ci])) continue;
+          var afterCat = linesU[ci].replace(/^.*?(?:CAT\.?\s*HAB\.?|CATEGORIA)\s*/, "").trim();
+          var cm = afterCat.match(catRe);
+          if (cm && cm.length) { category = cm[cm.length - 1]; break; }
+          var cm2 = (linesU[ci + 1] || "").match(catRe);
+          if (cm2 && cm2.length) { category = cm2[cm2.length - 1]; break; }
+        }
+        ocrAddField(fields, seen, "准驾类别", category, "", "category");
+
+        var nationality = "";
+        for (var nit = 0; nit < linesU.length; nit++) {
+          if (!/NACIONALIDADE/.test(linesU[nit])) continue;
+          var nat = linesU[nit].replace(/^.*?NACIONALIDADE(?:\s*\/\s*NATIONALITY)?\s*[:.\-]?\s*/, "").trim();
+          if (!nat || /^[\d\s\/]+$/.test(nat)) nat = linesU[nit + 1] || "";
+          if (nat) { nationality = nat.split(/\s+(?=\d)/)[0].trim(); break; }
+        }
+        ocrAddField(fields, seen, "国籍", nationality, "", "nationality");
+
+        var parents = ocrExtractFiliation(lines, linesU);
+        ocrAddField(fields, seen, "父母 / 亲属", parents, "", "filiation");
+
+        var authority = "";
+        var detm = u.match(/\bDETRAN\s*[-\/]?\s*([A-Z]{2})\b/);
+        if (detm) authority = "DETRAN-" + detm[1];
+        ocrAddField(fields, seen, "签发机关", authority, "", "authority");
+
+        var place = "";
+        for (var li = 0; li < linesU.length; li++) {
+          if (!/^LOCAL\b/.test(linesU[li])) continue;
+          var afterPlace = linesU[li].replace(/^LOCAL(?:\s*\/\s*PLACE\s+OF\s+ISSUE)?\s*[:.\-]?\s*/, "").trim();
+          if (!afterPlace || /\d/.test(afterPlace)) afterPlace = linesU[li + 1] || "";
+          var pm2 = afterPlace.match(/([A-Z][A-Z\s'.-]{2,})\s*[,\/-]\s*([A-Z]{2})\b/);
+          if (pm2) { place = ocrClean(pm2[1]) + " / " + pm2[2]; break; }
+        }
+        ocrAddField(fields, seen, "签发地点", place, "", "issuing_place");
+
+        var notes = "";
+        for (var obi = 0; obi < linesU.length; obi++) {
+          if (!/OBSERVACOES/.test(linesU[obi])) continue;
+          var afterObs = linesU[obi].replace(/^.*?OBSERVACOES\s*[:.\-]?\s*/, "").trim();
+          if (!afterObs || /^[\d\s]+$/.test(afterObs)) afterObs = linesU[obi + 1] || "";
+          if (afterObs && afterObs.length <= 60) notes = afterObs;
+          break;
+        }
+        ocrAddField(fields, seen, "备注", notes, "", "notes");
+
+        var isNew = /2\s*[Ee6]\s*1?\s*NOME\s*E\s*SOBRENOME|4A\s*DATA\s*EMISSAO|4B\s*VALIDADE|4D\s*CPF/.test(u);
+        return {
+          kind: "cnh",
+          badge: "CNH 驾驶证",
+          title: name || "巴西 CNH 驾驶证",
+          subtitle: (isNew ? "新版编号版式" : "旧版版式") + (authority ? " · " + authority : ""),
+          fields: fields
+        };
+      }
+
+      function ocrPlaceFromLine(ln) {
+        var m = (ln || "").match(/([A-Z][A-Z\s'.-]{2,})\s*[,\/-]\s*([A-Z]{2})\b/);
+        if (m && BR_STATE_NAMES[m[2]]) return ocrClean(m[1]) + " / " + m[2];
+        return "";
+      }
+
+      function ocrParseIdentity(raw, u) {
+        var parts = ocrSplitLines(raw);
+        var lines = parts.lines, linesU = parts.linesU;
+        var fields = [], seen = {};
+        var name = ocrExtractName(lines, linesU);
+        ocrAddField(fields, seen, "姓名", name, "", "name");
+
+        var cpf = ocrFindCpf(raw, u);
+        ocrAddField(fields, seen, "CPF（税号）", cpf, "", "cpf");
+
+        var rgNo = "";
+        var rgm = u.match(/(?:REGISTRO\s*GERAL|RG)\s*[:.\-]?\s*([A-Z]{0,3}\s*\d[\d.\-\s]{3,18}[\dX])/);
+        if (rgm) rgNo = ocrClean(rgm[1]).replace(/\s+/g, "");
+        if (!rgNo) {
+          for (var rgi = 0; rgi < linesU.length; rgi++) {
+            if (!/REGISTRO\s*GERAL|^RG\b/.test(linesU[rgi])) continue;
+            var rgLine = linesU[rgi];
+            var rgWin = (linesU[rgi + 1] || "") + " " + (linesU[rgi + 2] || "");
+            var rgTok = rgLine.match(/(?:REGISTRO\s*GERAL|RG)\s*[:.\-]?\s*([A-Z]{0,3}\s*\d[\d.\-\s]{3,18}[\dX])/);
+            if (rgTok) { rgNo = ocrClean(rgTok[1]).replace(/\s+/g, ""); break; }
+            var rgNext = rgWin.match(/(?:^|\s)(\d{6,12}[-\dX]*)\b/);
+            if (rgNext) { rgNo = rgNext[1]; break; }
+          }
+        }
+        if (!rgNo) {
+          // OCR 把 "REGISTRO GERAL" 拆行/隔列（实测「REGISTRO DATA DE」/「GERAL 6448702 …」）。
+          var flatRg = linesU.join(" ");
+          var rgSplit = flatRg.match(/REGISTRO(?:\s+\S+){0,4}\s+GERAL\s*[:.\-]?\s*([A-Z]{0,3}\s*\d[\d.\-\s]{3,18}[\dX])/);
+          if (rgSplit) rgNo = ocrClean(rgSplit[1]).replace(/\s+/g, "");
+        }
+        ocrAddField(fields, seen, "RG / 注册号", rgNo, "", "rg");
+
+        var birthDate = "", naturalidade = "";
+        for (var bi = 0; bi < linesU.length; bi++) {
+          if (!/NASCIMENTO|DATA\s*NASC|NASC\./.test(linesU[bi])) continue;
+          var bd = ocrFirstDate(linesU[bi]);
+          // 旋转/双栏阅读顺序：值行可能位于标签行上一行
+          // （「CATALAO-GO 14/OUT/1999」在「NATURALIDADE DATA DE NASCIMENTO」上方）。
+          if (!bd && bi > 0) {
+            var prevBirth = linesU[bi - 1];
+            if (!ocrIsLabelLine(prevBirth) && !/EXPEDICAO|EMISSAO|VALIDADE|ORIGEM/.test(prevBirth) &&
+                (/[A-Z][A-Z\s'.-]{2,}\s*[,\/-]\s*[A-Z]{2}\b/.test(prevBirth) || /NATURALIDADE/.test(linesU[bi]))) {
+              bd = ocrFirstDate(prevBirth);
+            }
+          }
+          if (!bd) {
+            var win = (linesU[bi + 1] || "") + " " + (linesU[bi + 2] || "");
+            bd = ocrFirstDate(win);
+          }
+          if (bd) { birthDate = bd; break; }
+        }
+        for (var ni = 0; ni < linesU.length; ni++) {
+          if (!/NATURALIDADE/.test(linesU[ni])) continue;
+          var natCands = [];
+          var natv = linesU[ni].replace(/^.*?NATURALIDADE(?:\s*\/\s*PLACE\s+OF\s+BIRTH)?\s*[:.\-]?\s*/, "").trim();
+          if (natv && !/^[\d\s\/]+$/.test(natv) &&
+              !/DATA|VALIDADE|EXPIRY|NASC|SEXO|NACIONALIDADE|PLACE|BIRTH/.test(natv)) {
+            natCands.push(natv);
+          }
+          if (ni > 0) natCands.push(linesU[ni - 1]);
+          if (ni + 1 < linesU.length) natCands.push(linesU[ni + 1]);
+          if (ni + 2 < linesU.length) natCands.push(linesU[ni + 2]);
+          for (var nc = 0; nc < natCands.length; nc++) {
+            var placeHit = ocrPlaceFromLine(natCands[nc]);
+            if (placeHit) { naturalidade = placeHit; break; }
+          }
+          if (naturalidade) break;
+        }
+        ocrAddDate(fields, seen, "出生日期", birthDate, "birth_date");
+        ocrAddField(fields, seen, "出生地点", naturalidade, "", "birth_place");
+
+        var parents = ocrExtractFiliation(lines, linesU);
+        ocrAddField(fields, seen, "父母 / 亲属", parents, "", "filiation");
+
+        var sex = "";
+        var sexm = u.match(/SEX[O]?\s*\/?\s*SEX\s*[:.\-]?\s*([MF])\b|\b([MF])\s*$/m);
+        if (sexm) sex = sexm[1] || sexm[2] || "";
+        ocrAddField(fields, seen, "性别", sex, "", "sex");
+
+        var nationality = "";
+        for (var nit = 0; nit < linesU.length; nit++) {
+          if (!/NACIONALIDADE|NATIONALITY/.test(linesU[nit])) continue;
+          var natLine = linesU[nit].replace(/NACIONALIDADE|NATIONALITY/g, " ").replace(/\//g, " ").trim();
+          var natWin = natLine + " " + (linesU[nit + 1] || "") + " " + (linesU[nit + 2] || "");
+          var nm = natWin.match(/\b(BRA|BRASILEIRO(?:\(A\))?|BRASILEIRA|PORTUGUESA|ESTRANGEIRO)\b/);
+          if (nm) { nationality = nm[1]; break; }
+          var nm2 = natLine.match(/\b([A-Z]{3,20})\b/);
+          if (nm2 && !/DATA|NASCIMENTO|BIRTH|DATE|SEXO|SEX/.test(nm2[1])) { nationality = nm2[1]; break; }
+        }
+        ocrAddField(fields, seen, "国籍", nationality, "", "nationality");
+
+        var issueDate = "", expiryDate = "";
+        for (var ii = 0; ii < linesU.length; ii++) {
+          if (!/EXPEDICAO|EMISSAO/.test(linesU[ii])) continue;
+          if (/ORGAO\s+EXPEDIDOR|ORG\.?\s+EMISSOR/.test(linesU[ii])) continue;
+          // 标签与日期可能同行（「GERAL 6448702 EXPEDIÇÃO 11/DEZ/2013」），
+          // 也可能标签行在上一行、值在下一行；月份缩写/OCR 噪声由 ocrDates 兼容。
+          var id = ocrFirstDate(linesU[ii]);
+          if (!id) id = ocrFirstDate(linesU[ii + 1] || "");
+          if (!id && ii > 0 && !ocrIsLabelLine(linesU[ii - 1])) id = ocrFirstDate(linesU[ii - 1]);
+          if (id) { issueDate = id; break; }
+        }
+        for (var ei = 0; ei < linesU.length; ei++) {
+          if (!/VALIDADE/.test(linesU[ei])) continue;
+          if (/VALID[AO]\s+EM\s+TODO/.test(linesU[ei])) continue;
+          var ed = ocrFirstDate((linesU[ei] || "") + " " + (linesU[ei + 1] || ""));
+          if (ed) { expiryDate = ed; break; }
+        }
+        ocrAddDate(fields, seen, "签发日期", issueDate, "issue_date");
+        ocrAddDate(fields, seen, "有效期至", expiryDate, "expiry_date");
+
+        var state = "";
+        var stateMap = {
+          "ACRE": "AC", "ALAGOAS": "AL", "AMAPA": "AP", "AMAZONAS": "AM", "BAHIA": "BA",
+          "CEARA": "CE", "DISTRITO FEDERAL": "DF", "ESPIRITO SANTO": "ES", "GOIAS": "GO",
+          "MARANHAO": "MA", "MATO GROSSO DO SUL": "MS", "MATO GROSSO": "MT", "MINAS GERAIS": "MG",
+          "PARA": "PA", "PARAIBA": "PB", "PARANA": "PR", "PERNAMBUCO": "PE", "PIAUI": "PI",
+          "RIO DE JANEIRO": "RJ", "RIO GRANDE DO NORTE": "RN", "RIO GRANDE DO SUL": "RS",
+          "RONDONIA": "RO", "RORAIMA": "RR", "SANTA CATARINA": "SC", "SAO PAULO": "SP",
+          "SERGIPE": "SE", "TOCANTINS": "TO"
+        };
+        for (var si = 0; si < Math.min(linesU.length, 8); si++) {
+          var sm = linesU[si].match(/ESTADO\s+D[EOA]?\s+([A-Z ]{3,30})/);
+          if (sm) {
+            var candState = ocrClean(sm[1]);
+            for (var sn in stateMap) {
+              if (candState.indexOf(sn) === 0) { state = stateMap[sn]; break; }
+            }
+          }
+          if (state) break;
+        }
+        var authority = "";
+        var authRe = /\b(SSP|SESP|SESDS|IIRGD|LIRGD|DETRAN|DPT|PC|IGP|IFP|ITEP|SDS)\s*[-\/.]?\s*([A-Z]{2})\b/;
+        for (var ai = 0; ai < linesU.length; ai++) {
+          if (!/ORGAO\s+EXPEDIDOR|ORG\.?\s+EMISSOR/.test(linesU[ai])) continue;
+          var authWin = linesU[ai] + " " + (linesU[ai + 1] || "") + " " + (linesU[ai + 2] || "");
+          var am0 = authWin.match(authRe);
+          if (am0) authority = am0[1] + "-" + am0[2];
+          if (!authority) {
+            var av = linesU[ai].replace(/^.*?(?:ORGAO\s+EXPEDIDOR|ORG\.?\s+EMISSOR)\s*[:.\-]?\s*/, "").trim();
+            if (!av || /FATOR|OBSERV|DATA|NASC|RH/.test(av)) av = linesU[ai + 1] || "";
+            if (av && !/FATOR|OBSERV|DATA|NASC|RH/.test(av) && /^[A-Z0-9\/.\- ]{3,30}$/.test(av)) {
+              authority = av.split(/\s{2,}/)[0].trim();
+            }
+          }
+          if (authority) break;
+        }
+        if (!authority) {
+          var am = u.match(authRe);
+          if (am) authority = am[1] + "-" + am[2];
+        }
+        ocrAddField(fields, seen, "签发机关", authority, "", "authority");
+
+        if (!state && authority) {
+          var amState = authority.match(/-([A-Z]{2})$/);
+          if (amState && BR_STATE_NAMES[amState[1]]) state = amState[1];
+        }
+        var isCin = /REGISTRO\s*GERAL\s*-?\s*CPF|GOVERNO\s*FEDERAL|NOME\s*\/\s*NAME/.test(u);
+        var kindLabel = isCin ? "CIN 身份证" : "RG 身份证";
+        var subtitle = isCin ? "联邦新版 CIN" : "旧版州级 RG";
+        if (state && BR_STATE_NAMES[state]) subtitle += " · " + BR_STATE_NAMES[state] + "（" + state + "）";
+        return {
+          kind: isCin ? "cin" : "rg",
+          badge: kindLabel,
+          title: name || ("巴西 " + kindLabel),
+          subtitle: subtitle,
+          fields: fields
+        };
+      }
+
+      function ocrMrzChars(s) {
+        return (s || "").toUpperCase().replace(/[^A-Z0-9<]/g, "");
+      }
+
+      function ocrMrzDate(s, birth) {
+        if (!/^\d{6}$/.test(s || "")) return "";
+        var yy = Number(s.slice(0, 2)), mm = Number(s.slice(2, 4)), dd = Number(s.slice(4, 6));
+        var year = 2000 + yy;
+        if (birth && yy > 40) year = 1900 + yy;
+        if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || year < 1850) return "";
+        var dt = new Date(Date.UTC(year, mm - 1, dd));
+        if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== mm - 1 || dt.getUTCDate() !== dd) return "";
+        return year + "-" + (mm < 10 ? "0" + mm : mm) + "-" + (dd < 10 ? "0" + dd : dd);
+      }
+
+      function ocrLooksLikePassportName(s) {
+        var t = ocrClean(ocrFoldUpper(s));
+        if (!t || t.length < 2 || t.length > 90 || /\d/.test(t)) return false;
+        if (/^(?:SURNAME|SOBRENOME|GIVEN NAMES|NOME|PNOME|NOMES|NAME|PLACE OF BIRTH|DATE OF BIRTH|DATE OF ISSUE|DATE OF EXPIRY|SEX|BRA|BRASIL|BRASILEIRO|REPUBLICA|PASSAPORTE|PASSPORT|FILIATION|FILIACAO|AUTHORITY|AUTORIDADE)$/.test(t)) return false;
+        return /^[A-ZÀ-Ý' .-]+$/.test(t);
+      }
+
+      function ocrPassportDateNearLabel(linesU, labelRe) {
+        for (var i = 0; i < linesU.length; i++) {
+          if (!labelRe.test(linesU[i])) continue;
+          var win = linesU[i] + " " + (linesU[i + 1] || "") + " " + (linesU[i + 2] || "");
+          var d = ocrFirstDate(win);
+          if (d) {
+            var iso = ocrDateIso(d);
+            if (iso) return iso;
+          }
+        }
+        return "";
+      }
+
+      function ocrExtractPassportPlace(linesU, dobLineIdx) {
+        function pick(ln) {
+          var s = (ln || "").replace(/^.*?(?:NATURALIDADE|PLACE\s+OF\s+BIRTH|LOCAL\s+DE\s+NASCIMENTO)\s*\/?\s*(?:PLACE\s+OF\s+BIRTH|NATURALIDADE)?\s*[:.\-]?\s*/, "");
+          s = s.replace(/^[MF]\s+/, "");
+          var m = s.match(/([A-ZÀ-Ý][A-ZÀ-Ý' .-]{2,})\s*[,\/-]\s*([A-Z]{2})\b/);
+          if (m && BR_STATE_NAMES[m[2]]) return ocrClean(m[1]) + " / " + m[2];
+          return "";
+        }
+        for (var i = 0; i < linesU.length; i++) {
+          if (!/(?:LOCAL\s+DE\s+NASCIMENTO|NATURALIDADE|PLACE\s+OF\s+BIRTH)/.test(linesU[i])) continue;
+          var p = pick(linesU[i]) || pick(linesU[i + 1] || "") || pick(linesU[i + 2] || "");
+          if (p) return p;
+        }
+        var start = dobLineIdx >= 0 ? dobLineIdx + 1 : 0;
+        var end = dobLineIdx >= 0 ? Math.min(linesU.length, dobLineIdx + 6) : linesU.length;
+        for (var k = start; k < end; k++) {
+          var pm = linesU[k].match(/\b(RIO|SAO|SANTO|SANTA|PORTO|CAMPO|CIDADE|VILA|NOVA|NOVO)\s+[A-Z][A-Z\s'.-]{1,28}/);
+          if (pm) return ocrClean(pm[0]);
+        }
+        for (var j = 0; j < linesU.length; j++) {
+          if (/^[MF]\s+/.test(linesU[j])) {
+            var p2 = pick(linesU[j]);
+            if (p2) return p2;
+          }
+        }
+        return "";
+      }
+
+      function ocrFindPassportCpf(linesU) {
+        function fromText(win) {
+          var m = win.match(/\b(\d{3}\.\d{3}\.\d{3}-\d{2})\b/);
+          if (m) return ocrClean(m[1]);
+          m = win.match(/\b(\d{9})[-\/](\d{2})\b/);
+          if (m) {
+            var d = m[1] + m[2];
+            return ocrValidCpf(d) ? ocrFormatCpf(d) : m[1] + "-" + m[2];
+          }
+          m = win.match(/\b(\d{11})\b/);
+          if (m && ocrValidCpf(m[1])) return ocrFormatCpf(m[1]);
+          return "";
+        }
+        for (var i = 0; i < linesU.length; i++) {
+          if (!/CPF/.test(linesU[i])) continue;
+          var win = linesU[i] + " " + (linesU[i + 1] || "") + " " + (linesU[i + 2] || "");
+          var got = fromText(win);
+          if (got) return got;
+        }
+        return "";
+      }
+
+      function ocrExtractPassportFiliation(linesU) {
+        for (var i = 0; i < linesU.length; i++) {
+          if (!/(?:FILIACAO|FILIATION)/.test(linesU[i])) continue;
+          var rest = linesU[i].replace(/^.*?(?:FILIACAO|FILIATION)(?:\s*[\/I]?\s*(?:FILIATION|FILIACAO))?\s*[:.\-]?\s*/, "").trim();
+          rest = rest.replace(/^I\s+/, "");
+          var names = [];
+          if (ocrLooksLikePassportName(rest) && rest.split(/\s+/).length >= 2) names.push(ocrClean(rest));
+          for (var j = i + 1; j < linesU.length && j <= i + 4 && names.length < 2; j++) {
+            var lj = linesU[j];
+            if (/^(?:DATA|AUTORIDADE|VALIDO|ASSINATURA|OBSERV|PASSAPORTE|REPUBLICA|NACIONALIDADE|SEXO|CPF)/.test(lj)) break;
+            if (/^\d/.test(lj) || /^(?:PLACE|DATE|ISSUING)\b/.test(lj)) break;
+            if (ocrLooksLikePassportName(lj) && lj.split(/\s+/).length >= 2) names.push(ocrClean(lj));
+          }
+          if (names.length) return names.join(" · ");
+        }
+        return "";
+      }
+
+      function ocrNormalizePassportAuthority(tok) {
+        tok = (tok || "").replace(/[.\s]+$/, "");
+        if (!tok) return "";
+        if (tok.indexOf("SRDPF") === 0) {
+          var ufm = tok.match(/([A-Z]{2})$/);
+          if (ufm && BR_STATE_NAMES[ufm[1]]) return "SRDPF/" + ufm[1];
+        }
+        if (tok.indexOf("DPF") === 0) {
+          var m = tok.match(/^DPF[I1]?(?:\/)?([A-Z]{2,4})\/([A-Z]{2})$/);
+          if (m && BR_STATE_NAMES[m[2]]) return "DPF/" + m[1] + "/" + m[2];
+          if (BR_STATE_NAMES[tok.slice(-2)]) {
+            var body = tok.slice(3, -2).replace(/^[\/I1]/, "");
+            if (body) return "DPF/" + body + "/" + tok.slice(-2);
+          }
+        }
+        return tok;
+      }
+
+      function ocrExtractPassportAuthority(linesU, u) {
+        for (var i = 0; i < linesU.length; i++) {
+          if (!/(?:ORGAO|AUTORIDADE|AUTHORITY)/.test(linesU[i])) continue;
+          var win = linesU[i] + " " + (linesU[i + 1] || "") + " " + (linesU[i + 2] || "");
+          var m = win.match(/\b(?:SRDPF|DPF|PF|DETRAN)[A-Z0-9\/.-]*/);
+          if (m) return ocrNormalizePassportAuthority(m[0]);
+        }
+        var all = u.match(/\b(?:SRDPF|DPF)[A-Z0-9\/.-]*/);
+        return all ? ocrNormalizePassportAuthority(all[0]) : "";
+      }
+
+      function ocrParsePassport(raw, u) {
+        var parts = ocrSplitLines(raw);
+        var lines = parts.lines, linesU = parts.linesU;
+        var mrz = lines.map(ocrMrzChars).filter(function (c) { return c.length >= 20 && c.indexOf("<") >= 0; });
+        var l1 = "", l2match = null;
+        for (var mi = 0; mi < mrz.length; mi++) {
+          var c = mrz[mi];
+          var mm = c.match(/([A-Z0-9<]{6,10})([0-9<])(?:BRA|8RA)(\d{6})(\d)([MF<])(\d{6})(\d)/);
+          if (mm) l2match = mm;
+          if (c.charAt(0) === "P" && c.indexOf("<") >= 0 && c.length > l1.length) l1 = c;
+        }
+        var mrzSurname = "", mrzGiven = "";
+        if (l1) {
+          var body = "";
+          if (l1.length >= 5 && l1.charAt(0) === "P" && l1.charAt(1) === "<") {
+            var country = l1.slice(2, 5);
+            if (/^[A-Z]{3}$/.test(country) && (country === "BRA" || l1.length >= 40)) {
+              body = l1.slice(5);
+            }
+          }
+          if (body) {
+            var halves = body.split("<<");
+            mrzSurname = (halves[0] || "").split("<").filter(Boolean).join(" ");
+            mrzGiven = (halves.slice(1).join("<<") || "").split("<").filter(Boolean).join(" ");
+          } else {
+            var segs = l1.split("<<").map(function (x) { return x.replace(/</g, " ").trim(); }).filter(Boolean);
+            if (segs.length >= 2) {
+              var givenSeg = segs[segs.length - 1].split(/\s+/).filter(function (w) { return /^[A-Z]+$/.test(w); });
+              mrzGiven = givenSeg.join(" ");
+            }
+          }
+        }
+        var docNoM = l2match ? l2match[1].replace(/</g, "").trim() : "";
+        var natCode = l2match ? "BRA" : "";
+        var dobIso = l2match ? ocrMrzDate(l2match[3], true) : "";
+        var sex = l2match && /^[MF]$/.test(l2match[5]) ? l2match[5] : "";
+        var expiryIso = l2match ? ocrMrzDate(l2match[6], false) : "";
+
+        // —— 版面标签提取（可读 OCR 优先；OCR 破损时由 MRZ 补齐）——
+        var surname = "", given = "", visualDocNo = "";
+        for (var i = 0; i < linesU.length; i++) {
+          var lu = linesU[i];
+          if (!surname && /(?:SOBRENOME|SURNAME)/.test(lu)) {
+            var afterS = lu.replace(/^.*?(?:SOBRENOME|SURNAME)(?:\s*[\/I]?\s*(?:SURNAME|SOBRENOME))?\s*[:.\-]?/, "").trim();
+            if (!afterS) {
+              for (var sj = i + 1; sj < linesU.length && sj <= i + 2; sj++) {
+                if (ocrLooksLikePassportName(linesU[sj])) { afterS = linesU[sj].trim(); break; }
+              }
+            }
+            if (ocrLooksLikePassportName(afterS)) surname = ocrClean(afterS);
+          }
+          if (!surname) {
+            var ms = lu.match(/^(?:BASSPORT|PASSPORT|PASSAPORTE)\s+([A-Z][A-Z' -]{2,})$/);
+            if (ms && ocrLooksLikePassportName(ms[1]) && !/^(?:BRA|BRASIL|REPUBLICA|TIPO)/.test(ms[1])) surname = ocrClean(ms[1]);
+          }
+          if (!given && (/(?:PNOME|NOMES|GIVEN\s+NAMES)\b/.test(lu) || /^NOME\b/.test(lu))) {
+            var afterG = lu.replace(/^.*?(?:PNOME|NOME|NOMES|GIVEN\s+NAMES)(?:\s*[\/I]?\s*(?:GIVEN\s+NAMES|NOMES|NOME|PNOME))?\s*[:.\-]?/, "").trim();
+            if (!afterG) {
+              for (var gj = i + 1; gj < linesU.length && gj <= i + 2; gj++) {
+                if (ocrLooksLikePassportName(linesU[gj])) { afterG = linesU[gj].trim(); break; }
+              }
+            }
+            if (ocrLooksLikePassportName(afterG)) given = ocrClean(afterG);
+          }
+          if (!visualDocNo) {
+            var dmLine = lu.match(/\b(?:PASSPORT|PASSAPORTE)\b\s+(?:[A-Z]\s+)?(?:BRA\s+)?([A-Z]{2}\d{6})\b/);
+            if (dmLine) visualDocNo = dmLine[1];
+          }
+        }
+        if (!given && mrzGiven) {
+          var toks = [];
+          linesU.forEach(function (ln) { (ln.match(/[A-Z]{3,}/g) || []).forEach(function (t) { toks.push(t); }); });
+          var prefix = mrzGiven.slice(0, Math.min(4, mrzGiven.length));
+          for (var ti = 0; ti < toks.length; ti++) {
+            var t = toks[ti];
+            if (t === mrzGiven || (prefix.length >= 3 && t.indexOf(prefix) === 0 && t.length <= mrzGiven.length + 3)) {
+              given = t;
+              break;
+            }
+          }
+          if (!given) given = mrzGiven;
+        }
+        if (!surname) surname = mrzSurname;
+        if (!given) given = mrzGiven;
+        var fullName = ocrClean((given + " " + surname).trim()) || "巴西护照";
+        var docNo = visualDocNo || docNoM;
+
+        var visualDob = ocrPassportDateNearLabel(linesU, /NASCIMENTO|DATE\s+OF\s+BIRTH/);
+        if (!dobIso) dobIso = visualDob;
+        var visualIssue = ocrPassportDateNearLabel(linesU, /DATA\s+DE\s+EXPEDICAO|DATE\s+OF\s+ISSUE|EXPEDICAO|EMISSAO/);
+        var visualExpiry = ocrPassportDateNearLabel(linesU, /VALIDO\s+ATE|DATE\s+OF\s+EXPIRY|VALIDADE|VALID\s+UNTIL/);
+        if (!expiryIso) expiryIso = visualExpiry;
+
+        if (!sex) {
+          for (var si = 0; si < linesU.length; si++) {
+            if (!/SEXO|\bSEX\b/.test(linesU[si])) continue;
+            var swin = (linesU[si + 1] || "") + " " + linesU[si];
+            var sm = swin.match(/\b([MF])\b/);
+            if (sm) { sex = sm[1]; break; }
+          }
+        }
+        if (!natCode) {
+          if (/\bBRA\b/.test(u) || /BRASILEIR/.test(u)) natCode = "BRA";
+        }
+        var issueIso = visualIssue;
+        if (!issueIso) {
+          for (var di = 0; di < linesU.length; di++) {
+            var ds = ocrDates(linesU[di]);
+            for (var dj = 0; dj < ds.length; dj++) {
+              var diso = ocrDateIso(ds[dj]);
+              if (!diso || diso === dobIso || diso === expiryIso) continue;
+              issueIso = diso;
+              break;
+            }
+            if (issueIso) break;
+          }
+        }
+        var dobLineIdx = -1;
+        for (var li = 0; li < linesU.length; li++) {
+          var lds = ocrDates(linesU[li]);
+          for (var lj = 0; lj < lds.length; lj++) {
+            if (ocrDateIso(lds[lj]) === dobIso) { dobLineIdx = li; break; }
+          }
+          if (dobLineIdx >= 0) break;
+        }
+        var birthPlace = ocrExtractPassportPlace(linesU, dobLineIdx);
+        var cpf = ocrFindPassportCpf(linesU);
+        var filiation = ocrExtractPassportFiliation(linesU);
+        var authority = ocrExtractPassportAuthority(linesU, u);
+        var natHint = /BRASILEIR[OA]/.test(u) ? "BRASILEIRO(A)" : "";
+
+        var fields = [], seen = {};
+        ocrAddField(fields, seen, "姓名", fullName, "", "full_name");
+        ocrAddField(fields, seen, "护照号", docNo, "", "passport_number");
+        ocrAddField(fields, seen, "国籍", natCode || "BRA", natHint, "nationality");
+        ocrAddField(fields, seen, "出生日期", dobIso, ocrIsoToBr(dobIso), "date_of_birth");
+        ocrAddField(fields, seen, "性别", sex, "", "sex");
+        ocrAddField(fields, seen, "出生地点", birthPlace, "", "place_of_birth");
+        ocrAddField(fields, seen, "CPF（税号）", cpf, "", "cpf");
+        ocrAddField(fields, seen, "父母 / 亲属", filiation, "", "filiation");
+        ocrAddField(fields, seen, "签发日期", issueIso, ocrIsoToBr(issueIso), "issue_date");
+        ocrAddField(fields, seen, "有效期至", expiryIso, ocrIsoToBr(expiryIso), "expiry_date");
+        ocrAddField(fields, seen, "签发机关", authority, "", "issuing_authority");
+        return {
+          kind: "passport",
+          badge: "PASSPORT 护照",
+          title: fullName,
+          subtitle: "巴西联邦共和国 · 护照",
+          fields: fields
+        };
+      }
+
+      function ocrParseDocument(rawText) {
+        var raw = (rawText || "").trim();
+        if (!raw) return null;
+        var u = ocrFoldUpper(raw);
+        var isCnh = /CARTEIRA\s*NACIONAL\s*DE\s*HABILITA|HABILITA[CÇ][AÃ]O\s*\/\s*DRIVER\s*LICENSE|CAT\.?\s*HAB/.test(u);
+        if (isCnh) return ocrParseCnh(raw, u);
+        var passportWords = /\bPASSAPORTE\b|\bPASSPORT\b|\bBASSPORT\b/.test(u);
+        var passportMrz = raw.split(/\r?\n/).some(function (ln) {
+          var c = ocrMrzChars(ln);
+          return c.length >= 28 && /^[A-Z0-9<]{9}[0-9<][A-Z0-9<]{3}\d{6}\d[MF<]\d{6}\d/.test(c);
+        });
+        if (passportWords || passportMrz) return ocrParsePassport(raw, u);
+        var excluded = /CARTEIRA\s*DE\s*TRABALHO|REGISTRO\s*NACIONAL\s*MIGRATORIO/.test(u);
+        var strongIdentity = /CARTEIRA\s*DE\s*IDENTIDADE|REGISTRO\s*GERAL|GOVERNO\s*FEDERAL|LEI\s*N?[°ºO.]?\s*7[.\s]?116|NOME\s*\/\s*NAME/.test(u);
+        // 背面数据面单图常没有卡头：老州 RG 数据面靠 POLEGAR DIREITO /
+        // VÁLIDA EM TODO O TERRITÓRIO NACIONAL / LEI 7.116 的 OCR 变体（LEN7116）/
+        // 拆行的 REGISTRO…GERAL 及 NATURALIDADE/NOME/CPF 组合识别。
+        var backIdentity =
+          /POLEGAR\s+DIREITO/.test(u) ||
+          /VALIDA\s+EM\s+TODO\s+O\s+TERRITORIO/.test(u) ||
+          /L[E3]I?\s*N?[°ºO.]?\s*7[.\s]?116|LEN\s*7116/.test(u) ||
+          /\bREGISTRO\b[\s\S]{0,40}\bGERAL\b/.test(u) ||
+          (/\bNATURALIDADE\b/.test(u) && /\bNOME\b/.test(u) && /CPF|NASCIMENTO/.test(u));
+        if (!excluded && (strongIdentity || backIdentity)) return ocrParseIdentity(raw, u);
+        if (!excluded && /\bNOME\b/.test(u) && /\bCPF\b/.test(u) &&
+            /(?:NASCIMENTO|NATURALIDADE|FILIA|ILUACAO|DOC\.?\s*ORIGEM)/.test(u)) {
+          return ocrParseIdentity(raw, u);
+        }
+        return null;
+      }
+
+      function ocrTryParseJson(text) {
+        try {
+          var obj = JSON.parse(text);
+          if (obj && typeof obj === "object" && !Array.isArray(obj)) return obj;
+        } catch (_) {}
+        return null;
+      }
+
+      function buildDocCard(info, rawText) {
+        var card = document.createElement("div");
+        card.className = "doc-card";
+
+        var head = document.createElement("div");
+        head.className = "doc-head";
+        var badgeRow = document.createElement("div");
+        badgeRow.className = "doc-badge-row";
+        var badge = document.createElement("span");
+        badge.className = "doc-badge";
+        badge.textContent = info.badge || "证件";
+        badgeRow.appendChild(badge);
+        head.appendChild(badgeRow);
+
+        var title = document.createElement("h3");
+        title.className = "doc-title";
+        title.textContent = info.title || "识别结果";
+        head.appendChild(title);
+
+        if (info.subtitle) {
+          var sub = document.createElement("p");
+          sub.className = "doc-sub";
+          sub.textContent = info.subtitle;
+          head.appendChild(sub);
+        }
+        card.appendChild(head);
+
+        if (info.fields && info.fields.length) {
+          var grid = document.createElement("div");
+          grid.className = "doc-grid";
+          info.fields.forEach(function (f) {
+            var box = document.createElement("div");
+            box.className = "doc-field";
+            var lab = document.createElement("span");
+            lab.className = "doc-label";
+            lab.textContent = f.label;
+            box.appendChild(lab);
+            var val = document.createElement("span");
+            val.className = "doc-value" + (f.value === "—" ? " muted" : "");
+            val.textContent = f.value || "—";
+            if (f.hint) {
+              var small = document.createElement("small");
+              small.textContent = f.hint;
+              val.appendChild(small);
+            }
+            box.appendChild(val);
+            grid.appendChild(box);
+          });
+          card.appendChild(grid);
+        }
+
+        if (rawText) {
+          var details = document.createElement("details");
+          details.className = "doc-raw";
+          var summary = document.createElement("summary");
+          summary.textContent = "查看原始 OCR 文本";
+          details.appendChild(summary);
+          var pre = document.createElement("pre");
+          pre.className = "ocr-output";
+          pre.textContent = rawText;
+          details.appendChild(pre);
+          card.appendChild(details);
+        }
+        return card;
+      }
+
+      function docCardToText(info) {
+        var lines = [info.badge + " — " + info.title];
+        if (info.subtitle) lines.push(info.subtitle);
+        (info.fields || []).forEach(function (f) {
+          lines.push(f.label + "：" + (f.value || "—") + (f.hint ? "（" + f.hint + "）" : ""));
+        });
+        return lines.join("\n");
+      }
+
       function renderMessages() {
         var sess = getActiveSession();
         if (!sess || !sess.messages.length) {
@@ -1332,10 +2450,47 @@
             line.appendChild(txt);
             bubble.appendChild(line);
           } else {
-            var pre = document.createElement("pre");
-            pre.className = "ocr-output" + (msg.streaming ? " typing-cursor" : "");
-            pre.textContent = msg.text || (msg.streaming ? "" : "（模型返回空结果）");
-            bubble.appendChild(pre);
+            var renderedInfo = null;
+            var rawPre = null;
+            if (msg.streaming) {
+              rawPre = document.createElement("pre");
+              rawPre.className = "ocr-output typing-cursor";
+              rawPre.textContent = msg.text || "";
+              bubble.appendChild(rawPre);
+            } else if (msg.text && msg.text.trim()) {
+              var trimmed = msg.text.trim();
+              var jsonObj = trimmed.charAt(0) === "{" ? ocrTryParseJson(trimmed) : null;
+              if (jsonObj) {
+                var jsonFields = Object.keys(jsonObj).map(function (k) {
+                  var v = jsonObj[k];
+                  var empty = v === null || v === undefined || v === "" || v === "###";
+                  return { label: KIE_LABELS[k] || k, value: empty ? "—" : String(v), hint: "" };
+                });
+                var jsonInfo = {
+                  badge: "JSON",
+                  title: "结构化字段抽取",
+                  subtitle: "共 " + jsonFields.length + " 个字段",
+                  fields: jsonFields
+                };
+                bubble.appendChild(buildDocCard(jsonInfo, msg.text));
+                renderedInfo = jsonInfo;
+              } else {
+                renderedInfo = ocrParseDocument(msg.text);
+                if (renderedInfo) {
+                  bubble.appendChild(buildDocCard(renderedInfo, msg.text));
+                } else {
+                  rawPre = document.createElement("pre");
+                  rawPre.className = "ocr-output";
+                  rawPre.textContent = msg.text;
+                  bubble.appendChild(rawPre);
+                }
+              }
+            } else {
+              rawPre = document.createElement("pre");
+              rawPre.className = "ocr-output";
+              rawPre.textContent = "（模型返回空结果）";
+              bubble.appendChild(rawPre);
+            }
 
             var toolbar = document.createElement("div");
             toolbar.className = "msg-toolbar";
@@ -1350,16 +2505,30 @@
             var copyBtn = document.createElement("button");
             copyBtn.type = "button";
             copyBtn.className = "mini-btn";
-            copyBtn.textContent = "复制结果";
+            copyBtn.textContent = renderedInfo ? "复制原文" : "复制结果";
             copyBtn.addEventListener("click", function () {
               navigator.clipboard.writeText(msg.text || "").then(function () {
                 copyBtn.textContent = "已复制";
-                setTimeout(function () { copyBtn.textContent = "复制结果"; }, 1400);
+                setTimeout(function () { copyBtn.textContent = renderedInfo ? "复制原文" : "复制结果"; }, 1400);
               });
             });
             actions.appendChild(copyBtn);
 
-            if (msg.text && msg.text.trim().startsWith("{")) {
+            if (renderedInfo && !msg.streaming) {
+              var summaryBtn = document.createElement("button");
+              summaryBtn.type = "button";
+              summaryBtn.className = "mini-btn";
+              summaryBtn.textContent = "复制整理文本";
+              summaryBtn.addEventListener("click", function () {
+                navigator.clipboard.writeText(docCardToText(renderedInfo)).then(function () {
+                  summaryBtn.textContent = "已复制";
+                  setTimeout(function () { summaryBtn.textContent = "复制整理文本"; }, 1400);
+                });
+              });
+              actions.appendChild(summaryBtn);
+            }
+
+            if (rawPre && msg.text && msg.text.trim().startsWith("{")) {
               var fmtBtn = document.createElement("button");
               fmtBtn.type = "button";
               fmtBtn.className = "mini-btn";
@@ -1367,7 +2536,7 @@
               fmtBtn.addEventListener("click", function () {
                 try {
                   var parsed = JSON.parse(msg.text);
-                  pre.textContent = JSON.stringify(parsed, null, 2);
+                  rawPre.textContent = JSON.stringify(parsed, null, 2);
                 } catch (_) {
                   fmtBtn.textContent = "非标准 JSON";
                   setTimeout(function () { fmtBtn.textContent = "格式化 JSON"; }, 1400);

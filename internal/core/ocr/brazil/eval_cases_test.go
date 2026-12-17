@@ -371,3 +371,226 @@ func TestCinSpLirgdAuthorityAndLeadingSerial(t *testing.T) {
 		t.Fatalf("verdict=%q detail=%q，期望双面合并校验通过", res.Verdict, res.Detail)
 	}
 }
+
+func TestLabelCandidatesSkipNoiseLineToDateAndDfStateAuthority(t *testing.T) {
+	// 标签行下隔一行噪声（"***年*"）才是日期；DISTRITO FEDERAL 无 ESTADO 前缀。
+	side, err := ExtractIdentitySide([]string{
+		"DISTRITO FEDERAL",
+		"SECRETARIA DE ESTADO DE SEGURANCA PUBLICA",
+		"POLICIA CIVIL",
+		"DPT - INSTITUTO DE IDENTIFICACAO",
+		"NOME MARIA EXEMPLO TESTE",
+		"DATA NASCIMENTO TIPO/FATOR RH",
+		"***年*",
+		"02/03/1982",
+	}, TypeRG)
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if side.FullName != "MARIA EXEMPLO TESTE" {
+		t.Fatalf("FullName=%q", side.FullName)
+	}
+	if side.DateOfBirth != "1982-03-02" {
+		t.Fatalf("DateOfBirth=%q", side.DateOfBirth)
+	}
+	if side.IssuingState != "DF" {
+		t.Fatalf("IssuingState=%q，期望 DF", side.IssuingState)
+	}
+	if side.IssuingAuthority != "SECRETARIA DE ESTADO DE SEGURANCA PUBLICA" {
+		t.Fatalf("IssuingAuthority=%q", side.IssuingAuthority)
+	}
+}
+
+func TestNascAbbreviationAndNameWithNascimentoNotTruncated(t *testing.T) {
+	// "DATA NASC." 缩写；姓名里的 NASCIMENTO 不得被截止词截断；DETRAN 无州后缀。
+	side, err := ExtractIdentitySide([]string{
+		"ESTADO DO RIO DE JANEIRO",
+		"DE TRAN - DIRETORIA DE IDENTIFICACAO CIVIL",
+		"NOME",
+		"ANA DO NASCIMENTO SILVA",
+		"FILIACAO",
+		"JOSE EXEMPLO DA SILVA",
+		"DATA NASC. NATURALIDADE",
+		"18/11/1999 RIO DE JANEIRO/RJ",
+	}, TypeRG)
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if side.FullName != "ANA DO NASCIMENTO SILVA" {
+		t.Fatalf("FullName=%q", side.FullName)
+	}
+	if side.DateOfBirth != "1999-11-18" {
+		t.Fatalf("DateOfBirth=%q", side.DateOfBirth)
+	}
+	if side.IssuingState != "RJ" || side.IssuingAuthority != "DETRAN-RJ" {
+		t.Fatalf("state=%q authority=%q", side.IssuingState, side.IssuingAuthority)
+	}
+}
+
+func TestNomeOcrVariantNoneStripped(t *testing.T) {
+	// OCR 把 NOME 读成 NONE 且与姓名粘连，姓名仍来自 FILIACAO 上一行兜底。
+	side, err := ExtractIdentitySide([]string{
+		"NONE JOSE EXEMPLO DA SILVA",
+		"FILIACAO",
+		"PAI EXEMPLO DA SILVA",
+		"DATA NASCIMENTO ORGAO EXPEDIDOR FATOR BP",
+		"29/07/1992 SSP-SP",
+	}, TypeRG)
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if side.FullName != "JOSE EXEMPLO DA SILVA" {
+		t.Fatalf("FullName=%q", side.FullName)
+	}
+	if side.DateOfBirth != "1992-07-29" {
+		t.Fatalf("DateOfBirth=%q", side.DateOfBirth)
+	}
+	if side.IssuingAuthority != "SSP-SP" || side.IssuingState != "SP" {
+		t.Fatalf("authority=%q state=%q", side.IssuingAuthority, side.IssuingState)
+	}
+}
+
+func TestCpfToleratesOcrPunctuationAndGluedLabel(t *testing.T) {
+	dotted, err := ExtractIdentitySide([]string{
+		"NOME JOANA EXEMPLO DA SILVA",
+		"CPF",
+		"111.444.77.7-35",
+	}, TypeRG)
+	if err != nil {
+		t.Fatalf("dotted err=%v", err)
+	}
+	if dotted.CPF != "11144477735" {
+		t.Fatalf("dotted CPF=%q，期望 11144477735", dotted.CPF)
+	}
+
+	glued, err := ExtractIdentitySide([]string{
+		"NOME JOSE EXEMPLO DA SILVA",
+		"CPF111444777/35 DN1",
+	}, TypeRG)
+	if err != nil {
+		t.Fatalf("glued err=%v", err)
+	}
+	if glued.CPF != "11144477735" {
+		t.Fatalf("glued CPF=%q，期望 11144477735", glued.CPF)
+	}
+}
+
+func TestIssueDateFromDataDeSplitLabelAndOcrEatenEstado(t *testing.T) {
+	// "DATA DE 22/03/2017" 与 EXPEDICAO 被拆到两行；ESTADO 被 OCR 吞字母/换位（JANHEIOL）。
+	// 提取器可能因字段歧义返回 mismatch，但签发日期/州/机关仍应提取出来。
+	side, _ := ExtractIdentitySide([]string{
+		"REPUBLICA FEDERATIVA DO BRASIL STADO DO RIO DE JANHEIOL:",
+		"REGISTRO 12.345.678-9 DATA DE 22/03/2017",
+		"GERAL EXPEDICAO",
+		"NOME JOANA EXEMPLO DA SILVA",
+		"PRESIDENTE DO DETRAN-RU",
+	}, TypeRG)
+	if side.IssueDate != "2017-03-22" {
+		t.Fatalf("IssueDate=%q，期望 2017-03-22", side.IssueDate)
+	}
+	if side.IssuingState != "RJ" || side.IssuingAuthority != "DETRAN-RJ" {
+		t.Fatalf("state=%q authority=%q，期望 RJ / DETRAN-RJ", side.IssuingState, side.IssuingAuthority)
+	}
+}
+
+func TestMergeSideAdoptsBackAuthorityWhenFrontEmpty(t *testing.T) {
+	front := IdentitySide{}
+	back := IdentitySide{IssuingAuthority: "DETRAN-RJ"}
+	mergeSide(&front, back)
+	if front.IssuingAuthority != "DETRAN-RJ" {
+		t.Fatalf("front authority=%q，期望补入 DETRAN-RJ", front.IssuingAuthority)
+	}
+
+	explicitFront := IdentitySide{IssuingAuthority: "IIPR", AuthorityExplicit: true}
+	mergeSide(&explicitFront, back)
+	if explicitFront.IssuingAuthority != "IIPR" {
+		t.Fatalf("显式机关被覆盖: %q", explicitFront.IssuingAuthority)
+	}
+}
+
+func TestExtractDetectsTypeFromBackSideCardHead(t *testing.T) {
+	// 正面无卡头（肖像面/空白），背面出现 CNH 强卡头：双面合并后再路由。
+	_, fields := BrazilScheme{}.Extract(
+		[]string{"FOTO"},
+		[]string{"CARTEIRA NACIONAL DE HABILITACAO", "NOME MARIA SANTANA"}, "")
+	if fields["document_type"] != string(TypeCNH) {
+		t.Fatalf("document_type=%q，期望 br_cnh", fields["document_type"])
+	}
+}
+
+func TestExtractLegacyRgTemplateBReadsBackSideData(t *testing.T) {
+	// 模板 B：正面只有肖像侧/州抬头，数据全在背面（REGISTRO GERAL/NOME/CPF/出生/LEI）。
+	_, fields := BrazilScheme{}.Extract(
+		[]string{
+			"ESTADO DO PARANA", "SECRETARIA DE ESTADO DA SEGURANCA PUBLICA",
+			"INSTITUTO DE IDENTIFICACAO DO PARANA", "ASSINATURA DO TITULAR",
+			"CARTEIRA DE IDENTIDADE",
+		},
+		[]string{
+			"REGISTRO GERAL 12.345.678-9", "NOME JOAO EXEMPLO TESTE",
+			"FILIACAO MARIA EXEMPLO TESTE", "NATURALIDADE CURITIBA/PR",
+			"DATA DE NASCIMENTO 09/04/2004", "CPF 111.444.777-35",
+			"DOC. ORIGEM C.NASC=8824", "LEI N 7.116 DE 29 DE AGOSTO DE 1983",
+		}, "")
+	if fields["document_type"] != string(TypeRG) {
+		t.Fatalf("document_type=%q，期望 br_rg", fields["document_type"])
+	}
+	want := map[string]string{
+		"full_name": "JOAO EXEMPLO TESTE", "cpf": "11144477735",
+		"rg": "123456789", "date_of_birth": "2004-04-09",
+	}
+	for k, v := range want {
+		if fields[k] != v {
+			t.Fatalf("%s=%q，期望 %q", k, fields[k], v)
+		}
+	}
+}
+
+func TestCnhGluedCpfAndDobInCpfLabelRow(t *testing.T) {
+	// OCR 把 CPF 与出生日期粘连在同一行，且标签行是「CPF DATA NASCIMENTO」。
+	side, err := ExtractCnhSide([]string{
+		"NOME MARIA EXEMPLO TESTE",
+		"CPF DATA NASCIMENTO",
+		"111.444.777-3505/05/2000",
+		"FILIACAO",
+		"JOSE EXEMPLO DA SILVA",
+	})
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if side.CPF != "11144477735" {
+		t.Fatalf("CPF=%q，期望 11144477735", side.CPF)
+	}
+	if side.DateOfBirth != "2000-05-05" {
+		t.Fatalf("DateOfBirth=%q，期望 2000-05-05", side.DateOfBirth)
+	}
+}
+
+func TestRgSplitRegistroGeralAndPreviousLineDob(t *testing.T) {
+	// 背面数据面：REGISTRO/GERAL 拆成两行、出生日期值位于 NATURALIDADE 标签上方。
+	side, err := ExtractIdentitySide([]string{
+		"REGISTRO DATA DE",
+		"GERAL 12.345.678-9 EXPEDICAO 11/DEZ/2013",
+		"NOME MARIA EXEMPLO TESTE",
+		"ILUACAO JOSE EXEMPLO DA SILVA",
+		"KATIA EXEMPLO DA SILVA",
+		"CIDADE-GO 14/00T/1999",
+		"NATURALIDADE DATA DE NASCIMENTO",
+		"DOC. ORIGEM C.NAS. 34644",
+	}, TypeRG)
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if side.FullName != "MARIA EXEMPLO TESTE" {
+		t.Fatalf("FullName=%q，期望 MARIA EXEMPLO TESTE", side.FullName)
+	}
+	if side.RG != "123456789" {
+		t.Fatalf("RG=%q，期望 123456789", side.RG)
+	}
+	if side.DateOfBirth != "1999-10-14" {
+		t.Fatalf("DateOfBirth=%q，期望 1999-10-14", side.DateOfBirth)
+	}
+	if side.IssueDate != "2013-12-11" {
+		t.Fatalf("IssueDate=%q，期望 2013-12-11", side.IssueDate)
+	}
+}

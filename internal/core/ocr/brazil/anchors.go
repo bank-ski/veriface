@@ -29,9 +29,11 @@ var keywords = []keyword{
 	{anchorName, regexp.MustCompile(`^NOME(?:\s+E\s+SOBRENOME)?\b`), "NOME"},
 	{anchorCPF, regexp.MustCompile(`^CPF\b`), "CPF"},
 	{anchorNumber, reRgLabel, "REGISTRO GERAL"},
-	{anchorBirth, regexp.MustCompile(`^(?:DATA\s+D[EO]\s+)?NASCIMENTO\b`), "DATA DE NASCIMENTO"},
-	{anchorIssue, regexp.MustCompile(`^(?:DATA\s+D[AE]\s+)?(?:EXPEDICAO|EMISSAO)\b`), "DATA DE EMISSAO"},
-	{anchorExpiry, regexp.MustCompile(`^(?:DATA\s+D[AE]\s+)?VALIDADE\b`), "VALIDADE"},
+	// 兼容旧州 RG 的 DATA NASC. / DATA NASC 缩写与 NASCIMENTO 全称。
+	{anchorBirth, regexp.MustCompile(`^(?:DATA\s+(?:D[EO]\s+)?)?NASC(?:IMENTO)?(?:\.|\b)`), "DATA DE NASCIMENTO"},
+	// 兼容 DATA DE EXPEDIÇÃO/EMISSÃO 与省略 DE 的 DATA EXPEDIÇÃO 变体。
+	{anchorIssue, regexp.MustCompile(`^(?:DATA\s+(?:D[AE]\s+)?)?(?:EXPEDICAO|EMISSAO)\b`), "DATA DE EMISSAO"},
+	{anchorExpiry, regexp.MustCompile(`^(?:DATA\s+(?:D[AE]\s+)?)?VALIDADE\b`), "VALIDADE"},
 }
 
 // CNH 的 4D 标签可能被 OCR 读成两位数字。值仍由位置和 CPF 校验位确认。
