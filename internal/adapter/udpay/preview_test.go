@@ -185,6 +185,16 @@ func TestParseExtraction(t *testing.T) {
 		t.Fatalf("unexpected passport extraction: %+v", passport)
 	}
 
+	// 巴西版式别名按基础证件类型映射号码字段。
+	rgAlias := parseExtraction(`{"name":"MARIA","rg_number":"12.345.678-9"}`, false, "br_rg_2018")
+	if rgAlias.docNumber != "12.345.678-9" {
+		t.Fatalf("br_rg_2018 应取 rg_number: %+v", rgAlias)
+	}
+	cnhAlias := parseExtraction(`{"name":"MARIA","register_number":"12345678901"}`, false, "br_cnh_legacy_denatran")
+	if cnhAlias.docNumber != "12345678901" {
+		t.Fatalf("br_cnh_legacy_denatran 应取 register_number: %+v", cnhAlias)
+	}
+
 	// 非法 JSON 按不可读处理。
 	if empty := parseExtraction("not json", false, "passport"); empty.fullName != "" || empty.docNumber != "" {
 		t.Fatalf("非 JSON 应留空: %+v", empty)
@@ -203,22 +213,26 @@ func TestCallbackPhotosExcludeReference(t *testing.T) {
 
 // countingEngine 记录引擎调用次数，用于验证防伪拦截发生在调用大模型之前。
 type countingEngine struct {
-	preview       *DocumentPreviewOutcome
-	extracted     *DocumentExtractionOutcome
-	previewCalls  int
-	documentCalls int
+	preview          *DocumentPreviewOutcome
+	extracted        *DocumentExtractionOutcome
+	previewCalls     int
+	documentCalls    int
+	lastPreviewType  string
+	lastDocumentType string
 }
 
-func (e *countingEngine) ExtractDocument(context.Context, string, []byte, string, []byte, string) (*DocumentExtractionOutcome, error) {
+func (e *countingEngine) ExtractDocument(_ context.Context, documentType string, _ []byte, _ string, _ []byte, _ string) (*DocumentExtractionOutcome, error) {
 	e.documentCalls++
+	e.lastDocumentType = documentType
 	if e.extracted == nil {
 		return &DocumentExtractionOutcome{Success: true}, nil
 	}
 	return e.extracted, nil
 }
 
-func (e *countingEngine) ExtractPreview(context.Context, string, []byte, string, []byte, string) (*DocumentPreviewOutcome, error) {
+func (e *countingEngine) ExtractPreview(_ context.Context, documentType string, _ []byte, _ string, _ []byte, _ string) (*DocumentPreviewOutcome, error) {
 	e.previewCalls++
+	e.lastPreviewType = documentType
 	if e.preview == nil {
 		return &DocumentPreviewOutcome{}, nil
 	}
@@ -266,5 +280,63 @@ func TestFraudGuardBlocksBeforeEngine(t *testing.T) {
 	}
 	if engine.documentCalls != 0 {
 		t.Fatalf("防伪未通过不应调用文档提取，调用 %d 次", engine.documentCalls)
+	}
+}
+
+func TestResolveDocumentTypeAliases(t *testing.T) {
+	cases := map[string][2]string{
+		"passport":               {"passport", "passport"},
+		"br_rg":                  {"br_rg", "br_rg"},
+		"br_rg_2018":             {"br_rg_2018", "br_rg"},
+		"br_rg_legacy":           {"br_rg_legacy", "br_rg"},
+		"br_rg_legacy_MG":        {"br_rg_legacy", "br_rg"},
+		"br_cnh_2025":            {"br_cnh_2025", "br_cnh"},
+		"br_cnh_legacy":          {"br_cnh_legacy", "br_cnh"},
+		"br_cnh_legacy_denatran": {"br_cnh_legacy", "br_cnh"},
+		"br_cin_2022":            {"br_cin_2022", "br_cin"},
+	}
+	for raw, want := range cases {
+		engineType, businessType, ok := resolveDocumentType(raw)
+		if !ok || engineType != want[0] || businessType != want[1] {
+			t.Fatalf("resolveDocumentType(%q) = %q,%q,%v want %v", raw, engineType, businessType, ok, want)
+		}
+	}
+	if _, _, ok := resolveDocumentType("unknown"); ok {
+		t.Fatal("未知类型不应解析成功")
+	}
+}
+
+func TestPreviewAndVerifyAcceptLayoutAliases(t *testing.T) {
+	front := pngBytes()
+	back := append(pngBytes(), 1)
+
+	engine := &countingEngine{}
+	service := &Service{Engine: engine}
+	if _, apiErr := service.PreviewDocument(context.Background(), "br_rg_2018", front, "image/png", back, "image/png"); apiErr != nil {
+		t.Fatalf("br_rg_2018 预识别失败: %v", apiErr)
+	}
+	if engine.lastPreviewType != "br_rg_2018" {
+		t.Fatalf("引擎应收到版式类型 br_rg_2018，实际 %q", engine.lastPreviewType)
+	}
+
+	// br_cnh_legacy 归并到 br_cnh，允许缺背面。
+	engine = &countingEngine{}
+	service.Engine = engine
+	if _, apiErr := service.PreviewDocument(context.Background(), "br_cnh_legacy", front, "image/png", nil, ""); apiErr != nil {
+		t.Fatalf("br_cnh_legacy 缺背面应允许: %v", apiErr)
+	}
+	if engine.lastPreviewType != "br_cnh_legacy" {
+		t.Fatalf("引擎应收到版式类型 br_cnh_legacy，实际 %q", engine.lastPreviewType)
+	}
+
+	// 核验入口同样把版式别名传给引擎；字段不可读时在查库前返回。
+	engine = &countingEngine{extracted: &DocumentExtractionOutcome{Success: false, ErrorCode: "IDENTITY_DOCUMENT_FIELDS_UNREADABLE"}}
+	service.Engine = engine
+	if _, apiErr := service.VerifyDocument(context.Background(), &AuthenticatedCaller{}, "user-1",
+		"br_cnh_legacy_denatran", front, "image/png", nil, ""); apiErr == nil || apiErr.Code != "IDENTITY_DOCUMENT_FIELDS_UNREADABLE" {
+		t.Fatalf("核验别名应调用引擎并返回字段错误: %v", apiErr)
+	}
+	if engine.lastDocumentType != "br_cnh_legacy" {
+		t.Fatalf("引擎应收到版式类型 br_cnh_legacy，实际 %q", engine.lastDocumentType)
 	}
 }

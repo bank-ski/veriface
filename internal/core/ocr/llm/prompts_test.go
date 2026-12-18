@@ -90,32 +90,103 @@ func TestKIEPrompt(t *testing.T) {
 	if !strings.Contains(genericKIEPrompt, "{{fields}}") {
 		t.Fatalf("generic template missing placeholder: %s", genericKIEPrompt)
 	}
-	got := KIEPrompt([]string{"name", "cpf"})
-	want := `提取字段："name", "cpf"。
-输出：仅 JSON 对象，键为 "name", "cpf"；缺失填 "###"。
+	// 未命中证件事务字段时必须与官方 KIE 模板完全一致。
+	official := `Extract the "store_name", "amount". Format the output as a JSON object with keys: "store_name", "amount". If an item is not in the image, use "###".`
+	if got := KIEPrompt([]string{"store_name", "amount"}); got != official {
+		t.Fatalf("KIEPrompt should match official template:\n got=%q\nwant=%q", got, official)
+	}
 
-字段规则：
-- name：仅证件持有人本人全名；排除父母/抚养人（Filiação、Nome do Pai、Nome da Mãe）、社会姓名、签发人。
-- cpf：仅本人 CPF；11 位数字，去 . - / 空格；排除 RG/CNH 登记号、条码、二维码。
-输出要求：仅 JSON；无解释、无 markdown；缺失/不可确认填 "###"。`
-	if got != want {
-		t.Fatalf("KIEPrompt = %q want %q", got, want)
+	got := KIEPrompt([]string{"name", "cpf"})
+	prefix := `Extract the "name", "cpf". Format the output as a JSON object with keys: "name", "cpf". If an item is not in the image, use "###".`
+	if !strings.HasPrefix(got, prefix) {
+		t.Fatalf("KIEPrompt missing official sentence: %s", got)
+	}
+	for _, want := range []string{"字段规则：", "- name：", "- cpf："} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("KIEPrompt missing %q: %s", want, got)
+		}
 	}
 	if strings.Contains(got, "{{fields}}") {
 		t.Fatalf("placeholder not replaced: %s", got)
 	}
+
+	// 规则按字段动态追加：护照字段不带 name/cpf 规则，只带命中的字段规则。
+	passport := KIEPrompt([]string{"full_name", "passport_number", "expiry_date"})
+	if !strings.HasPrefix(passport, `Extract the "full_name", "passport_number", "expiry_date". Format the output as a JSON object with keys: "full_name", "passport_number", "expiry_date". If an item is not in the image, use "###".`) {
+		t.Fatalf("passport KIE prompt missing official sentence: %s", passport)
+	}
+	for _, want := range []string{"- full_name：", "- passport_number：", "- expiry_date："} {
+		if !strings.Contains(passport, want) {
+			t.Fatalf("passport KIE prompt missing %q: %s", want, passport)
+		}
+	}
+	for _, unwanted := range []string{"- name：", "- cpf："} {
+		if strings.Contains(passport, unwanted) {
+			t.Fatalf("passport KIE prompt should not include %q: %s", unwanted, passport)
+		}
+	}
 }
 
 func TestMultiImagePrompt(t *testing.T) {
+	layout, ok := LayoutPrompt("br_cin")
+	if !ok {
+		t.Fatal("LayoutPrompt(br_cin) missing")
+	}
 	got := MultiImagePrompt("br_cin", []string{"name", "cpf"}, 2, "layout")
-	for _, want := range []string{"图片 1=正面", "图片 2=背面", "提取字段"} {
+	for _, want := range []string{"image 1 = front side", "image 2 = back side"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("MultiImagePrompt missing %q: %s", want, got)
 		}
 	}
+	if !strings.HasSuffix(got, layout) || !strings.Contains(got, "Extract the ") {
+		t.Fatalf("layout multi prompt should contain official KIE sentence and layout body: %s", got)
+	}
 	generic := MultiImagePrompt("br_cin", []string{"name", "cpf"}, 2, "generic")
-	if !strings.Contains(generic, "提取字段") || strings.Contains(generic, "CIN") {
-		t.Fatalf("generic multi prompt should not include layout text: %s", generic)
+	if !strings.Contains(generic, "image 1 = front side") || strings.Contains(generic, "CIN") || strings.Contains(generic, "版式：") {
+		t.Fatalf("generic multi prompt should be official KIE without layout text: %s", generic)
+	}
+	if !strings.HasPrefix(generic, "2 images are provided") {
+		t.Fatalf("generic multi prompt missing role sentence: %s", generic)
+	}
+	three := MultiImagePrompt("n/a", []string{"store_name"}, 3, "generic")
+	for _, want := range []string{"3 images are provided", "image 3"} {
+		if !strings.Contains(three, want) {
+			t.Fatalf("3-image prompt missing %q: %s", want, three)
+		}
+	}
+	if strings.Contains(three, "image 4") {
+		t.Fatalf("3-image prompt should not mention image 4: %s", three)
+	}
+	if one := MultiImagePrompt("n/a", []string{"store_name"}, 0, "generic"); !strings.HasPrefix(one, "1 images are provided: image 1 = front side.") {
+		t.Fatalf("non-positive imageCount should normalize to 1: %s", one)
+	}
+}
+
+func TestLayoutVersionAndDocumentBase(t *testing.T) {
+	cases := map[string][2]string{
+		"br_cin":                       {"br_cin_2022", "br_cin"},
+		"br_rg":                        {"br_rg_sp_1983", "br_rg"},
+		"br_rg_sp_1983":                {"br_rg_sp_1983", "br_rg"},
+		"br_rg_2018":                   {"br_rg_2018", "br_rg"},
+		"br_rg_legacy":                 {"br_rg_legacy", "br_rg"},
+		"br_rg_legacy_MG":              {"br_rg_legacy", "br_rg"},
+		"br_cnh":                       {"br_cnh_2025", "br_cnh"},
+		"br_cnh_legacy_denatran_infra": {"br_cnh_legacy", "br_cnh"},
+	}
+	for input, want := range cases {
+		version, base, ok := LayoutVersion(input)
+		if !ok || version != want[0] || base != want[1] {
+			t.Fatalf("LayoutVersion(%q) = %q,%q,%v want %v", input, version, base, ok, want)
+		}
+		if got := DocumentBase(input); got != want[1] {
+			t.Fatalf("DocumentBase(%q) = %q want %q", input, got, want[1])
+		}
+	}
+	if _, _, ok := LayoutVersion("passport"); ok {
+		t.Fatal("passport should not have layout version")
+	}
+	if got := DocumentBase(" passport "); got != "passport" {
+		t.Fatalf("DocumentBase(passport) = %q", got)
 	}
 }
 
@@ -134,15 +205,17 @@ func TestLayoutPrompt(t *testing.T) {
 		if !ok {
 			t.Fatalf("LayoutPrompt(%q) missing", version)
 		}
+		quotedFields := make([]string, 0, len(PresetFields[base]))
 		for _, field := range PresetFields[base] {
-			if !strings.Contains(prompt, `"`+field+`"`) {
-				t.Fatalf("%s layout prompt missing field %q", version, field)
-			}
+			quotedFields = append(quotedFields, `"`+field+`"`)
 		}
-		for _, want := range []string{"提取字段", "JSON", `"###"`} {
-			if !strings.Contains(prompt, want) {
-				t.Fatalf("%s layout prompt missing %q", version, want)
-			}
+		list := strings.Join(quotedFields, ", ")
+		wantPrefix := "Extract the " + list + ". Format the output as a JSON object with keys: " + list + `. If an item is not in the image, use "###".`
+		if !strings.HasPrefix(prompt, wantPrefix) {
+			t.Fatalf("%s layout prompt should start with official KIE sentence:\n got=%q\nwant prefix=%q", version, prompt, wantPrefix)
+		}
+		if !strings.Contains(prompt, "版式：") {
+			t.Fatalf("%s layout prompt missing 版式规则: %s", version, prompt)
 		}
 	}
 	// 旧 API 模式继续工作，并映射到明确版本。

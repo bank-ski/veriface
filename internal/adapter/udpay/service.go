@@ -86,6 +86,12 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 	userID, documentType string, front []byte, frontContentType string,
 	back []byte, backContentType string, verificationID, operationID *uuid.UUID, rawOperationID,
 	includeFieldsHeader string) (map[string]any, *APIError) {
+	engineType, businessType, ok := resolveDocumentType(documentType)
+	if !ok {
+		return nil, NewError("IDENTITY_INVALID")
+	}
+	submittedType := documentType
+	documentType = businessType
 	includeFields := strings.TrimSpace(includeFieldsHeader) != ""
 	if includeFields {
 		if operationID == nil || strings.TrimSpace(rawOperationID) == "" {
@@ -95,7 +101,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			return nil, NewError("IDENTITY_CALLBACK_NOT_CONFIGURED")
 		}
 		expected := ComputeDocumentFieldsHMAC(s.Config.FaceWebhookKey, caller.RawAPIKey,
-			strings.TrimSpace(rawOperationID), userID, documentType, front, back)
+			strings.TrimSpace(rawOperationID), userID, submittedType, front, back)
 		if !FixedTimeEquals(strings.ToLower(strings.TrimSpace(includeFieldsHeader)), expected) {
 			return nil, NewError("IDENTITY_DOCUMENT_FIELDS_FORBIDDEN")
 		}
@@ -157,7 +163,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		}
 		extracted, verification = loaded, record
 	} else {
-		outcome, engineErr := s.Engine.ExtractDocument(ctx, documentType, storedFront, storedFrontType, storedBack, storedBackType)
+		outcome, engineErr := s.Engine.ExtractDocument(ctx, engineType, storedFront, storedFrontType, storedBack, storedBackType)
 		if engineErr != nil {
 			return nil, NewError("FACE_DEMO_UNAVAILABLE")
 		}
@@ -346,9 +352,11 @@ func decryptOperationSnapshot(crypto *Crypto, tenantID uuid.UUID, operation *Ide
 // IDENTITY_DOCUMENT_FRAUD（不调用大模型）；请求本身非法同样返回非 2xx。
 func (s *Service) PreviewDocument(ctx context.Context, documentType string,
 	front []byte, frontContentType string, back []byte, backContentType string) (map[string]any, *APIError) {
-	if !allowedDocumentTypes[documentType] {
+	engineType, businessType, ok := resolveDocumentType(documentType)
+	if !ok {
 		return nil, NewError("IDENTITY_INVALID")
 	}
+	documentType = businessType
 	if documentType == "passport" && len(back) > 0 {
 		return nil, NewError("IDENTITY_INVALID")
 	}
@@ -369,7 +377,7 @@ func (s *Service) PreviewDocument(ctx context.Context, documentType string,
 	// 预识别与提交核验用的是同一份归档规格的图，保证回填字段与提交时的校验结果一致。
 	front, frontContentType = archivePhoto(front, frontContentType)
 	back, backContentType = archivePhoto(back, backContentType)
-	out, err := s.Engine.ExtractPreview(ctx, documentType, front, frontContentType, back, backContentType)
+	out, err := s.Engine.ExtractPreview(ctx, engineType, front, frontContentType, back, backContentType)
 	if err != nil {
 		return nil, NewError("FACE_DEMO_UNAVAILABLE")
 	}

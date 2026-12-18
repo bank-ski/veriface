@@ -1,5 +1,4 @@
-提取字段："name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date"。
-输出：仅 JSON 对象，键同上；缺失填 "###"。
+Extract the "name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date". Format the output as a JSON object with keys: "name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date". If an item is not in the image, use "###".
 
 版式：巴西 2018 纸质身份证（Decreto 9.278/2018）；浅绿底；背面印 LEI Nº 7.116/1983。
 正面：

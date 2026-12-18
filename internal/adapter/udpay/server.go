@@ -349,7 +349,8 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) *APIErr
 		return apiErr
 	}
 	documentType := strings.TrimSpace(formValue(form, "document_type"))
-	if !allowedDocumentTypes[documentType] {
+	_, businessType, ok := resolveDocumentType(documentType)
+	if !ok {
 		return NewError("IDENTITY_INVALID")
 	}
 	front, frontType, apiErr := readImage(files["front"])
@@ -363,7 +364,7 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) *APIErr
 		if apiErr != nil {
 			return apiErr
 		}
-	} else if !backOptionalDocumentTypes[documentType] {
+	} else if !backOptionalDocumentTypes[businessType] {
 		return NewError("IDENTITY_DOCUMENT_BACK_REQUIRED")
 	}
 	multipartDur := msSince(multipartStart)
@@ -411,7 +412,7 @@ func (s *Server) handleDocumentsPreview(w http.ResponseWriter, r *http.Request) 
 		return apiErr
 	}
 	documentType := strings.TrimSpace(formValue(form, "document_type"))
-	if !allowedDocumentTypes[documentType] {
+	if _, _, ok := resolveDocumentType(documentType); !ok {
 		return NewError("IDENTITY_INVALID")
 	}
 	front, frontType, apiErr := readImage(files["front"])
@@ -451,7 +452,7 @@ func (s *Server) handleDocumentsVerify(w http.ResponseWriter, r *http.Request) *
 		return apiErr
 	}
 	documentType := strings.TrimSpace(formValue(form, "document_type"))
-	if !allowedDocumentTypes[documentType] {
+	if _, _, ok := resolveDocumentType(documentType); !ok {
 		return NewError("IDENTITY_INVALID")
 	}
 	front, frontType, apiErr := readImage(files["front"])

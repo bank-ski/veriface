@@ -1,5 +1,4 @@
-提取字段："name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date"。
-输出：仅 JSON 对象，键同上；缺失填 "###"。
+Extract the "name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date". Format the output as a JSON object with keys: "name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date". If an item is not in the image, use "###".
 
 版式：巴西各州旧版 RG（Lei 7.116/1983 体系）；存在模板 A/B 两种物理面式，须合并正反面读取。
 模板 A：数据与照片在正面；CPF、REGISTRO GERAL、DATA DE EXPEDIÇÃO 在背面。

@@ -1,7 +1,1 @@
-提取字段：{{fields}}。
-输出：仅 JSON 对象，键为 {{fields}}；缺失填 "###"。
-
-字段规则：
-- name：仅证件持有人本人全名；排除父母/抚养人（Filiação、Nome do Pai、Nome da Mãe）、社会姓名、签发人。
-- cpf：仅本人 CPF；11 位数字，去 . - / 空格；排除 RG/CNH 登记号、条码、二维码。
-输出要求：仅 JSON；无解释、无 markdown；缺失/不可确认填 "###"。
+Extract the {{fields}}. Format the output as a JSON object with keys: {{fields}}. If an item is not in the image, use "###".

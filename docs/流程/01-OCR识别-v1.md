@@ -24,8 +24,8 @@
 | 类别 | 取值 / 文件 | 行为 |
 | --- | --- | --- |
 | 官方任务 | `text` / `table` / `formula` / `seal` / `chart` | 英文固定指令（`Text Recognition:`、`Table Recognition:`、`Formula Recognition:`、`Seal Recognition:`、`Chart to Table:`） |
-| 版式提示词（`layout`） | `internal/core/ocr/llm/prompts/br_{cin_2022,rg_sp_1983,rg_2018,rg_legacy,cnh_2025,cnh_legacy}.txt` | 中文版式指令；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；旧州 RG/旧版 CNH 走族级 `br_rg_legacy`/`br_cnh_legacy`，支持 `br_rg_legacy_<UF>`、`br_cnh_legacy_denatran*` 别名；`br_rg_2018` 需显式指定 |
-| 通用 KIE（`generic`） | `internal/core/ocr/llm/prompts/generic_kie.txt` | 中文模板（`{{fields}}` 占位）；`udpay` 默认固定 `name`/`cpf` 且 `document_number=cpf`；护照姓名可由 ONNX 从 TD3 回填，护照号/有效期需 `layout`；无版式文件的证件类型与 `face-server` `mode=custom` 均回退此模板 |
+| 版式提示词（`layout`） | `internal/core/ocr/llm/prompts/br_{cin_2022,rg_sp_1983,rg_2018,rg_legacy,cnh_2025,cnh_legacy}.txt` | 官方英文 KIE 句式为前缀（`Extract the ... If an item is not in the image, use "###".`），后接中文版式与字段规则（保留葡语标签）；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；旧州 RG/旧版 CNH 走族级 `br_rg_legacy`/`br_cnh_legacy`，支持 `br_rg_legacy_<UF>`、`br_cnh_legacy_denatran*` 别名；`br_rg_2018` 需显式指定 |
+| 通用 KIE（`generic`） | `internal/core/ocr/llm/prompts/generic_kie.txt` | 官方英文 KIE 模板（`Extract the {{fields}}. Format the output as a JSON object with keys: {{fields}}. If an item is not in the image, use "###".`）；命中 `name`/`cpf`/`passport_number` 等证件事务字段时按字段动态追加中文补充规则（未命中字段与官方模板完全一致）；`udpay` 默认固定 `name`/`cpf` 且 `document_number=cpf`；护照姓名可由 ONNX 从 TD3 回填，护照号/有效期需 `layout`；无版式文件的证件类型与 `face-server` `mode=custom` 均回退此模板 |
 | Web / A2A KIE 示例 | `web/index.html`、`cmd/a2a-server` | 英文指令 `Extract the ... Format the output as a JSON object with keys: ... If an item is not in the image, use "###".` |
 
 `a2a-server` 有两套入口语义。A2A JSON-RPC / HTTP+JSON 与 OpenAI `/v1/chat/completions` 共用同一个进程内 ONNX/stub 识别后端；`-ocr-url` 仅用于健康诊断/回滚，不参与识别。
@@ -42,6 +42,8 @@
 | `single` | 正反面先 doc-ori 判向；先识别正面，`br_cin`/`br_rg` 正面缺姓名、证件号或 CPF 时补调背面 |
 
 `face-server /ocr` 为单图接口，每个请求先经 doc-ori 方向分类模型归一为正向（`-ocr-models`，默认 `models/ppocr`）；模型缺失或置信 <0.60 时按 0° 原图继续（fail closed），不重试打分。
+
+`udpay` 的 `document_type` 除 6 类基础值外，额外接受巴西版式版本/族级别名（`br_cin_2022`、`br_rg_sp_1983`、`br_rg_2018`、`br_rg_legacy`、`br_rg_legacy_<UF>`、`br_cnh_2025`、`br_cnh_legacy*`）；版式类型透传给引擎选提示词，业务校验、归档与票据统一归一到基础证件类型（`br_cin`/`br_rg`/`br_cnh`）。`multi` 模式的多图角色说明为英文官方风格并按图片数量生成。
 
 ## 流程图
 
@@ -215,4 +217,5 @@ ORT_LIB_PATH=/path/to/onnxruntime \
 - `multi` 模式固定合并正反面，单次输入 token 更多，CPU 推理耗时高；
 - 方向归一依赖 `doc_ori.onnx`（`-ocr-models` / `OCR_MODEL_DIR`，默认 `models/ppocr`）：模型缺失、解码失败或置信 <0.60 时 fail closed 按 0° 原图继续，不做旋转猜测；
 - 前置防伪任一检查项 `warn`/`fail` 即视为未通过并阻断 OCR（不调用大模型）；`udpay` 防伪在归档重编码前对原始上传图执行，文件/纹理信号不受归档 JPEG 影响；
+- 提示词对齐：五个任务指令与官方 Recognition guide 一致；通用 KIE 使用官方英文模板，证件事务字段规则按请求字段动态追加（未命中字段的提示词与官方模板逐字一致）；巴西版式提示词为项目扩展，调整后用 layout-eval 与真实分层样本回归；`face-server /ocr` 的文本/表格等模式按官方单区域指令处理整图，整页解析官方推荐先做布局裁剪；
 - 1.3B 模型在低质量、反光或分布外版式上仍可能发生相邻字段错填。

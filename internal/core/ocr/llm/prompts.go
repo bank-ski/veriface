@@ -211,14 +211,45 @@ func CanonicalPrompt(text string) string {
 	return trimmed
 }
 
-// KIEPrompt builds the official key-information-extraction instruction from
-// prompts/generic_kie.txt; only the {{fields}} placeholder is substituted.
+// kieFieldRules 是证件事务字段的补充规则，仅当请求字段命中时才追加到官方
+// KIE 模板之后，避免污染无关字段的自定义抽取。
+var kieFieldRules = map[string]string{
+	"name":            "仅证件持有人本人全名；排除父母/抚养人（Filiação、Nome do Pai、Nome da Mãe）、社会姓名、签发人。",
+	"full_name":       "仅证件持有人本人全名；排除父母/抚养人（Filiação、Nome do Pai、Nome da Mãe）、社会姓名、签发人。",
+	"cpf":             "仅本人 CPF；11 位数字，去 . - / 空格；排除 RG/CNH 登记号、条码、二维码。",
+	"rg_number":       "RG 登记号；不要填 CPF；按卡面保留点线或纯数字，不臆造。",
+	"register_number": "CNH 登记号（Nº REGISTRO，通常 9+2 位）；不要填 CPF。",
+	"passport_number": "护照号码；优先 TD3 机读区，其次 Passport No / Nº do Passaporte 标签。",
+	"document_number": "证件号码本身；只取明确标注的证件号，不把姓名、日期、地址或其它号码填入。",
+	"expiry_date":     "有效期/到期日；按卡面原样日期格式填写，不推测。",
+	"valid_until":     "有效期/到期日；按卡面原样日期格式填写，不推测。",
+	"birth_date":      "出生日期；与签发日期/首次领证日期区分。",
+	"filiation":       "父母姓名（FILIAÇÃO）；用空格连接；不含本人姓名。",
+	"naturalidade":    "出生地/籍贯（城市 + UF），按卡面填写。",
+	"sex":             "性别（M/F 或卡面原文）。",
+	"nationality":     "国籍，按卡面原文填写。",
+	"category":        "CNH 准驾类别；只取 CAT. HAB. 合法值，不取其它框内字母。",
+	"doc_identity":    "CNH 身份证明文件号（4c DOC. IDENTIDADE / ORG. EMISSOR / UF），不是日期。",
+	"issue_date":      "签发日期；与出生日期、有效期区分。",
+}
+
+// KIEPrompt 按官方 KIE 模板生成指令（prompts/generic_kie.txt 的 {{fields}}
+// 替换为带引号的字段列表），并对命中的证件事务字段追加补充规则。
 func KIEPrompt(fields []string) string {
 	quoted := make([]string, len(fields))
+	rules := make([]string, 0, len(fields))
 	for i, field := range fields {
 		quoted[i] = `"` + field + `"`
+		key := strings.ToLower(strings.TrimSpace(field))
+		if rule, ok := kieFieldRules[key]; ok && rule != "" {
+			rules = append(rules, "- "+field+"："+rule)
+		}
 	}
-	return strings.ReplaceAll(genericKIEPrompt, "{{fields}}", strings.Join(quoted, ", "))
+	base := strings.ReplaceAll(genericKIEPrompt, "{{fields}}", strings.Join(quoted, ", "))
+	if len(rules) == 0 {
+		return base
+	}
+	return base + "\n\n字段规则：\n" + strings.Join(rules, "\n")
 }
 
 // MultiImagePrompt 在多图请求前补充图片角色说明；promptMode=generic 时
@@ -233,8 +264,54 @@ func MultiImagePrompt(documentType string, fields []string, imageCount int, prom
 	if base == "" {
 		base = KIEPrompt(fields)
 	}
-	roles := fmt.Sprintf("共 %d 张：图片 1=正面，图片 2=背面。优先图 1；图 1 缺失/不可读时用图 2 补充；图 1 已有值不覆盖。", imageCount)
-	return roles + "\n\n" + base
+	if imageCount <= 0 {
+		imageCount = 1
+	}
+	return multiImageRoles(imageCount) + "\n\n" + base
+}
+
+// multiImageRoles 生成多图角色说明：2 张固定为正面/背面，多张按顺序编号。
+func multiImageRoles(imageCount int) string {
+	if imageCount == 2 {
+		return "2 images are provided: image 1 = front side, image 2 = back side. Prefer image 1; use image 2 only for fields missing or unreadable in image 1; do not overwrite values found in image 1."
+	}
+	labels := make([]string, 0, imageCount)
+	for i := 1; i <= imageCount; i++ {
+		switch i {
+		case 1:
+			labels = append(labels, "image 1 = front side")
+		case 2:
+			labels = append(labels, "image 2 = back side")
+		default:
+			labels = append(labels, fmt.Sprintf("image %d", i))
+		}
+	}
+	return fmt.Sprintf("%d images are provided: %s. Prefer image 1; use later images only for fields missing or unreadable in image 1; do not overwrite values found in image 1.",
+		imageCount, strings.Join(labels, ", "))
+}
+
+// LayoutVersion 返回文档类型/别名对应的版式提示词版本与基础证件类型
+// （br_cin / br_rg / br_cnh）；不属于巴西版式时 ok=false。
+func LayoutVersion(documentType string) (version, base string, ok bool) {
+	key, ok := layoutKey(documentType)
+	if !ok {
+		return "", "", false
+	}
+	base, ok = layoutBase[key]
+	if !ok {
+		return "", "", false
+	}
+	return key, base, true
+}
+
+// DocumentBase 把巴西版式版本/别名归并到基础证件类型；其它类型原样返回
+// （小写去空白）。
+func DocumentBase(documentType string) string {
+	key := strings.ToLower(strings.TrimSpace(documentType))
+	if _, base, ok := LayoutVersion(key); ok {
+		return base
+	}
+	return key
 }
 
 // SplitFields 拆分逗号/分号分隔的字段列表。

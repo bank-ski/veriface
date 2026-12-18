@@ -1,6 +1,10 @@
 package udpay
 
-import "testing"
+import (
+	"testing"
+
+	"veriface/internal/core/ocr/llm"
+)
 
 func TestCoreEngineFieldsFor(t *testing.T) {
 	engine := &CoreEngine{PromptMode: "generic"}
@@ -30,6 +34,20 @@ func TestCoreEngineFieldsFor(t *testing.T) {
 	for field, found := range want {
 		if !found {
 			t.Fatalf("layout fields missing %q: %v", field, layout)
+		}
+	}
+}
+
+func TestPromptForLayoutAlias(t *testing.T) {
+	engine := &CoreEngine{PromptMode: "layout"}
+	for _, alias := range []string{"br_rg_2018", "br_rg_legacy_MG", "br_cnh_legacy_denatran"} {
+		version, _, ok := llm.LayoutVersion(alias)
+		if !ok {
+			t.Fatalf("LayoutVersion(%q) missing", alias)
+		}
+		want, _ := llm.LayoutPrompt(version)
+		if got := engine.promptFor(alias, llm.DocumentPreset(alias), false); got != want {
+			t.Fatalf("promptFor(%q) should use layout prompt %q", alias, version)
 		}
 	}
 }

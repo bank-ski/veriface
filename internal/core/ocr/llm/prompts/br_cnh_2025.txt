@@ -1,5 +1,4 @@
-提取字段："name", "cpf", "birth_date", "doc_identity", "register_number", "valid_until", "category", "filiation"。
-输出：仅 JSON 对象，键同上；缺失填 "###"。
+Extract the "name", "cpf", "birth_date", "doc_identity", "register_number", "valid_until", "category", "filiation". Format the output as a JSON object with keys: "name", "cpf", "birth_date", "doc_identity", "register_number", "valid_until", "category", "filiation". If an item is not in the image, use "###".
 
 版式：巴西 CNH 现行版（Resolução CONTRAN 1.020/2025）；按卡面编号读取。
 字段：

@@ -135,7 +135,8 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 		return out
 	}
 	out.fullName = coreField(parsed, "name", "full_name")
-	switch documentType {
+	baseType := llm.DocumentBase(documentType)
+	switch baseType {
 	case "passport":
 		out.docNumber = coreField(parsed, "passport_number")
 	case "br_cin":
@@ -151,7 +152,7 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 		out.docNumber = coreField(parsed, "cpf", "rg_number", "register_number", "passport_number", "document_number")
 	}
 	out.cpf = coreCPF(parsed)
-	if documentType == "br_cnh" && out.cpf == "" {
+	if baseType == "br_cnh" && out.cpf == "" {
 		// 旋转 CNH 可能把 CPF 放进 register_number；只接受 CPF 形状且校验通过的值。
 		if cpf, _ := llm.RecoverCNHCPF(coreField(parsed, "cpf"), coreField(parsed, "register_number")); llm.ValidateCPF(cpf) {
 			out.cpf = cpf
@@ -189,7 +190,7 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType string,
 	embedding, _, faceErr := e.Face.Extract(faceInput)
 	if faceErr != nil || len(embedding) == 0 {
 		code := "IDENTITY_DOCUMENT_NO_FACE"
-		if documentType == "passport" {
+		if llm.DocumentBase(documentType) == "passport" {
 			code = "IDENTITY_PASSPORT_INVALID"
 		}
 		return &DocumentExtractionOutcome{
@@ -247,7 +248,8 @@ func (e *CoreEngine) mergeBackFields(ctx context.Context, documentType string, b
 	if len(back) == 0 {
 		return
 	}
-	brIdentity := documentType == "br_cin" || documentType == "br_rg"
+	baseType := llm.DocumentBase(documentType)
+	brIdentity := baseType == "br_cin" || baseType == "br_rg"
 	complete := read.fullName != "" && read.docNumber != "" && (!brIdentity || read.cpf != "")
 	if !brIdentity || complete {
 		return

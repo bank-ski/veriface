@@ -1,5 +1,4 @@
-提取字段："name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date"。
-输出：仅 JSON 对象，键同上；缺失填 "###"。
+Extract the "name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date". Format the output as a JSON object with keys: "name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date". If an item is not in the image, use "###".
 
 版式：巴西 SP 1983 纸质 RG（Lei 7.116/1983、Decreto 89.250/1983）；浅绿纸张绿色印刷；背面印 LEI Nº 7.116/1983。
 正面：

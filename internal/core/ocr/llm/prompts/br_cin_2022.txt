@@ -1,5 +1,4 @@
-提取字段："name", "cpf", "birth_date", "sex", "nationality", "naturalidade", "valid_until"。
-输出：仅 JSON 对象，键同上；缺失填 "###"。
+Extract the "name", "cpf", "birth_date", "sex", "nationality", "naturalidade", "valid_until". Format the output as a JSON object with keys: "name", "cpf", "birth_date", "sex", "nationality", "naturalidade", "valid_until". If an item is not in the image, use "###".
 
 版式：巴西 CIN 2022 纸质版（Decreto 10.977/2022 Anexo I）；标题 CARTEIRA (NACIONAL) DE IDENTIDADE；抬头 REPÚBLICA FEDERATIVA DO BRASIL / GOVERNO FEDERAL。
 字段：
