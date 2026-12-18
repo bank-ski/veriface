@@ -31,7 +31,7 @@ var (
 	// 首字母 N 被读成 H（"Home/ Nam"，Goiás 双语版式高频变体）也算。
 	reNomeLabel = regexp.MustCompile(`^[NH]OME`)
 	// 支持「DATA NASC. NATURALIDADE」缩写版式，但「C.NASC ...」无 DATA 前缀不命中。
-	reNascLabel   = regexp.MustCompile(`(?:NASCIMENTO\b|DATA\s+(?:D[EO]\s+)?NASC(?:\.|\b))`)
+	reNascLabel   = regexp.MustCompile(`(?:NASC[A-Z]{0,12}\b|DATA\s+(?:D[EO]\s+)?NASC(?:\.|\b))`)
 	reIssueLabel  = regexp.MustCompile(`(?:DATA\s+D[AE]\s+)?(?:EXPEDICAO|EMISSAO)\b`)
 	reExpiryLabel = regexp.MustCompile(`(?:DATA\s+D[AE]\s+)?VALIDADE\b`)
 	reRgLabel     = regexp.MustCompile(`^(?:RE?GISTRO[ \t]*GERAL|R\.?G\.|RG[ \t]+)`)
@@ -352,21 +352,9 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 		rgCands = append(rgCands, parseRgNumber(v)...)
 	}
 	if len(rgCands) == 0 && kind == TypeRG {
-		// OCR 把两栏标签拆成「REGISTRO DATA DE」/「GERAL 12.345.678-9 …」：
-		// 相邻两行拼回 REGISTRO GERAL 值再按原规则解析。
-		for i, line := range text {
-			if !strings.HasPrefix(line, "REGISTRO") {
-				continue
-			}
-			for off := 1; off <= 2 && i+off < len(text); off++ {
-				nxt := text[i+off]
-				if !strings.HasPrefix(nxt, "GERAL") {
-					continue
-				}
-				rest := strings.TrimSpace(strings.TrimPrefix(nxt, "GERAL"))
-				rgCands = append(rgCands, parseRgNumber(rest)...)
-			}
-		}
+		// 标签读坏/拆行：REGISTRO/GERAL（含 GISTRO/GEAL/OGERAL 等 OCR 变体）
+		// 跨行或同行时，取标签后文本再按 RG 形状解析。
+		rgCands = append(rgCands, rgCandidatesFromFuzzyLabels(text)...)
 	}
 	rg, err := unique(rgCands)
 	recordErr(err)
@@ -396,6 +384,15 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 					compact += strings.ToUpper(check)
 				}
 				shapeCands = append(shapeCands, compact)
+			}
+		}
+		if len(shapeCands) == 0 {
+			// 旧州/州版式 7+1 位 RG（如 "1234567-8"），与 CEP/CPF 形状不冲突。
+			reOldShape := regexp.MustCompile(`\b(\d{7})-(\d)\b`)
+			for _, line := range text {
+				for _, m := range reOldShape.FindAllStringSubmatch(line, -1) {
+					shapeCands = append(shapeCands, m[1]+m[2])
+				}
 			}
 		}
 		if rgs, err := unique(shapeCands); err == nil && rgs != "" {
@@ -517,6 +514,10 @@ func ExtractIdentitySide(lines []string, kind Type) (IdentitySide, error) {
 				break
 			}
 		}
+	}
+	if side.DateOfBirth == "" {
+		// 出生日期标签读坏/与自然籍贯共排：从 NATURALIDADE 同行或下一行取值。
+		side.DateOfBirth = naturalidadeDateFallback(text)
 	}
 	// 标签层提取仅在拿到值时覆盖：LOCAL 共排回收的签发日期（place 截断
 	// 尾段）不得被空结果冲掉（实测 CIN/74）。
@@ -1140,4 +1141,117 @@ func reverseSplit(s, sep string) []string {
 		parts[i], parts[j] = parts[j], parts[i]
 	}
 	return parts
+}
+
+// naturalidadeDateFallback 出生日期标签被 OCR 读坏/与 NATURALIDADE 共排时的兜底：
+// 在含 NATURALIDADE（及 OCR 近似）的行本身或下一两行内找第一个合法日期。
+func naturalidadeDateFallback(text []string) string {
+	reNat := regexp.MustCompile(`NATURALIDA(?:DE|GE|D)?\b|NATURALIDA|NATURA\b`)
+	for i, line := range text {
+		if !reNat.MatchString(line) {
+			continue
+		}
+		if d := ParseDate(line); d != "" {
+			return d
+		}
+		for off := 1; off <= 2 && i+off < len(text); off++ {
+			next := text[i+off]
+			if next == "" {
+				continue
+			}
+			if strings.Contains(next, "EXPEDICAO") || strings.Contains(next, "EMISSAO") ||
+				strings.Contains(next, "VALIDADE") {
+				break
+			}
+			if d := ParseDate(next); d != "" {
+				return d
+			}
+			if reNextLabel.MatchString(next) && !strings.Contains(next, "NASC") {
+				break
+			}
+		}
+	}
+	return ""
+}
+
+var reRgBodyAny = regexp.MustCompile(`[A-Z]{0,3}[\s.,-]*\d[\d.,\s-]{3,18}[\dX]`)
+
+// parseRgFromText 在含标签残词/日期的文本里定位 RG 形状数字并按 parseRgNumber 解析。
+func parseRgFromText(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	if r := parseRgNumber(s); len(r) > 0 {
+		return r
+	}
+	if m := reRgBodyAny.FindString(s); m != "" {
+		if r := parseRgNumber(m); len(r) > 0 {
+			return r
+		}
+	}
+	return nil
+}
+
+func lastMarker(s string, markers []string) (int, int) {
+	bestIdx, bestLen := -1, 0
+	for _, m := range markers {
+		if i := strings.LastIndex(s, m); i > bestIdx || (i == bestIdx && len(m) > bestLen) {
+			bestIdx, bestLen = i, len(m)
+		}
+	}
+	return bestIdx, bestLen
+}
+
+// rgCandidatesFromFuzzyLabels 兼容 OCR 标签变体：REGISTRO/GERAL 拆行、
+// GISTRO/GEAL/OGERAL 等读坏形式；仅在标签行附近提取，避免误取其它数字。
+func rgCandidatesFromFuzzyLabels(text []string) []string {
+	isGeral := func(s string) bool { return strings.Contains(s, "GERAL") || strings.Contains(s, "GEAL") }
+	isReg := func(s string) bool {
+		return strings.Contains(s, "REGISTRO") || strings.Contains(s, "GISTRO") || strings.Contains(s, "REGISTR")
+	}
+	var out []string
+	for i, line := range text {
+		if strings.Contains(line, "REGISTRO CIVIL") && !isGeral(line) {
+			continue
+		}
+		combined := line
+		if i+1 < len(text) && (isReg(line) || isReg(text[i+1])) && (isGeral(line) || isGeral(text[i+1])) {
+			combined = line + " " + text[i+1]
+		}
+		if !isGeral(combined) {
+			continue
+		}
+		var sources []string
+		if idx, n := lastMarker(combined, []string{"GERAL", "GEAL"}); idx >= 0 {
+			sources = append(sources, combined[idx+n:])
+		}
+		if idx, n := lastMarker(combined, []string{"REGISTRO", "GISTRO", "REGISTR"}); idx >= 0 {
+			sources = append(sources, combined[idx+n:])
+		}
+		found := false
+		for _, src := range sources {
+			if r := parseRgFromText(src); len(r) > 0 {
+				out = append(out, r...)
+				found = true
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		// 标签行后 1–2 行取数值（值被拆到下一行，如 GERAL EXPEDIÇÃO → 下一行号）。
+		nextStart := i + 1
+		for off := 0; off < 2 && nextStart+off < len(text); off++ {
+			next := text[nextStart+off]
+			if r := parseRgFromText(next); len(r) > 0 {
+				out = append(out, r...)
+				break
+			}
+			if reNextLabel.MatchString(next) && !isGeral(next) {
+				break
+			}
+		}
+	}
+	return out
 }

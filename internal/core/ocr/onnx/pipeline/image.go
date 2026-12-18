@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
+	"math"
 
 	// 解码格式随本包注册：任何 import pipeline 的入口（ocr-server / ocr-lab 等）
 	// 不再依赖顶层 ocr 包或传递依赖是否恰好被引入。格式集合须与
@@ -275,4 +276,32 @@ func topBoxesByArea(boxes []TextBox, n int) []TextBox {
 		sorted = sorted[:n]
 	}
 	return sorted
+}
+
+// RotateArbitrary 按顺时针角度（度）旋转图像并扩展画布，空白处填证件底色。
+func RotateArbitrary(src *image.NRGBA, deg float64) *image.NRGBA {
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	if w == 0 || h == 0 || deg == 0 {
+		return src
+	}
+	rad := deg * math.Pi / 180
+	cos, sin := math.Cos(rad), math.Sin(rad)
+	absCos, absSin := math.Abs(cos), math.Abs(sin)
+	nw := int(math.Ceil(float64(w)*absCos + float64(h)*absSin))
+	nh := int(math.Ceil(float64(w)*absSin + float64(h)*absCos))
+	dst := image.NewNRGBA(image.Rect(0, 0, nw, nh))
+	// 逆旋转回源图坐标：dst→src 使用 [-deg]。
+	invCos, invSin := cos, -sin
+	cx, cy := float64(w)/2, float64(h)/2
+	ncx, ncy := float64(nw)/2, float64(nh)/2
+	sw, sh := float64(w), float64(h)
+	for y := 0; y < nh; y++ {
+		for x := 0; x < nw; x++ {
+			dx, dy := float64(x)-ncx, float64(y)-ncy
+			sx := dx*invCos - dy*invSin + cx
+			sy := dx*invSin + dy*invCos + cy
+			dst.SetNRGBA(x, y, sampleBilinear(src, sx-0.5, sy-0.5, sw, sh))
+		}
+	}
+	return dst
 }

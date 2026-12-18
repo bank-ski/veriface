@@ -218,24 +218,44 @@ func allSame(s string) bool {
 // 从 "05/05/2000" 开始仍应命中；月份额外兼容 OCR 把 OUT 读成 00T。
 var reDate = regexp.MustCompile(`(\d{1,2})[/.\-\s]+(00T|\d{1,2}|JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)[/.\-\s]+(\d{4})\b`)
 
+// reDateLoose 容忍 OCR 把日期数字读成相近字母（如 2Q24、IS/08/2024）。
+var reDateLoose = regexp.MustCompile(`([0-9OQDILSBZ]{1,2})[/.\-\s]+([0-9OQDILSBZ]{1,2})[/.\-\s]+([0-9OQDILSBZ]{4})\b`)
+
 var monthNames = map[string]int{"JAN": 1, "FEV": 2, "MAR": 3, "ABR": 4, "MAI": 5,
 	"JUN": 6, "JUL": 7, "AGO": 8, "SET": 9, "OUT": 10, "NOV": 11, "DEZ": 12, "00T": 10}
 
-// ParseDate 支持 dd/mm/yyyy、月份缩写（JAN..DEZ）与多分隔符，返回 ISO 日期；
-// 非法日期（如 31/02）返回空。
-func ParseDate(value string) string {
-	m := reDate.FindStringSubmatch(value)
-	if m == nil {
-		return ""
+// ocrDateDigits 仅用于日期数字 token：修复常见 OCR 字母数字混淆。
+func ocrDateDigits(s string) string {
+	var b strings.Builder
+	for _, c := range s {
+		switch c {
+		case 'O', 'Q', 'D':
+			c = '0'
+		case 'I', 'L':
+			c = '1'
+		case 'Z':
+			c = '2'
+		case 'S':
+			c = '5'
+		case 'B':
+			c = '8'
+		case 'G':
+			c = '6'
+		}
+		b.WriteRune(c)
 	}
+	return b.String()
+}
+
+func parseDateMatch(dayRaw, monthRaw, yearRaw string) string {
 	month := 0
-	if v, ok := monthNames[m[2]]; ok {
+	if v, ok := monthNames[monthRaw]; ok {
 		month = v
-	} else if d := onlyDigits(m[2]); d != "" {
+	} else if d := onlyDigits(monthRaw); d != "" {
 		month, _ = strconv.Atoi(d)
 	}
-	day, _ := strconv.Atoi(m[1])
-	year, _ := strconv.Atoi(m[3])
+	day, _ := strconv.Atoi(dayRaw)
+	year, _ := strconv.Atoi(yearRaw)
 	if month < 1 || month > 12 || day < 1 || day > 31 || year < 1850 {
 		return ""
 	}
@@ -244,6 +264,20 @@ func ParseDate(value string) string {
 		return ""
 	}
 	return fmt.Sprintf("%04d-%02d-%02d", year, month, day)
+}
+
+// ParseDate 支持 dd/mm/yyyy、月份缩写（JAN..DEZ）与多分隔符，返回 ISO 日期；
+// OCR 把数字误读成相近字母时按日期位修复；非法日期（如 31/02）返回空。
+func ParseDate(value string) string {
+	if m := reDate.FindStringSubmatch(value); m != nil {
+		if d := parseDateMatch(m[1], m[2], m[3]); d != "" {
+			return d
+		}
+	}
+	if m := reDateLoose.FindStringSubmatch(value); m != nil {
+		return parseDateMatch(ocrDateDigits(m[1]), ocrDateDigits(m[2]), ocrDateDigits(m[3]))
+	}
+	return ""
 }
 
 // RepairOcrNameDigits OCR 常把圆形大写字母读成数字（JOÃO→J0AO、SILVA→S5LVA）：

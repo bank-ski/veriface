@@ -105,6 +105,8 @@ go build -o bin/ocr-demo ./cmd/demo
 
 > `scripts/start_ocr_server.sh` 默认 `LISTEN=127.0.0.1:18499`、`OCR_ENGINE=onnx`，需要 `ORT_LIB_PATH` 与 `models/ppocr`；`OCR_ENGINE=stub` 回到协议桩。`-ocr-url` 仅用于 `/health` 诊断/回滚，不参与识别。
 
+ONNX 引擎预处理与鲁棒性：doc-ori 高置信时直接判向，低置信（常见于 12°–30° 倾斜）先按检测框长边摆正文本行再由 doc-ori 确认 0/180；检测后对 ≥6° 倾斜自动回正；核心字段缺失且质量门异常（模糊/过暗/过曝/高光/低分辨率）时以增强图（2× 放大、自动对比度、自适应锐化）重跑并合并空字段，正常清晰证件不进入增强路径。弱版式字段提取补齐 OCR 日期字母混淆/无分隔日期、CNH 合并列与裸登记号/姓名兜底、RG 模糊标签与 7+1 位号码形状兜底。
+
 相关环境变量：`OCR_ENGINE`（`onnx`/`stub`）、`OCR_MODELS`、`OCR_REC`、`OCR_DICT`、`ORT_LIB_PATH`；也可直接使用 `-ocr-engine`、`-ocr-models`、`-ocr-rec`、`-ocr-dict` 参数。
 
 ## 4. 人脸核验与静默活体服务

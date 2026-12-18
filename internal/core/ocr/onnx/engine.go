@@ -84,34 +84,133 @@ func (e *Engine) Recognize(front, back []byte, schemaFields []string) (Result, e
 		return Result{}, err
 	}
 
-	frontRows := sides[0].fieldRows
-	var backRows []string
-	if len(sides) > 1 {
-		backRows = sides[1].fieldRows
-	}
-
 	// generic 只请求 name/cpf 时 schema 里没有 passport_number；若图中出现
 	// TD3 机读区，仍按护照解析，保证姓名可回填（输出键集仍服从 schema）。
 	if declared == "" && hasPassportMRZ(sides) {
 		declared = "passport"
 	}
 
-	fields := map[string]string{}
-	docType := ""
-	if declared == "passport" {
-		fields, docType = passportFields(sides)
-	} else {
-		panel, extracted := recipe.Extract(frontRows, backRows, declared)
-		fields = extracted
-		if v, ok := panel["documentType"].(string); ok {
-			docType = v
+	fields, docType := extractFields(sides, declared, recipe)
+	text := fullText(sides)
+
+	// 质量差或核心字段不完整时，用增强图（放大/自动对比度/锐化）重跑一次
+	// 流水线并合并空字段；正常清晰证件不进入该路径，不增加常态耗时。
+	if shouldEnhanceRetry(sides, docType, fields) {
+		retrySides := enhanceSides(sides)
+		if err := e.readSides(retrySides, declared, recipe); err == nil {
+			rFields, rDoc := extractFields(retrySides, declared, recipe)
+			fields, docType, text = mergeRetry(fields, docType, text, rFields, rDoc, fullText(retrySides))
 		}
 	}
 	return Result{
 		DocumentType: docType,
 		Fields:       fields,
-		Text:         fullText(sides),
+		Text:         text,
 	}, nil
+}
+
+// extractFields 按已路由的类型/配方从双面行提取字段。
+func extractFields(sides []*side, declared string, recipe scheme.Scheme) (map[string]string, string) {
+	if declared == "passport" {
+		return passportFields(sides)
+	}
+	frontRows := sides[0].fieldRows
+	var backRows []string
+	if len(sides) > 1 {
+		backRows = sides[1].fieldRows
+	}
+	panel, extracted := recipe.Extract(frontRows, backRows, declared)
+	docType := ""
+	if v, ok := panel["documentType"].(string); ok {
+		docType = v
+	}
+	return extracted, docType
+}
+
+// coreFieldKeys 各目标证件用于判断是否值得增强重试的核心字段。
+func coreFieldKeys(docType string) []string {
+	switch docType {
+	case "br_cnh":
+		return []string{"full_name", "cpf", "document_number", "date_of_birth", "expiry_date"}
+	case "br_rg":
+		return []string{"full_name", "rg", "date_of_birth"}
+	case "br_cin":
+		return []string{"full_name", "cpf", "date_of_birth"}
+	case "passport":
+		return []string{"full_name", "passport_number", "expiry_date"}
+	}
+	return nil
+}
+
+func shouldEnhanceRetry(sides []*side, docType string, fields map[string]string) bool {
+	keys := coreFieldKeys(docType)
+	if len(keys) == 0 {
+		return false
+	}
+	complete := true
+	for _, k := range keys {
+		if strings.TrimSpace(fields[k]) == "" {
+			complete = false
+			break
+		}
+	}
+	if complete {
+		return false // 核心字段完整，不做增强重试
+	}
+	// 仅当核心字段缺失且图像质量确实异常时才重试，避免清晰弱版式样本白跑。
+	for _, sd := range sides {
+		q, _ := pipeline.QualityGate(sd.oriented)
+		if len(q.Fails) > 0 || len(q.Warns) > 0 ||
+			q.MeanLuma < 80 || q.MeanLuma > 200 || q.BlurVar < 120 {
+			return true
+		}
+	}
+	return false
+}
+
+func enhanceSides(sides []*side) []*side {
+	out := make([]*side, len(sides))
+	for i, sd := range sides {
+		q, _ := pipeline.QualityGate(sd.oriented)
+		img := pipeline.EnhanceForOCR(sd.oriented, q)
+		out[i] = &side{raw: sd.raw, orig: img, oriented: img, orient: sd.orient}
+	}
+	return out
+}
+
+func countFields(fields map[string]string) int {
+	n := 0
+	for _, v := range fields {
+		if strings.TrimSpace(v) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// mergeRetry 取字段更完整的一轮为主，另一轮补齐空字段。
+func mergeRetry(f1 map[string]string, d1, t1 string, f2 map[string]string, d2, t2 string) (map[string]string, string, string) {
+	base, extra := f1, f2
+	baseDoc, extraDoc := d1, d2
+	text := t1
+	if countFields(f2) > countFields(f1) {
+		base, extra = f2, f1
+		baseDoc, extraDoc = d2, d1
+		text = t2
+	}
+	out := make(map[string]string, len(base)+len(extra))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range extra {
+		if strings.TrimSpace(out[k]) == "" && strings.TrimSpace(v) != "" {
+			out[k] = v
+		}
+	}
+	if baseDoc == "" && extraDoc != "" {
+		baseDoc = extraDoc
+	}
+	return out, baseDoc, text
 }
 
 // orientSides 两面各判一次；若一面可信、另一面不确定，则用可信面的角度
@@ -150,6 +249,30 @@ func (e *Engine) orientOne(sd *side, prior *int) error {
 	if e.Models.DocOri != nil {
 		docOri = e.Models.DocOri
 	}
+	// 高置信时直接采用 doc-ori 的 90° 步进角；低置信（常见于 ±12–30° 大角度
+	// 倾斜）先按检测框长边把文本行转水平，再用 doc-ori 只做 0/180 判向，
+	// 避免 doc-ori 在倾斜图上直接误判 90/270 或 fail-closed 留原方向。
+	if docOri != nil && e.Models.Det != nil {
+		if angle, probs, err := pipeline.DocOriScores(docOri, sd.orig); err == nil {
+			conf := probs[angle/90]
+			if conf >= 0.85 || (angle == 0 && conf >= 0.50) {
+				sd.oriented, sd.orient = applyOrientation(sd.orig, angle, probs, "doc-ori")
+				return nil
+			}
+			if boxes, derr := pipeline.Detect(e.Models.Det, sd.orig, pipeline.DefaultDetOptions()); derr == nil {
+				if deg, conf := pipeline.EstimateLineAngle(boxes); conf >= 0.40 && absFloat(deg) <= 88 {
+					leveled := sd.orig
+					if absFloat(deg) > 1.5 {
+						leveled = rotateByDeg(sd.orig, -deg)
+					}
+					if a2, p2, err2 := pipeline.DocOriScores(docOri, leveled); err2 == nil && p2[a2/90] >= 0.55 {
+						sd.oriented, sd.orient = applyOrientation(leveled, a2, p2, "doc-ori-deskew")
+						return nil
+					}
+				}
+			}
+		}
+	}
 	final, info, err := pipeline.Orient(sd.orig, docOri, prior)
 	if err != nil {
 		return fmt.Errorf("方向归一: %w", err)
@@ -158,9 +281,38 @@ func (e *Engine) orientOne(sd *side, prior *int) error {
 	return nil
 }
 
+func applyOrientation(img *image.NRGBA, angle int, probs [4]float64, decidedBy string) (*image.NRGBA, pipeline.OrientationResult) {
+	res := pipeline.OrientationResult{
+		Conf0: probs[0], Conf90: probs[1], Conf180: probs[2], Conf270: probs[3],
+		Label: angle, Rotated: angle != 0, DecidedBy: decidedBy, DocOriConf: probs[angle/90],
+	}
+	final := img
+	switch angle {
+	case 90:
+		final = pipeline.Rotate90CW(img)
+	case 180:
+		final = pipeline.Rotate180(img)
+	case 270:
+		final = pipeline.Rotate270CW(img)
+	}
+	return final, res
+}
+
+func rotateByDeg(img *image.NRGBA, deg float64) *image.NRGBA {
+	switch {
+	case absFloat(deg-90) < 1.0:
+		return pipeline.Rotate90CW(img)
+	case absFloat(deg+90) < 1.0:
+		return pipeline.Rotate270CW(img)
+	case absFloat(deg-180) < 1.0:
+		return pipeline.Rotate180(img)
+	}
+	return pipeline.RotateArbitrary(img, deg)
+}
+
 func (e *Engine) readSides(sides []*side, declared string, recipe scheme.Scheme) error {
 	for _, sd := range sides {
-		boxes, err := pipeline.Detect(e.Models.Det, sd.oriented, pipeline.DefaultDetOptions())
+		boxes, err := e.detectAndDeskew(sd)
 		if err != nil {
 			return fmt.Errorf("文本检测: %w", err)
 		}
@@ -179,6 +331,38 @@ func (e *Engine) readSides(sides []*side, declared string, recipe scheme.Scheme)
 		sd.fieldRows = append(recipe.AnchorRows(sd.rows, declared), sd.mrz...)
 	}
 	return nil
+}
+
+// detectAndDeskew 检测文本框；若整页存在明显小角度倾斜（±4°–35°），按
+// 检测框长边中位角旋转图像并重新检测，修正大角度/斜拍导致的漏检与错行。
+func (e *Engine) detectAndDeskew(sd *side) ([]pipeline.TextBox, error) {
+	boxes, err := pipeline.Detect(e.Models.Det, sd.oriented, pipeline.DefaultDetOptions())
+	if err != nil {
+		return nil, err
+	}
+	skew := pipeline.EstimateSkew(boxes)
+	if skew >= 6 || skew <= -6 {
+		if skew > 35 || skew < -35 {
+			return boxes, nil
+		}
+		rotated := pipeline.RotateArbitrary(sd.oriented, -skew)
+		rboxes, rerr := pipeline.Detect(e.Models.Det, rotated, pipeline.DefaultDetOptions())
+		if rerr == nil && len(rboxes) > 0 {
+			rskew := pipeline.EstimateSkew(rboxes)
+			if (rskew < 0 && -rskew < absFloat(skew)) || (rskew >= 0 && rskew < absFloat(skew)) {
+				sd.oriented = rotated
+				boxes = rboxes
+			}
+		}
+	}
+	return boxes, nil
+}
+
+func absFloat(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // declaredFromSchema 从 json_schema 字段集推断证件类型；通用 name/cpf

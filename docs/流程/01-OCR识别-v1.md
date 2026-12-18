@@ -168,23 +168,44 @@ sequenceDiagram
 
 口径：OCR 层不因版式未知返回拒绝结果或错误；目标版式检查版式命中、`document_type` 和核心字段完整度；巴西非目标版式检查字段为空；非巴西证件检查仅识别姓名、其他字段为空。`br_rg_2018` 目录无真实分层样本时，用“旧规则会命中 2018 的真实样本”做不误路由审计。
 
+#### ONNX 引擎预处理与鲁棒性（2026-12-18 优化）
+
+- 方向归一：doc-ori 置信 ≥0.85（或方向 0 且置信 ≥0.50）直接按 90° 步进旋转；低置信时（常见于 ±12°–30° 倾斜）先由检测框长边角度把文本行摆正，再用 doc-ori 判定 0°/180°，避免大角度倾斜下误判 90°/270° 或 fail-closed 留原方向；
+- 倾斜摆正：检测后若文本行中位角 ≥6°（±6°–40°）按角度旋转并重新检测，修正斜拍导致的错行/漏检；
+- 质量增强重试：仅当目标证件核心字段缺失且质量门异常（`QualityGate` 任一 Fails/Warns：Laplacian 方差 <60 模糊、亮度均值 <50 或 >215、高光占比 >3%、短边 <480；或 BlurVar<120、亮度均值 <80/>200）时，对图像做低分辨率 2× 放大、1%–99% 自动对比度与自适应非锐化掩模（模糊越重 sigma/amount 越大）后重跑流水线并合并空字段；清晰证件不进入重试，常态耗时不变；
+- 弱版式字段兜底：日期 OCR 字母数字混淆修复与 8 位无分隔日期解析；CNH 标签 OCR 变体（EMISSAO/VALIDADE 等）与合并列/裸登记号/姓名兜底、CPF 同行日期兜底；RG 模糊 REGISTRO GERAL 标签、自然籍贯出生日期兜底与 7+1 位旧州号码形状兜底。
+
+本地 10 份跨版式基线样本（CIN/CNH 编号/CNH 旧版/RG 旧州/SP 1983 各 2 份）变换评测，指标为核心字段完整数（满分 10）：
+
+| 变换 | 优化前 | 优化后 | 说明 |
+| --- | ---: | ---: | --- |
+| 原图基线 | 10 | 10 | 引擎 document_type 均命中 |
+| 旋转 90°/180°/270° | 10/10/10 | 10/10/10 | doc-ori 步进判向 |
+| 倾斜 ±12° / ±25° | 9/7/3/5 | 10/10/10/10 | 方向回退 + 检测框倾斜摆正 |
+| 低对比度（×0.35） | 9 | 10 | 自动对比度 + 锐化 |
+| 偏暗（×0.45）/ 偏亮（×1.35） | 9/10 | 10/10 | 自动对比度 |
+| 反光高光（局部过曝） | 8 | 8 | 高光中心文字被截断不可恢复；未遮挡字段保留 |
+| 低分辨率（半尺寸） | 8 | 10 | 2× 放大重试 |
+| JPEG 质量 20 | 7 | 9 | 重压缩伪影下仍缺个别字段 |
+| 高斯模糊 σ=2 / σ=4 | 7 / 3 | 8 / 3 | 轻微模糊可恢复，严重模糊细节丢失无法恢复 |
+
 本次本地重新分类数据抽样结果（2026-12-18，共 107 份，全部解码/引擎调用 0 错误、0 不可读）：
 
 | 版式 / 类别 | 样本数 | DetectLayout 命中 | 引擎 document_type 命中 | BrazilScheme document_type 命中 | 引擎核心字段完整 | BrazilScheme 核心字段完整 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `br_cin_2022` | 11 | 11 | 11 | 11 | 11 | 11 |
-| `br_rg_sp_1983` | 10 | 9 | 10 | 10 | 7 | 7 |
+| `br_rg_sp_1983` | 10 | 9 | 10 | 10 | 9 | 9 |
 | `br_rg_2018` | 0 | - | - | - | - | - |
-| `br_rg_legacy`（26 州各 1 份） | 26 | 25 | 26 | 26 | 15 | 15 |
-| `br_cnh_2025`（目录 `br_cnh_numbered`） | 10 | 6 | 10 | 10 | 4 | 2 |
-| `br_cnh_legacy`（含 denatran 子型） | 10 | 8 | 10 | 10 | 1 | 0 |
+| `br_rg_legacy`（26 州各 1 份） | 26 | 25 | 26 | 26 | 23 | 23 |
+| `br_cnh_2025`（目录 `br_cnh_numbered`） | 10 | 6 | 10 | 10 | 10 | 10 |
+| `br_cnh_legacy`（含 denatran 子型） | 10 | 8 | 10 | 10 | 8 | 8 |
 | 巴西非目标：`br_rnm` / `br_ctps` / 职业卡 / 职能卡 | 20 / 16 / 2 / 1 | - | 全部 `document_type` 为空、字段为空 | 同左 | - | - |
 | 非巴西证件：`foreign_passport` | 1 | - | `document_type` 为空、仅姓名 | 同左 | - | - |
 
 补充说明：
 
 - `br_rg_2018` 在 3110 份重新分类样本中实际样本数为 0；真实抽样中有 6 份会命中旧版宽松规则（`FATOR RH + CPF` 且无 `INSTITUTO DE IDENTIFICACAO`）：分别实际为 `br_cin_2022` 1 份、`br_rg_sp_1983` 1 份、`br_rg_legacy` 4 份；新 `DetectLayout` 将其路由到 `br_rg_2018` 的数量为 0。
-- `br_cnh_2025` 与 `br_cnh_legacy` 的版式判定差异主要来自 OCR 对 4a/4b/4c/4d 编号栏位识别不稳定及分类清单中的边界样本，引擎 `document_type` 均为 `br_cnh`；旧版 CNH 核心字段完整率偏低，仍依赖后续字段解析增强。
+- 弱版式优化后目标版式核心字段完整由 38/67 提升到 61/67：`br_cnh_2025` 4→10、`br_cnh_legacy` 1→8、`br_rg_legacy` 15→23、`br_rg_sp_1983` 7→9、`br_cin_2022` 保持 11/11；剩余 6 份失败为严重模糊/标签与日期大面积缺失（CNH-2292、CNH-89、RG-1035、RG-1073、RG-1206、RG-466）。`br_cnh_2025` 与 `br_cnh_legacy` 的 DetectLayout 差异仍主要来自 4a/4b/4c/4d 编号栏位边界样本，引擎 `document_type` 均为 `br_cnh`。
 - 复现命令：
 
 ```bash
@@ -204,7 +225,9 @@ ORT_LIB_PATH=/path/to/onnxruntime \
 | 提示词、别名、预设、多图指令 | `internal/core/ocr/llm/prompts.go`、`internal/core/ocr/llm/prompts/*.txt` |
 | OpenAI 兼容请求与 `json_schema` | `internal/core/ocr/llm/client.go` |
 | JSON 解析、CPF/RG 校验与 CNH CPF 恢复 | `internal/core/ocr/llm/fields.go` |
-| 方向归一（doc-ori 判向、旋转与跨面先验） | `internal/core/ocr/direction/`、`internal/core/ocr/onnx/pipeline/orient.go` |
+| 方向归一（doc-ori 判向、旋转与跨面先验） | `internal/core/ocr/direction/`、`internal/core/ocr/onnx/pipeline/orient.go`、`internal/core/ocr/onnx/engine.go` |
+| 倾斜估计、摆正与增强重试 | `internal/core/ocr/onnx/pipeline/skew.go`、`internal/core/ocr/onnx/pipeline/enhance.go`、`internal/core/ocr/onnx/engine.go` |
+| 巴西弱版式字段兜底 | `internal/core/ocr/onnx/brazil/brazil.go`、`cnh.go`、`identity.go` |
 | OCR 前置门禁（防伪 + 可选方向归一） | `internal/core/ocr/precheck/`、`internal/core/ocr/fraud/fraud.go` |
 | 版式文本检测 | `internal/core/ocr/layout.go` |
 | 真实版式分层回归评测 | `cmd/layout-eval/main.go` |
@@ -217,7 +240,7 @@ ORT_LIB_PATH=/path/to/onnxruntime \
 
 - `generic` 固定请求 `name`/`cpf`，不抽取有效期与其他版式字段；护照姓名可由 ONNX 从 TD3 机读区回填，但护照号/有效期仍需切换 `OCR_PROMPT_MODE=layout`；非巴西 `national_id`/`cn_resident_id` 在 schema 含 `document_number`/`expiry_date` 时走 ONNX 通用配方（MRZ/标签），适配器不做按类型路由；
 - `multi` 模式固定合并正反面，单次输入 token 更多，CPU 推理耗时高；
-- 方向归一依赖 `doc_ori.onnx`（`-ocr-models` / `OCR_MODEL_DIR`，默认 `models/ppocr`）：模型缺失、解码失败或置信 <0.60 时 fail closed 按 0° 原图继续，不做旋转猜测；
+- 方向归一依赖 `doc_ori.onnx`（`-ocr-models` / `OCR_MODEL_DIR`，默认 `models/ppocr`）：模型缺失或解码失败时按 0° 原图继续；ONNX 引擎在 doc-ori 低置信时用检测框长边角摆正文本行后再判 0°/180°，大角度倾斜下与原 fail-closed 相比更稳；大模型链路仍按置信 <0.60 失败关闭；
 - 前置防伪任一检查项 `warn`/`fail` 即视为未通过并阻断 OCR（不调用大模型）；`udpay` 防伪在归档重编码前对原始上传图执行，文件/纹理信号不受归档 JPEG 影响；
 - 提示词对齐：五个任务指令与官方 Recognition guide 一致；通用 KIE 使用官方英文模板，证件事务字段规则按请求字段动态追加（未命中字段的提示词与官方模板逐字一致）；巴西版式提示词为项目扩展，调整后用 layout-eval 与真实分层样本回归；`face-server /ocr` 的文本/表格等模式按官方单区域指令处理整图，整页解析官方推荐先做布局裁剪；
-- 1.3B 模型在低质量、反光或分布外版式上仍可能发生相邻字段错填。
+- 1.3B 模型在低质量、反光或分布外版式上仍可能发生相邻字段错填；ONNX 引擎对反光饱和区（像素被截断）与严重高斯模糊（σ≥4）无法恢复被遮挡/丢失的文字，只能保留其余字段。
