@@ -22,6 +22,7 @@ import (
 	"veriface/internal/adapter/udpay"
 	"veriface/internal/core/face"
 	"veriface/internal/core/ocr"
+	ocrengine "veriface/internal/core/ocr/engine"
 )
 
 // 构建时由 -ldflags -X 注入；/health/live 与启动日志会带上，便于确认线上版本。
@@ -217,15 +218,29 @@ func serve(addr string, handler http.Handler) error {
 	return nil
 }
 
-// buildEngine 只装配项目内的 CoreEngine：ONNX 人脸 + MiniCPM-OCR。
+// buildEngine 只装配项目内的 CoreEngine：ONNX 人脸 + MiniCPM-OCR；
+// doc-ori 方向分类模型用于 OCR 前置方向归一，缺失时告警并降级为不旋转。
 func buildEngine(cfg udpay.Config) (udpay.Engine, func(), error) {
 	faceEngine, err := face.New(face.DefaultConfig(cfg.FaceModelDir))
 	if err != nil {
 		return nil, nil, err
 	}
+	orient := ocr.NewOrientationNormalizer(nil)
+	closers := []func(){faceEngine.Close}
+	if runner, derr := ocrengine.OpenDocOri(cfg.OCRModelDir); derr != nil {
+		slog.Warn("文档方向模型未加载，OCR 方向归一降级为不旋转",
+			"dir", cfg.OCRModelDir, "err", derr)
+	} else {
+		orient = ocr.NewOrientationNormalizer(runner)
+		closers = append(closers, runner.Close)
+	}
 	// 模型别名固定为 MiniCPM OCR 服务启动时的 --alias（core/ocr 默认 minicpm-ocr）。
 	ocrClient := ocr.New(ocr.Config{BaseURL: cfg.OCRBaseURL, Timeout: 5 * time.Minute})
-	engine := &udpay.CoreEngine{Face: faceEngine, OCR: ocrClient,
+	engine := &udpay.CoreEngine{Face: faceEngine, OCR: ocrClient, Orient: orient,
 		ImageMode: cfg.OCRImageMode, PromptMode: cfg.OCRPromptMode}
-	return engine, faceEngine.Close, nil
+	return engine, func() {
+		for _, closeFn := range closers {
+			closeFn()
+		}
+	}, nil
 }

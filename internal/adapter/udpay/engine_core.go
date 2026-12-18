@@ -17,6 +17,9 @@ import (
 type CoreEngine struct {
 	Face *face.Engine
 	OCR  *ocr.Client
+	// Orient 用专用文档方向分类模型（doc-ori）做 OCR 前置方向归一；
+	// 为空或模型缺失时不旋转（fail closed）。
+	Orient *ocr.OrientationNormalizer
 
 	// ImageMode 控制 OCR 图片组织：multi（默认）正反面一次请求，single 保持
 	// 正面优先、缺字段再补背面。PromptMode 控制提示词：generic（默认）仅用
@@ -77,12 +80,11 @@ const coreKIEMaxTokens = 1024
 
 // coreExtraction 是 CoreEngine 内部共用的字段读取结果。
 type coreExtraction struct {
-	fullName   string
-	docNumber  string
-	cpf        string
-	validUntil string
-	isExpired  bool
-	truncated  bool // finish_reason=length：JSON 可能不完整，按不可读处理
+	fullName  string
+	docNumber string
+	cpf       string
+	isExpired bool
+	truncated bool // finish_reason=length：JSON 可能不完整，按不可读处理
 }
 
 // readFields 以 MiniCPM-OCR 原生的 KIE 提示词交互：一张图 + 官方字段抽取指令，
@@ -154,21 +156,22 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 			out.cpf = cpf
 		}
 	}
-	out.validUntil = coreField(parsed, "valid_until", "expiry_date", "expiry")
-	out.isExpired = coreExpired(out.validUntil)
+	out.isExpired = coreExpired(coreField(parsed, "valid_until", "expiry_date", "expiry"))
 	return out
 }
 
 // ExtractDocument 读取证件字段与人像嵌入。
 func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType string,
 	front []byte, _ string, back []byte, _ string) (*DocumentExtractionOutcome, error) {
+	faceInput := front
+	front, back = e.normalizeSides(front, back)
 	multi := e.imageMode() == "multi" && len(back) > 0
 	var read *coreExtraction
 	var err error
 	if multi {
 		read, err = e.readFieldsMulti(ctx, documentType, front, back)
 	} else {
-		read, err = e.readFieldsOriented(ctx, documentType, front)
+		read, err = e.readFields(ctx, documentType, front)
 	}
 	if err != nil {
 		return nil, err
@@ -182,7 +185,7 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType string,
 	}
 	fullName, docNumber, cpf, isExpired := read.fullName, read.docNumber, read.cpf, read.isExpired
 
-	embedding, _, faceErr := e.Face.Extract(front)
+	embedding, _, faceErr := e.Face.Extract(faceInput)
 	if faceErr != nil || len(embedding) == 0 {
 		code := "IDENTITY_DOCUMENT_NO_FACE"
 		if documentType == "passport" {
@@ -199,54 +202,28 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType string,
 	}, nil
 }
 
-// readFieldsOriented 对竖拍证件做 90/270 度转正重试：第一次结果缺少姓名或
-// CPF 无效时，换方向再读，按字段证据得分采用更强的一份。
-func (e *CoreEngine) readFieldsOriented(ctx context.Context, documentType string, front []byte) (*coreExtraction, error) {
-	read, err := e.readFields(ctx, documentType, front)
-	if err != nil || !ocr.IsPortrait(front) {
-		return read, err
+// normalizeSides 用专用文档方向分类模型（doc-ori）归一正反面：两面各判
+// 一次，低置信面用另一面已判定角度作同向先验；未注入模型时按原图继续。
+func (e *CoreEngine) normalizeSides(front, back []byte) ([]byte, []byte) {
+	if e.Orient == nil {
+		return front, back
 	}
-	evidence := map[string]any{"name": read.fullName, "cpf": read.cpf, "register_number": read.docNumber}
-	if !ocr.NeedsOrientationRetry(documentType, evidence) && !read.isExpired {
-		return read, nil
-	}
-	best, bestScore := read, ocr.KIEScore(documentType, evidence)
-	for _, deg := range []int{90, 270} {
-		rotated, rerr := ocr.RotateImage(front, deg)
-		if rerr != nil {
-			continue
-		}
-		alt, aerr := e.readFields(ctx, documentType, rotated)
-		if aerr != nil || alt.truncated {
-			continue
-		}
-		altEvidence := map[string]any{"name": alt.fullName, "cpf": alt.cpf, "register_number": alt.docNumber}
-		// 0 度那一遍常把有效期读成过去的年份（误判过期）；换方向后的日期
-		// 若有效，保留原方向的姓名/证件号，只修正有效期。
-		if read.isExpired && !alt.isExpired && alt.validUntil != "" &&
-			alt.fullName != "" && ocr.ValidateCPF(alt.cpf) {
-			read.validUntil = alt.validUntil
-			read.isExpired = false
-			best, bestScore = read, ocr.KIEScore(documentType, evidence)
-		}
-		if sc := ocr.KIEScore(documentType, altEvidence); sc > bestScore && sc >= 5 {
-			best, bestScore = alt, sc
-		}
-	}
-	return best, nil
+	f, b := e.Orient.NormalizePair(front, back)
+	return f.Bytes, b.Bytes
 }
 
 // ExtractPreview 只读取字段，不要求证件人像，也不因过期/不可读返回错误；
 // 由 service 层决定是否降级为空字段。
 func (e *CoreEngine) ExtractPreview(ctx context.Context, documentType string,
 	front []byte, _ string, back []byte, _ string) (*DocumentPreviewOutcome, error) {
+	front, back = e.normalizeSides(front, back)
 	multi := e.imageMode() == "multi" && len(back) > 0
 	var read *coreExtraction
 	var err error
 	if multi {
 		read, err = e.readFieldsMulti(ctx, documentType, front, back)
 	} else {
-		read, err = e.readFieldsOriented(ctx, documentType, front)
+		read, err = e.readFields(ctx, documentType, front)
 	}
 	if err != nil {
 		return nil, err

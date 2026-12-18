@@ -19,6 +19,7 @@ type Config struct {
 	EncryptionKey         string // ENCRYPTION_KEY
 	FrontendURL           string // FRONTEND_URL
 	FaceModelDir          string // FACE_MODEL_DIR，默认 models/face
+	OCRModelDir           string // OCR_MODEL_DIR，默认 models/ppocr（doc_ori.onnx 方向分类）
 	OCRBaseURL            string // OCR_BASE_URL，默认 http://127.0.0.1:18499/v1
 	DatabaseURL           string // DATABASE_URL
 	APIKeySecret          string // API_KEY_SECRET：证件号指纹口径
@@ -104,6 +105,7 @@ func LoadConfig() Config {
 		EncryptionKey:              os.Getenv("ENCRYPTION_KEY"),
 		FrontendURL:                envStr("FRONTEND_URL", "http://localhost:8080"),
 		FaceModelDir:               envStr("FACE_MODEL_DIR", "models/face"),
+		OCRModelDir:                envStr("OCR_MODEL_DIR", "models/ppocr"),
 		OCRBaseURL:                 envStr("OCR_BASE_URL", "http://127.0.0.1:18499/v1"),
 		DatabaseURL:                os.Getenv("DATABASE_URL"),
 		APIKeySecret:               os.Getenv("API_KEY_SECRET"),

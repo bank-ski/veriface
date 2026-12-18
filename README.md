@@ -77,7 +77,7 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 
 ### udpay OCR 模式
 
-- `OCR_IMAGE_MODE`：`multi`（默认，正反面单次请求）/ `single`（正面优先 + 竖图 90°/270° 重试 + `br_cin`/`br_rg` 缺字段补背面）；
+- `OCR_IMAGE_MODE`：`multi`（默认，正反面先各用 doc-ori 判向再单次请求）/ `single`（正面优先 + doc-ori 判向 + `br_cin`/`br_rg` 缺字段补背面）；方向模型由 `OCR_MODEL_DIR`（默认 `models/ppocr`）下的 `doc_ori.onnx` 提供，缺失或低置信时按原图继续；
 - `OCR_PROMPT_MODE`：`generic`（默认，固定抽取 `name`/`cpf`，`document_number=cpf`；护照姓名可由 ONNX 从 TD3 机读区回填，护照号/有效期需 `layout`）/ `layout`（完整版式字段）；
 - ONNX 版对 `national_id`/`cn_resident_id` 提供通用证件兜底：schema 含 `document_number`/`expiry_date` 时优先 MRZ、其次标签；与 llama 版互相独立，适配器只切 `OCR_BASE_URL`，不做按证件类型路由；
 - 未知模式值启动失败。
@@ -124,13 +124,13 @@ go build -o bin/a2a-client ./cmd/a2a-client
 ./scripts/start_face.sh         # 默认 127.0.0.1:8092（同时监听 [::1]:8092）
 ```
 
-依赖：`ORT_LIB_PATH`（macOS 默认 `~/Library/Application Support/onnxruntime`，ONNX Runtime 1.32.0）、`models/face/` 下的 3 个 ONNX（启动校验 SHA-256，`-skip-model-check` 可跳过）。构建无需 CGO 与 C 编译器（purego 直接调用原生库）。
+依赖：`ORT_LIB_PATH`（macOS 默认 `~/Library/Application Support/onnxruntime`，ONNX Runtime 1.32.0）、`models/face/` 下的 3 个 ONNX（启动校验 SHA-256，`-skip-model-check` 可跳过）；OCR 方向归一使用 `-ocr-models`（默认 `models/ppocr`）下的 `doc_ori.onnx`，缺失时告警并跳过方向归一。构建无需 CGO 与 C 编译器（purego 直接调用原生库）。
 
 体验页：<http://127.0.0.1:8092/face/>（根路径 `/` 302 跳转）。支持完整核验、证件识别、人脸比对、仅活体四种模式；内置三语提示音（`web/face/audio/{zh,en,pt}/*.wav`，缺失时回退浏览器语音）。
 
 | 端点 | 参数 | 说明 |
 | --- | --- | --- |
-| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 代理 `llama-server`，竖图 KIE 支持 90°/270° 重试，返回 `text`/`fields`/`cpf_valid`/`rotation_degrees` |
+| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再代理 `llama-server`，返回 `text`/`fields`/`cpf_valid`/`rotation_degrees` |
 | `POST /action` | `image`、`action`（`straight`/`turn_left`/`turn_right`/`mouth_open`）、`baseline` | 阈值：正对 `\|yaw\| ≤ 0.15`、左转 `yaw ≤ -0.20`、右转 `yaw ≥ 0.20`、张嘴 `mouth ≥ baseline × 1.08` |
 | `POST /compare` | `a`、`b`、`threshold`（默认 `0.30`） | 两图 SFace 余弦相似度；体验页动作一致性校验传 `0.25` |
 | `POST /verify` | `document`、`probe`（N 张）、`threshold`（默认 `0.35`） | 1:1 人脸比对；无人脸返回 `422 NO_FACE` |
@@ -211,7 +211,7 @@ cmd/
   demo/            ADK 批量 OCR CLI
 internal/
   core/face/       ONNX 人脸核心（YuNet / SFace / MiniFASNetV2）
-  core/ocr/        OCR 核心（提示词 / Chat / 解析 / 方向重试 / 校验）
+  core/ocr/        OCR 核心（提示词 / Chat / 解析 / doc-ori 方向归一 / 校验）
   agent/ocragent/  ADK LLMAgent 封装
   adapter/udpay/   UDPay 自包含适配层（Engine 端口 + CoreEngine）
 third_party/       ONNX Runtime Go 绑定（purego,无 CGO;OrtApi 契约测试守护 ABI 序号）

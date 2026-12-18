@@ -12,7 +12,7 @@
 | 角色 | 说明 |
 | --- | --- |
 | 调用方 | 浏览器工作台（`web/index.html`）、`face-server`、`a2a-server`、`cmd/demo`、`udpay CoreEngine` |
-| 核心库 | `internal/core/ocr`：提示词管理、单/多图 Chat 与 ChatJSON、JSON 解析、方向重试、CPF/RG 校验 |
+| 核心库 | `internal/core/ocr`：提示词管理、单/多图 Chat 与 ChatJSON、JSON 解析、doc-ori 方向归一、CPF/RG 校验 |
 | OCR 后端 | `llama-server`（`:18499`），加载 `MiniCPM-OCR-1_0-Q4_K_M.gguf` + `mmproj-model-f16-4x.gguf` |
 
 前置：`llama-server` 健康（`GET /health` 返回 200）且已加载主权重与 `mmproj`。
@@ -38,31 +38,29 @@
 
 | `OCR_IMAGE_MODE` | 行为 |
 | --- | --- |
-| `multi`（默认） | 有背面图时正反面放入单次 `ChatJSON`（`image 1=正面`、`image 2=背面`，正面优先）；不做旋转重试与背面补调 |
-| `single` | 先识别正面；竖图且字段缺失/无效或疑似过期时旋转 90°/270° 重试；`br_cin`/`br_rg` 正面缺姓名、证件号或 CPF 时补调背面 |
+| `multi`（默认） | 有背面图时正反面先各用 doc-ori 判向（低置信面用另一面角度作同向先验），再放入单次 `ChatJSON`（`image 1=正面`、`image 2=背面`，正面优先）；不做背面补调 |
+| `single` | 正反面先 doc-ori 判向；先识别正面，`br_cin`/`br_rg` 正面缺姓名、证件号或 CPF 时补调背面 |
 
-`face-server /ocr` 为单图接口，在 KIE 模式且输入为竖图并命中 `NeedsOrientationRetry` 时执行 90°/270° 重试。
+`face-server /ocr` 为单图接口，每个请求先经 doc-ori 方向分类模型归一为正向（`-ocr-models`，默认 `models/ppocr`）；模型缺失或置信 <0.60 时按 0° 原图继续（fail closed），不重试打分。
 
 ## 流程图
 
 ```mermaid
 flowchart TD
     A["图片 + 调用入口"] --> B{"入口类型"}
-    B -->|face-server /ocr| C["PromptFor(mode, fields)"]
+    B -->|face-server /ocr| C["doc-ori 方向归一 → PromptFor(mode, fields)"]
     C --> D["Chat（max_tokens=4096）"]
-    D --> E{"KIE 且竖图需重试?"}
-    E -->|是| F["旋转 90°/270° 重试，按 KIEScore 择优"]
-    E -->|否| G["解析 JSON + RecoverCNHCPF + CPF/RG 校验"]
-    F --> G
+    D --> G["解析 JSON + RecoverCNHCPF + CPF/RG 校验"]
     G --> H["返回 text / fields / cpf_valid / rotation_degrees"]
 
-    B -->|udpay CoreEngine| I{"OCR_PROMPT_MODE"}
+    B -->|udpay CoreEngine| ORI["doc-ori 方向归一（双面同向先验）"]
+    ORI --> I{"OCR_PROMPT_MODE"}
     I -->|generic| J["fields = name, cpf"]
     I -->|layout| K["fields = DocumentPreset(document_type)"]
     J --> L{"OCR_IMAGE_MODE=multi 且有背面?"}
     K --> L
     L -->|是| M["ChatJSON([front, back], max_tokens=1024)"]
-    L -->|否| N["front 方向重试 → 缺字段补 back"]
+    L -->|否| N["读正面 → 缺字段补 back"]
     M --> O{"finish_reason=length 或 JSON 无效?"}
     N --> O
     O -->|是| P["按不可读处理 / 预识别降级空字段"]
@@ -85,14 +83,13 @@ sequenceDiagram
     participant L as llama-server
 
     C->>F: multipart image + mode (+ fields)
+    F->>O: Orient.Normalize（doc-ori 判向 + 旋转）
+    O-->>F: 归一图 + rotation_degrees
     F->>O: PromptFor(mode, fields)
     O-->>F: prompt + isKIE
-    F->>O: Chat([image], prompt, 4096)
+    F->>O: Chat([normalized], prompt, 4096)
     O->>L: POST /v1/chat/completions（data URI + text）
     L-->>O: choices[0].message.content
-    opt isKIE 且竖图满足 NeedsOrientationRetry
-        F->>O: RotateImage(90°/270°) + Chat + KIEScore 择优
-    end
     opt isKIE 且 JSON 可解析
         F->>O: ParseJSONObject / RecoverCNHCPF / NormalizeCPF / ValidateCPF / ValidateRG
     end
@@ -110,6 +107,8 @@ sequenceDiagram
     participant L as llama-server
 
     U->>E: ExtractDocument / ExtractPreview(document_type, front, back)
+    E->>O: Orient.NormalizePair（doc-ori，跨面同向先验）
+    O-->>E: 归一后的 front / back
     E->>O: MultiImagePrompt / ChatJSON([front, back], 1024, fields)
     O->>L: POST /v1/chat/completions（多 image_url + text + json_schema）
     L-->>O: choices[0].message.content + finish_reason
@@ -120,6 +119,7 @@ sequenceDiagram
 
 ## 请求约定
 
+- 方向归一：大模型识别前由专用文档方向分类模型 doc-ori（`PP-LCNet_x1_0_doc_ori`，置信 ≥0.60）判向并旋转（正向不重编码）；低置信或模型缺失时按 0° 原图继续，不做 90°/270° 试读打分；
 - 图片载荷：`data:<mime>;base64,...`，多图按顺序排列，提示词置于图片之后；
 - 生成参数：`temperature=0`；`udpay` 使用 `max_tokens=1024` + `response_format=json_schema`（全 string 字段、`required` 覆盖全部键、`additionalProperties=false`），`face-server` 与 `a2a-server` 默认 `4096`，`cmd/demo` 默认 `2048`；
 - 截断处理：`udpay` 将 `finish_reason=length` 整段丢弃；
@@ -184,10 +184,10 @@ ORT_LIB_PATH=/path/to/onnxruntime \
 | 提示词、别名、预设、多图指令 | `internal/core/ocr/prompts.go`、`internal/core/ocr/prompts/*.txt` |
 | OpenAI 兼容请求与 `json_schema` | `internal/core/ocr/client.go` |
 | JSON 解析、CPF/RG 校验与 CNH CPF 恢复 | `internal/core/ocr/fields.go` |
-| 竖图判定、旋转与方向重试打分 | `internal/core/ocr/image.go`、`internal/core/ocr/orient.go` |
+| 方向归一（doc-ori 判向、旋转与跨面先验） | `internal/core/ocr/direction.go`、`internal/core/ocr/pipeline/orient.go` |
 | 版式文本检测 | `internal/core/ocr/layout.go` |
 | 真实版式分层回归评测 | `cmd/layout-eval/main.go` |
-| `face-server` `/ocr` 处理与重试 | `cmd/face-server/main.go`（`handleOCR`、`recognizeOriented`） |
+| `face-server` `/ocr` 处理与归一 | `cmd/face-server/main.go`（`handleOCR`、`recognizeOriented`） |
 | `udpay` OCR 编排与默认值 | `internal/adapter/udpay/engine_core.go`、`internal/adapter/udpay/config.go`、`cmd/udpay/main.go` |
 | 工作台重复熔断 | `web/index.html`（`detectRepetition`、`trimRepetition`） |
 
@@ -195,4 +195,5 @@ ORT_LIB_PATH=/path/to/onnxruntime \
 
 - `generic` 固定请求 `name`/`cpf`，不抽取有效期与其他版式字段；护照姓名可由 ONNX 从 TD3 机读区回填，但护照号/有效期仍需切换 `OCR_PROMPT_MODE=layout`；非巴西 `national_id`/`cn_resident_id` 在 schema 含 `document_number`/`expiry_date` 时走 ONNX 通用配方（MRZ/标签），适配器不做按类型路由；
 - `multi` 模式固定合并正反面，单次输入 token 更多，CPU 推理耗时高；
+- 方向归一依赖 `doc_ori.onnx`（`-ocr-models` / `OCR_MODEL_DIR`，默认 `models/ppocr`）：模型缺失、解码失败或置信 <0.60 时 fail closed 按 0° 原图继续，不做旋转猜测；
 - 1.3B 模型在低质量、反光或分布外版式上仍可能发生相邻字段错填。

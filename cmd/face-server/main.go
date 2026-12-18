@@ -20,6 +20,7 @@ import (
 
 	"veriface/internal/core/face"
 	"veriface/internal/core/ocr"
+	ocrengine "veriface/internal/core/ocr/engine"
 )
 
 const maxImageBytes = 12 << 20
@@ -31,6 +32,7 @@ type server struct {
 	liveRatio         float64
 	modelVersion      string
 	ocr               *ocr.Client
+	orient            *ocr.OrientationNormalizer
 }
 
 func main() {
@@ -43,6 +45,7 @@ func main() {
 	skipVerify := flag.Bool("skip-model-check", false, "Skip SHA-256 verification of model files")
 	ocrURL := flag.String("ocr-url", "http://127.0.0.1:18499/v1", "OpenAI-compatible MiniCPM-OCR base URL")
 	ocrModel := flag.String("ocr-model", "minicpm-ocr", "OCR model alias")
+	ocrModels := flag.String("ocr-models", "models/ppocr", "Directory containing doc_ori.onnx for OCR orientation normalization")
 	flag.Parse()
 
 	cfg := face.DefaultConfig(*modelDir)
@@ -53,6 +56,14 @@ func main() {
 	}
 	defer engine.Close()
 
+	orient := ocr.NewOrientationNormalizer(nil)
+	if runner, oerr := ocrengine.OpenDocOri(*ocrModels); oerr != nil {
+		log.Printf("ocr orientation model unavailable (%s): %v; orientation normalization disabled", *ocrModels, oerr)
+	} else {
+		orient = ocr.NewOrientationNormalizer(runner)
+		defer runner.Close()
+	}
+
 	s := &server{
 		engine:            engine,
 		matchThreshold:    *matchThreshold,
@@ -60,6 +71,7 @@ func main() {
 		liveRatio:         *liveRatio,
 		modelVersion:      engine.ModelVersion(),
 		ocr:               ocr.New(ocr.Config{BaseURL: *ocrURL, Model: *ocrModel, Timeout: 3 * time.Minute}),
+		orient:            orient,
 	}
 
 	mux := http.NewServeMux()
@@ -379,33 +391,16 @@ type ocrResponse struct {
 	Rotation  int            `json:"rotation_degrees,omitempty"`
 }
 
-// recognizeOriented retries portrait card photos at 90/270 degrees when the
-// first KIE pass misses the name or a valid CPF. The accepted result always
-// comes from the orientation that produced the strongest field evidence.
-func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt, mode string, isKIE bool) (ocr.Result, int, error) {
-	result, err := s.ocr.Chat(ctx, [][]byte{raw}, prompt, 4096)
-	if err != nil || !isKIE || !ocr.IsPortrait(raw) {
-		return result, 0, err
+// recognizeOriented 先用专用文档方向分类模型（doc-ori）把图片归一为正向，
+// 再送大模型识别；模型缺失或低置信时按原图继续（fail closed），返回采用的修正角。
+func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt string) (ocr.Result, int, error) {
+	normalized, nerr := s.orient.Normalize(raw)
+	if nerr != nil {
+		log.Printf("ocr orientation normalize failed: %v; using original image", nerr)
+		normalized = ocr.Normalized{Bytes: raw}
 	}
-	fields := ocr.ParseJSONObject(result.Text)
-	if !ocr.NeedsOrientationRetry(mode, fields) {
-		return result, 0, nil
-	}
-	best, bestRot, bestScore := result, 0, ocr.KIEScore(mode, fields)
-	for _, deg := range []int{90, 270} {
-		rotated, rerr := ocr.RotateImage(raw, deg)
-		if rerr != nil {
-			continue
-		}
-		r2, err2 := s.ocr.Chat(ctx, [][]byte{rotated}, prompt, 4096)
-		if err2 != nil {
-			continue
-		}
-		if sc := ocr.KIEScore(mode, ocr.ParseJSONObject(r2.Text)); sc > bestScore && sc >= 5 {
-			best, bestRot, bestScore = r2, deg, sc
-		}
-	}
-	return best, bestRot, nil
+	result, err := s.ocr.Chat(ctx, [][]byte{normalized.Bytes}, prompt, 4096)
+	return result, normalized.Info.Angle, err
 }
 
 func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
@@ -433,7 +428,7 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 		writeFaceError(w, err)
 		return
 	}
-	result, rotation, err := s.recognizeOriented(r.Context(), raw, prompt, mode, isKIE)
+	result, rotation, err := s.recognizeOriented(r.Context(), raw, prompt)
 	if err != nil {
 		code := "OCR_ERROR"
 		if strings.Contains(err.Error(), "unavailable") {

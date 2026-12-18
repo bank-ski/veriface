@@ -254,6 +254,12 @@ func (m *Models) Load() error {
 	return m.loaderErr
 }
 
+// OpenDocOri 打开模型目录下的文档方向分类模型（doc_ori.onnx），
+// 供大模型 OCR 复用作方向归一前置。
+func OpenDocOri(dir string) (*Runner, error) {
+	return NewModels(dir).OpenRunner(filepath.Join(dir, "doc_ori.onnx"))
+}
+
 // DefaultModelDir 返回常规模型目录候选。
 func DefaultModelDir() string {
 	if _, err := os.Stat("models/ppocr"); err == nil {

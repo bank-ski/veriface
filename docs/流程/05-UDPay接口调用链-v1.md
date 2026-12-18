@@ -30,7 +30,7 @@ flowchart TD
     E -->|否| G["CoreEngine.ExtractPreview"]
     G --> H{"OCR_IMAGE_MODE=multi 且有背面?"}
     H -->|是| I["ChatJSON([front, back])"]
-    H -->|否| J["front 方向重试 → 缺字段补 back"]
+    H -->|否| J["doc-ori 方向归一 → 读正面，缺字段补 back"]
     I --> K["llama-server /v1/chat/completions"]
     J --> K
     K --> L["过期/截断降级空字段，否则返回 full_name / document_number / cpf"]

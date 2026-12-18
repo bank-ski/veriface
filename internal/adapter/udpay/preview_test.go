@@ -178,7 +178,7 @@ func TestParseExtraction(t *testing.T) {
 	// 护照 generic 字段：full_name/passport_number/expiry_date。
 	passport := parseExtraction(`{"full_name":"ANNA MARIA","passport_number":"L898902C3","expiry_date":"2012-04-15"}`,
 		false, "passport")
-	if passport.fullName != "ANNA MARIA" || passport.docNumber != "L898902C3" || passport.validUntil != "2012-04-15" {
+	if passport.fullName != "ANNA MARIA" || passport.docNumber != "L898902C3" || !passport.isExpired {
 		t.Fatalf("unexpected passport extraction: %+v", passport)
 	}
 
