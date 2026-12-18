@@ -34,4 +34,10 @@ func TestNeedsOrientationRetry(t *testing.T) {
 	if !NeedsOrientationRetry("br_rg_sp_1983", nil) {
 		t.Fatal("nil fields must retry")
 	}
+	if !NeedsOrientationRetry("br_cnh_legacy", map[string]any{"name": "MARIA", "cpf": "12345678901"}) {
+		t.Fatal("legacy CNH invalid CPF must retry")
+	}
+	if NeedsOrientationRetry("br_rg_legacy", map[string]any{"name": "MARIA"}) {
+		t.Fatal("legacy RG front name must not retry")
+	}
 }

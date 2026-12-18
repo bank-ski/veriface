@@ -23,14 +23,14 @@ func KIEScore(mode string, fields map[string]any) int {
 		score += 2
 	}
 	switch mode {
-	case "br_cnh", "br_cnh_2025":
+	case "br_cnh", "br_cnh_2025", "br_cnh_legacy", "br_cnh_legacy_denatran", "br_cnh_legacy_denatran_infra":
 		if v := fieldString(fields["valid_until"]); v != "" && v != "###" {
 			score++
 		}
 		if v := fieldString(fields["category"]); v != "" && v != "###" {
 			score++
 		}
-	case "br_rg", "br_rg_sp_1983", "br_rg_2018":
+	case "br_rg", "br_rg_sp_1983", "br_rg_2018", "br_rg_legacy", "br_rg_legacy_state":
 		if v := fieldString(fields["issue_date"]); v != "" && v != "###" {
 			score++
 		}
@@ -52,9 +52,9 @@ func NeedsOrientationRetry(mode string, fields map[string]any) bool {
 	name := fieldString(fields["name"])
 	cpf := NormalizeCPF(fieldString(fields["cpf"]))
 	switch mode {
-	case "br_cnh", "br_cnh_2025", "br_cin", "br_cin_2022":
+	case "br_cnh", "br_cnh_2025", "br_cnh_legacy", "br_cnh_legacy_denatran", "br_cnh_legacy_denatran_infra", "br_cin", "br_cin_2022":
 		return name == "" || name == "###" || !ValidateCPF(cpf)
-	case "br_rg", "br_rg_sp_1983", "br_rg_2018":
+	case "br_rg", "br_rg_sp_1983", "br_rg_2018", "br_rg_legacy", "br_rg_legacy_state":
 		return (name == "" || name == "###") && (cpf == "" || cpf == "###")
 	}
 	return false

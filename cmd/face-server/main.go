@@ -457,7 +457,7 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 			cpf, _ := fields["cpf"].(string)
 			// 旋转 CNH 上 4d CPF 与 5 Nº REGISTRO 常被对调；把 CPF 形状的
 			// register_number 收回到 cpf，避免“图上有 CPF、结果却缺 CPF”。
-			if mode == "br_cnh" || mode == "br_cnh_2025" {
+			if mode == "br_cnh" || mode == "br_cnh_2025" || mode == "br_cnh_legacy" || mode == "br_cnh_legacy_denatran" || mode == "br_cnh_legacy_denatran_infra" {
 				if reg, ok := fields["register_number"].(string); ok {
 					cpf, reg = ocr.RecoverCNHCPF(cpf, reg)
 					fields["register_number"] = reg
@@ -472,7 +472,7 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			fields["cpf"] = cpf
-			if mode == "br_rg" || mode == "br_rg_sp_1983" || mode == "br_rg_2018" {
+			if mode == "br_rg" || mode == "br_rg_sp_1983" || mode == "br_rg_2018" || mode == "br_rg_legacy" || mode == "br_rg_legacy_state" {
 				if raw, ok := fields["rg_number"].(string); ok && !ocr.ValidateRG(raw) {
 					fields["rg_number"] = "###"
 				}

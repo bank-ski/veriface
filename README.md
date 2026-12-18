@@ -71,7 +71,7 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 | 字段抽取（Web / A2A 示例） | `Extract the "field1", "field2". Format the output as a JSON object with keys: "field1", "field2". If an item is not in the image, use "###".` |
 
 - 提示词常量、中文别名、KIE 模板、巴西版式提示词与 CPF/RG 校验统一维护在 `internal/core/ocr`；
-- 巴西版式独立文件：`prompts/br_cin_2022.txt`、`br_rg_sp_1983.txt`、`br_rg_2018.txt`、`br_cnh_2025.txt`；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；`br_rg_2018` 需显式指定；
+- 巴西版式独立文件：`prompts/br_cin_2022.txt`、`br_rg_sp_1983.txt`、`br_rg_2018.txt`、`br_rg_legacy.txt`、`br_cnh_2025.txt`、`br_cnh_legacy.txt`；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；`br_rg_legacy`/`br_cnh_legacy` 可按族级或州/子型别名（如 `br_rg_legacy_MG`、`br_cnh_legacy_denatran`）指定；`br_rg_2018` 需显式指定；
 - 提示词经 `go:embed` 编入二进制，修改 `.txt` 需重新构建；性能对比须给 `llama-server` 传 `--no-cache-prompt`；
 - 重复输出防护：服务端 `--repeat-penalty 1.1 --repeat-last-n 256`；Web 工作台检测末尾同内容行连续 ≥5 次或 60/120/240 字符块连续重复 ≥3 次时自动中止并截断。
 
@@ -130,7 +130,7 @@ go build -o bin/a2a-client ./cmd/a2a-client
 
 | 端点 | 参数 | 说明 |
 | --- | --- | --- |
-| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_cnh_2025`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 代理 `llama-server`，竖图 KIE 支持 90°/270° 重试，返回 `text`/`fields`/`cpf_valid`/`rotation_degrees` |
+| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 代理 `llama-server`，竖图 KIE 支持 90°/270° 重试，返回 `text`/`fields`/`cpf_valid`/`rotation_degrees` |
 | `POST /action` | `image`、`action`（`straight`/`turn_left`/`turn_right`/`mouth_open`）、`baseline` | 阈值：正对 `\|yaw\| ≤ 0.15`、左转 `yaw ≤ -0.20`、右转 `yaw ≥ 0.20`、张嘴 `mouth ≥ baseline × 1.08` |
 | `POST /compare` | `a`、`b`、`threshold`（默认 `0.30`） | 两图 SFace 余弦相似度；体验页动作一致性校验传 `0.25` |
 | `POST /verify` | `document`、`probe`（N 张）、`threshold`（默认 `0.35`） | 1:1 人脸比对；无人脸返回 `422 NO_FACE` |

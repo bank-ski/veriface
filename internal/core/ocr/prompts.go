@@ -31,15 +31,20 @@ var layoutPromptFiles = map[string]string{
 	"br_cin_2022":   "prompts/br_cin_2022.txt",
 	"br_rg_sp_1983": "prompts/br_rg_sp_1983.txt",
 	"br_rg_2018":    "prompts/br_rg_2018.txt",
+	"br_rg_legacy":  "prompts/br_rg_legacy.txt",
 	"br_cnh_2025":   "prompts/br_cnh_2025.txt",
+	"br_cnh_legacy": "prompts/br_cnh_legacy.txt",
 }
 
 // layoutAliases 保持既有 API 模式可用，同时为每个版本提供独立提示词文件；
 // br_rg 映射到 1983 SP 纸版，2018 调用方需显式传 br_rg_2018。
 var layoutAliases = map[string]string{
-	"br_cin": "br_cin_2022",
-	"br_rg":  "br_rg_sp_1983",
-	"br_cnh": "br_cnh_2025",
+	"br_cin":                       "br_cin_2022",
+	"br_rg":                        "br_rg_sp_1983",
+	"br_cnh":                       "br_cnh_2025",
+	"br_cnh_legacy_denatran":       "br_cnh_legacy",
+	"br_cnh_legacy_denatran_infra": "br_cnh_legacy",
+	"br_rg_legacy_state":           "br_rg_legacy",
 }
 
 // layoutBase 映射版式版本或别名到共享预设字段集。
@@ -49,8 +54,10 @@ var layoutBase = map[string]string{
 	"br_rg":         "br_rg",
 	"br_rg_sp_1983": "br_rg",
 	"br_rg_2018":    "br_rg",
+	"br_rg_legacy":  "br_rg",
 	"br_cnh":        "br_cnh",
 	"br_cnh_2025":   "br_cnh",
+	"br_cnh_legacy": "br_cnh",
 }
 
 // layoutKey 将别名或版本解析为提示词文件 key。
@@ -58,6 +65,12 @@ func layoutKey(documentType string) (string, bool) {
 	key := strings.ToLower(strings.TrimSpace(documentType))
 	if alias, ok := layoutAliases[key]; ok {
 		key = alias
+	}
+	if strings.HasPrefix(key, "br_rg_legacy_") {
+		key = "br_rg_legacy"
+	}
+	if strings.HasPrefix(key, "br_cnh_legacy_") {
+		key = "br_cnh_legacy"
 	}
 	_, ok := layoutPromptFiles[key]
 	return key, ok
@@ -114,6 +127,12 @@ func DocumentPreset(documentType string) []string {
 	key := strings.ToLower(strings.TrimSpace(documentType))
 	if base, ok := layoutBase[key]; ok {
 		key = base
+	}
+	if strings.HasPrefix(key, "br_rg_legacy_") {
+		key = "br_rg"
+	}
+	if strings.HasPrefix(key, "br_cnh_legacy_") {
+		key = "br_cnh"
 	}
 	fields, ok := documentPresets[key]
 	if !ok {

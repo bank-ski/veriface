@@ -553,8 +553,7 @@ func cpfToken(v string, allowLoose bool) string {
 	return ""
 }
 
-// looseCPF 等价于 Java RE_CPF_LOOSE = (?<!\d)(?:\d[\s./-]*){11}(?!\d)：
-// Go RE2 无 lookaround，用逐位扫描实现；返回首个校验位合法的 11 位数字串。
+// looseCPF 逐位扫描提取首个校验位合法的 11 位 CPF 数字串。
 func looseCPF(v string) string {
 	for i := 0; i < len(v); i++ {
 		if !isDigitByte(v[i]) {
@@ -602,8 +601,7 @@ func isCPFSep(c byte) bool {
 	return false
 }
 
-// cpfLabelEnd 等价于 Java \bCPF(?=\d|\b) 的匹配结束位置（CPF 之后）；
-// 后随数字（粘连标签）或词边界皆命中，后随字母/下划线不命中。
+// cpfLabelEnd 返回 CPF 标签的匹配结束位置，兼容数字粘连与词边界。
 func cpfLabelEnd(line string) int {
 	for search := 0; search < len(line); {
 		i := strings.Index(line[search:], "CPF")
@@ -758,6 +756,9 @@ func parseAuthority(text, authorityValues []string) (authority, state string, ex
 	if state == "" {
 		state = stateFromFullName(joined)
 	}
+	if state == "" {
+		state = stateFromInstitution(joined)
+	}
 	if authority == "" && state != "" {
 		if m := reSecretaria.FindString(joined); m != "" {
 			authority = m
@@ -771,6 +772,8 @@ func parseAuthority(text, authorityValues []string) (authority, state string, ex
 			}
 		} else if strings.Contains(joined, "DPT") && strings.Contains(joined, "INSTITUTO DE IDENTIFICACAO") {
 			authority = "DPT"
+		} else if state != "" && strings.Contains(joined, "INSTITUTO DE IDENTIFICACAO") {
+			authority = "INSTITUTO DE IDENTIFICACAO-" + state
 		}
 	}
 	return authority, state, explicit
@@ -808,6 +811,48 @@ func stateFromFullName(joined string) string {
 		}
 		if bestSim >= 0.72 {
 			return statesByFullName[best]
+		}
+	}
+	return ""
+}
+
+// stateFromInstitution 从州级机构专名、州缩写和 REGISTRO UF- 前缀推断签发州。
+func stateFromInstitution(joined string) string {
+	institutions := []struct {
+		needle string
+		state  string
+	}{
+		{"RICARDO GUMBLETON", "SP"},
+		{"PEDRO MELLO", "BA"},
+		{"GONCALO PEREIRA", "MS"},
+		{"AROLDO MENDES DE PAIVA", "MT"},
+		{"TAVARES BURIL", "PE"},
+		{"JOAO DE DEUS MARTINS", "PI"},
+		{"ENGRACIA DA COSTA FRANCISCO", "RO"},
+		{"ADERSON CONCEICAO DE MELO", "AM"},
+		{"MARIO PEDRO DOS SANTOS", "AL"},
+	}
+	for _, in := range institutions {
+		if strings.Contains(joined, in.needle) {
+			return in.state
+		}
+	}
+	validState := make(map[string]bool, len(stateCodes))
+	for _, code := range stateCodes {
+		validState[code] = true
+	}
+	reStateUF := regexp.MustCompile(`\bE?STADO\s+D[AEO]?\s+([A-Z]{2})\b`)
+	if m := reStateUF.FindStringSubmatch(joined); m != nil && validState[m[1]] {
+		return m[1]
+	}
+	reRegistroUF := regexp.MustCompile(`\bREGISTRO\s+([A-Z]{2})\s*[-/]|\bRG\s*[-/]\s*([A-Z]{2})\b`)
+	if m := reRegistroUF.FindStringSubmatch(joined); m != nil {
+		uf := m[1]
+		if uf == "" {
+			uf = m[2]
+		}
+		if validState[uf] {
+			return uf
 		}
 	}
 	return ""

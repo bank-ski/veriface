@@ -194,8 +194,8 @@ func TestCnhBareCpfLineFallback(t *testing.T) {
 	}
 }
 
-func TestRejectForeignDocument(t *testing.T) {
-	// 申报 br_cin 但卡面是 CTPS（劳工证）：负特征拒识，返回全空字段。
+func TestUnsupportedCTPSFieldsEmpty(t *testing.T) {
+	// 申报 br_cin 但卡面是 CTPS（劳工证）：无对应巴西字段定义，返回空字段。
 	front := []string{
 		"MINISTERIO DO TRABALHO E EMPREGO",
 		"CARTEIRA DE TRABALHO E PREVIDENCIA SOCIAL",
@@ -204,17 +204,17 @@ func TestRejectForeignDocument(t *testing.T) {
 	}
 	panel, fields := BrazilScheme{}.Extract(front, nil, "br_cin")
 	if panel["documentType"] != "" {
-		t.Fatalf("documentType=%v，期望拒识为空", panel["documentType"])
+		t.Fatalf("documentType=%v，期望为空", panel["documentType"])
 	}
 	for k, v := range fields {
 		if v != "" {
-			t.Fatalf("拒识后字段 %s=%q 应为空", k, v)
+			t.Fatalf("非目标版式字段 %s=%q 应为空", k, v)
 		}
 	}
 }
 
 func TestForeignEleitorColumnDoesNotReject(t *testing.T) {
-	// RG 合并卡印有 TITULO ELEITOR 栏是正常版式，不能触发拒识。
+	// RG 合并卡印有 TITULO ELEITOR 栏是正常版式，不应影响正常字段提取。
 	front := []string{
 		"REPUBLICA FEDERATIVA DO BRASIL",
 		"ESTADO DE SAO PAULO",
@@ -224,31 +224,32 @@ func TestForeignEleitorColumnDoesNotReject(t *testing.T) {
 	}
 	_, fields := BrazilScheme{}.Extract(front, nil, "br_rg")
 	if fields["full_name"] == "" {
-		t.Fatalf("含 TITULO ELEITOR 栏的 RG 不应被拒识（full_name 为空）")
+		t.Fatalf("含 TITULO ELEITOR 栏的 RG 不应丢失姓名（full_name 为空）")
 	}
 }
 
 func TestCtpsNumberColumnDoesNotReject(t *testing.T) {
-	// RG 合并卡的「CTPS 12345」号栏是正常组成，仅单词特征不得拒识；
-	// 只有 CTPS 卡头标题（CARTEIRA DE TRABALHO …）才拒。
+	// RG 合并卡的「CTPS 12345」号栏是正常组成，不影响字段提取；
+	// 只有 CTPS 卡头标题（CARTEIRA DE TRABALHO …）才按非目标版式返回空字段。
 	front := []string{
 		"REPUBLICA FEDERATIVA DO BRASIL",
 		"ESTADO DE SAO PAULO",
 		"REGISTRO GERAL 29.342.545-0",
 		"NOME MARIA DE SOUZA COSTA",
 		"CTPS 12345",
+		"NIS NIT CARTEIRA DE TRABALHO",
 	}
 	_, fields := BrazilScheme{}.Extract(front, nil, "br_rg")
 	if fields["full_name"] == "" {
-		t.Fatalf("含 CTPS 号栏的 RG 不应被拒识")
+		t.Fatalf("含 CTPS 号栏的 RG 不应丢失姓名")
 	}
-	_, rejectFields := BrazilScheme{}.Extract([]string{
+	_, emptyFields := BrazilScheme{}.Extract([]string{
 		"MINISTERIO DO TRABALHO E EMPREGO",
 		"CARTEIRA DE TRABALHO E PREVIDENCIA SOCIAL",
 		"NOME JOAO DA SILVA",
 	}, nil, "br_cnh")
-	if rejectFields["full_name"] != "" {
-		t.Fatalf("CTPS 卡头标题应拒识")
+	if emptyFields["full_name"] != "" {
+		t.Fatalf("CTPS 卡头标题应返回空字段")
 	}
 }
 
@@ -609,5 +610,101 @@ func TestRgNameStopsBeforeUnlabeledParents(t *testing.T) {
 	}
 	if side.FullName != "MARIA EXEMPLO TESTE" {
 		t.Fatalf("FullName=%q，期望 MARIA EXEMPLO TESTE", side.FullName)
+	}
+}
+
+func TestNonTargetCardsFieldMapping(t *testing.T) {
+	cases := []struct {
+		name string
+		rows []string
+	}{
+		{"rnm", []string{"REPUBLICA FEDERATIVA DO BRASIL", "CARTEIRA DE REGISTRO NACIONAL MIGRATORIO", "SOBRENOME SILVA", "NOME JOAO"}},
+		{"professional", []string{"REPUBLICA FEDERATIVA DO BRASIL", "CONSELHO FEDERAL DE ENFERMAGEM", "INSCRICAO - COREN SP", "NOME MARIA"}},
+		{"functional", []string{"LEI MUNICIPAL 1234", "GUARDA MUNICIPAL", "COMANDANTE DA GUARDA", "NOME JOSE"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			panel, fields := BrazilScheme{}.Extract(tc.rows, nil, "br_rg")
+			if panel["documentType"] != "" {
+				t.Fatalf("documentType=%v，期望为空", panel["documentType"])
+			}
+			for k, v := range fields {
+				if v != "" {
+					t.Fatalf("非目标版式字段 %s=%q 应为空", k, v)
+				}
+			}
+		})
+	}
+	// 非巴西证件只识别姓名，其余字段留空。
+	panel, fields := BrazilScheme{}.Extract([]string{
+		"REPUBBLICA ITALIANA",
+		"PASSAPORTE / PASSPORT",
+		"P ITA L898902C3",
+		"SOBRENOME / SURNAME ROSSI",
+		"NOME(S) / GIVEN NAMES MARIO",
+	}, nil, "br_rg")
+	if panel["documentType"] != "" {
+		t.Fatalf("foreign documentType=%v，期望为空", panel["documentType"])
+	}
+	if fields["full_name"] != "ROSSI MARIO" {
+		t.Fatalf("foreign full_name=%q，期望 ROSSI MARIO", fields["full_name"])
+	}
+	for k, v := range fields {
+		if k != "full_name" && v != "" {
+			t.Fatalf("非巴西证件字段 %s=%q 应为空", k, v)
+		}
+	}
+}
+
+func TestRgMentionsNonTargetColumnsStillAccepted(t *testing.T) {
+	front := []string{
+		"REPUBLICA FEDERATIVA DO BRASIL",
+		"ESTADO DE SAO PAULO",
+		"CARTEIRA DE IDENTIDADE",
+		"NOME MARIA DE SOUZA COSTA",
+		"REGISTRO GERAL 29.342.545-0",
+		"CTPS 12345",
+		"TITULO ELEITOR 123456789012",
+	}
+	panel, fields := BrazilScheme{}.Extract(front, nil, "br_rg")
+	if panel["documentType"] == "" || fields["full_name"] == "" {
+		t.Fatalf("普通 RG 不应受非目标栏目影响: doc=%v full_name=%q", panel["documentType"], fields["full_name"])
+	}
+}
+
+func TestLegacyStateFromInstitutionAndRegistroPrefix(t *testing.T) {
+	cases := []struct {
+		name string
+		rows []string
+		want string
+	}{
+		{
+			name: "bahia_institution_alias",
+			rows: []string{"REPUBLICA FEDERATIVA DO BRASIL", "INSTITUTO DE IDENTIFICACAO PEDRO MELLO", "CARTEIRA DE IDENTIDADE"},
+			want: "BA",
+		},
+		{
+			name: "amazonas_institution_alias",
+			rows: []string{"GOVERNO DO AMAZONAS", "INSTITUTO DE IDENTIFICACAO ADERSON CONCEICAO DE MELO"},
+			want: "AM",
+		},
+		{
+			name: "estado_abbrev",
+			rows: []string{"ESTADO DO RJ", "SECRETARIA DE SEGURANCA PUBLICA"},
+			want: "RJ",
+		},
+		{
+			name: "registro_prefix",
+			rows: []string{"REGISTRO MG-12.345.678-9", "NOME MARIA TESTE"},
+			want: "MG",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			side, _ := ExtractIdentitySide(tc.rows, TypeRG)
+			if side.IssuingState != tc.want {
+				t.Fatalf("IssuingState=%q，期望 %q", side.IssuingState, tc.want)
+			}
+		})
 	}
 }

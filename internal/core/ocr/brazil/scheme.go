@@ -32,33 +32,149 @@ func (BrazilScheme) DetectType(rows []string, declared string) string {
 // cardClass 卡头正向分类结果。kind 为卡面主身份；strong 表示命中了
 // 独占性卡头标题（可推翻申报）。
 type cardClass struct {
-	kind   string // br_cnh / br_cin / identity（RG-CIN 家族）/ foreign_ctps / unknown
+	kind   string // br_cnh / br_cin / identity（RG-CIN 家族）/ non_target_* / foreign_document / unknown
 	strong bool
 	note   string
 }
 
 // classifyCardHead 按卡头标题做正向分类。判据只取一张卡的主身份标题
 // （顶部部委/卡名行）；RG/CIN 合并卡上的他证号栏（CTPS 12345、
-// TITULO ELEITOR …）是角落内容，不是卡头，不影响主判定——这正是
-// 黑名单式拒识反复误伤的根因，见 rejectCTPS 的历史教训。
+// TITULO ELEITOR …）是角落内容，不是卡头，不影响主判定。
 func classifyCardHead(rows []string) cardClass {
 	joined := Normalize(strings.Join(rows, "\n"))
+	compact := compactLetters(joined)
 	switch {
 	case strings.Contains(joined, "CARTEIRA NACIONAL DE HABILITACAO"):
 		return cardClass{kind: string(TypeCNH), strong: true, note: "卡头 CARTEIRA NACIONAL DE HABILITACAO"}
-	case strings.Contains(joined, "CARTEIRA DE TRABALHO"):
-		return cardClass{kind: "foreign_ctps", strong: true, note: "卡头 CARTEIRA DE TRABALHO（CTPS）"}
+	case isCTPSCard(joined, compact):
+		return cardClass{kind: "non_target_ctps", strong: true, note: "卡头 CARTEIRA DE TRABALHO（CTPS）"}
+	case isRNMCard(joined, compact):
+		return cardClass{kind: "non_target_rnm", strong: true, note: "卡头 CARTEIRA DE REGISTRO NACIONAL MIGRATORIO（RNM）"}
+	case isProfessionalCouncilCard(joined):
+		return cardClass{kind: "non_target_professional", strong: true, note: "卡头为职业委员会证件"}
+	case isMunicipalFunctionalCard(joined):
+		return cardClass{kind: "non_target_functional", strong: true, note: "卡头为市政职能证件"}
+	case isForeignPassportCard(joined):
+		return cardClass{kind: "foreign_document", strong: true, note: "卡头为非巴西证件"}
 	case strings.Contains(joined, "IDENTIDADE NACIONAL"),
 		strings.Contains(joined, "REGISTRO GERAL - CPF"),
 		strings.Contains(joined, "REGISTRO GERAL-CPF"):
 		return cardClass{kind: string(TypeCIN), strong: true, note: "卡头为联邦 CIN 版式"}
 	case strings.Contains(joined, "CARTEIRA DE IDENTIDADE"),
 		strings.Contains(joined, "REGISTRO GERAL"):
-		// 州 RG 与老 CIN 共用 CARTEIRA DE IDENTIDADE 卡头，家族内
-		// 分不出，交申报消歧。
 		return cardClass{kind: "identity", strong: false, note: "卡头 CARTEIRA DE IDENTIDADE / REGISTRO GERAL（RG-CIN 家族）"}
 	}
 	return cardClass{kind: "unknown", strong: false, note: "卡头证据不足"}
+}
+
+// compactLetters 仅保留大写字母，容忍 OCR 空格或标点丢失。
+func compactLetters(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= 'A' && r <= 'Z' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// isCTPSCard 识别 CTPS 卡头及常见 OCR 变体，避免 RG/CIN 的 Carteira de Trabalho 栏目误拒。
+func isCTPSCard(joined, compact string) bool {
+	hasMinistry := strings.Contains(compact, "MINISTERIODOTRABALHO")
+	for _, line := range strings.Split(joined, "\n") {
+		lc := compactLetters(line)
+		if !strings.HasPrefix(lc, "CARTEIRADETRABALHO") && !strings.HasPrefix(lc, "CARTTIRADETRABALHO") &&
+			!strings.HasPrefix(lc, "CARTERADETRABALHO") && !strings.HasPrefix(lc, "CARTIRADETRABALHO") {
+			continue
+		}
+		if strings.Contains(lc, "PREVID") || hasMinistry {
+			return true
+		}
+	}
+	if strings.Contains(compact, "TRABALHO") && strings.Contains(compact, "PREVID") {
+		return true
+	}
+	return false
+}
+
+// isRNMCard 识别 RNM 外籍居民登记卡卡头及常见 OCR 变体。
+func isRNMCard(joined, compact string) bool {
+	if strings.Contains(joined, "CARTEIRA DE REGISTRO NACIONAL MIGRATORIO") {
+		return true
+	}
+	if strings.Contains(compact, "MIGRATORIO") &&
+		(strings.Contains(compact, "REGISTRONACIONAL") || strings.Contains(compact, "CARTEIRADEREGISTRO") ||
+			(strings.Contains(compact, "CARTEIRA") && strings.Contains(compact, "REGISTRO"))) {
+		return true
+	}
+	if strings.Contains(joined, "REGISTRO NACIONAL MIGRATORIO") &&
+		(containsAny(joined, "REPUBLICA FEDERATIVA", "RNM", "POLICIA FEDERAL", "CGMIG")) {
+		return true
+	}
+	return false
+}
+
+// isProfessionalCouncilCard 识别职业委员会证件卡头。
+func isProfessionalCouncilCard(joined string) bool {
+	compact := compactLetters(joined)
+	councils := []string{"COREN", "CRM", "CRO", "CREA", "OAB", "CRF", "CRN", "CRP", "CREF", "CRC", "CRA", "CAU"}
+	if strings.Contains(joined, "CONSELHO FEDERAL DE ENFERMAGEM") ||
+		strings.Contains(joined, "CONSELHO REGIONAL DE ENFERMAGEM") ||
+		strings.Contains(joined, "ORDEM DOS ADVOGADOS DO BRASIL") ||
+		strings.Contains(joined, "INSCRICAO - COREN") || strings.Contains(joined, "INSCRICAO COREN") ||
+		strings.Contains(compact, "CONSELHOFEDERALDEENFERMAGEM") || strings.Contains(compact, "CONSELHOREGIONALDEENFERMAGEM") {
+		return true
+	}
+	hasCouncil := strings.Contains(joined, "CONSELHO FEDERAL") || strings.Contains(joined, "CONSELHO REGIONAL")
+	if !hasCouncil {
+		return false
+	}
+	for _, c := range councils {
+		if strings.Contains(joined, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// isMunicipalFunctionalCard 识别市政/职能证件卡头。
+func isMunicipalFunctionalCard(joined string) bool {
+	if !strings.Contains(joined, "GUARDA MUNICIPAL") && !strings.Contains(joined, "LEI MUNICIPAL") {
+		return false
+	}
+	return strings.Contains(joined, "LEI MUNICIPAL") &&
+		(strings.Contains(joined, "GUARDA MUNICIPAL") || strings.Contains(joined, "COMANDANTE DA GUARDA") ||
+			strings.Contains(joined, "PREFEITO MUNICIPAL"))
+}
+
+// isForeignPassportCard 识别非巴西护照卡头。
+func isForeignPassportCard(joined string) bool {
+	if !containsAny(joined, "PASSAPORTE", "PASSPORT", "PASAPORTE", "PASSEPORT", "PASSAPORTD") {
+		return false
+	}
+	if containsAny(joined, "REPUBLICA FEDERATIVA DO BRASIL", "P<BRA", "P BRA", "BRASILEIRO", "BRASILEIRA") {
+		return false
+	}
+	return true
+}
+
+// containsAny 判断文本是否包含任一子串。
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// isUnsupportedBrazilCard 判断是否为无巴西字段定义的非目标版式。
+func isUnsupportedBrazilCard(kind string) bool {
+	switch kind {
+	case "non_target_ctps", "non_target_rnm", "non_target_professional", "non_target_functional":
+		return true
+	}
+	return false
 }
 
 // resolveKind 分类结果与申报合成最终类型：强卡头推翻申报（申报 CNH
@@ -70,8 +186,8 @@ func resolveKind(cc cardClass, declared string) string {
 		case string(TypeCNH), string(TypeCIN):
 			return cc.kind
 		}
-		// foreign_ctps 在 Extract 层拒识；DetectType 无拒识通道，
-		// 落到申报/默认，保持接口兼容。
+		// 非目标版式在 Extract 层只返回空字段；DetectType 保持接口兼容，
+		// 落到申报/默认。
 	}
 	switch Type(declared) {
 	case TypeCIN, TypeRG, TypeCNH:
@@ -96,13 +212,21 @@ func (BrazilScheme) Extract(frontRows, backRows []string, declared string) (map[
 		"typeDetection": typeDetectionNote(kind),
 	}
 
-	// 卡头分类（对齐商业 KYC 分层：先分类后提取）。强卡头为配方外
-	// 证件（如 CTPS）时拒识——返回键集一致的空字段，交调用方按
-	// 证件类型不符处理，引导用户重传；支持的类型以卡头为准路由。
+	// 卡头分类（先分类后提取）。无巴西字段定义的版式不报错，
+	// 只返回空字段；非巴西证件仅保留可识别姓名。
 	cc := classifyCardHead(allRows)
-	if cc.kind == "foreign_ctps" {
+	if cc.kind == "foreign_document" {
 		panel["documentType"] = ""
-		panel["typeDetection"] = cc.note + "，与申报类型不符，已拒识"
+		panel["typeDetection"] = "非巴西证件，仅识别姓名"
+		fields := emptyBrazilFields()
+		if name := extractForeignName(allRows); name != "" {
+			fields["full_name"] = name
+		}
+		return panel, fields
+	}
+	if isUnsupportedBrazilCard(cc.kind) {
+		panel["documentType"] = ""
+		panel["typeDetection"] = cc.note + "，未匹配巴西目标版式，字段留空"
 		return panel, emptyBrazilFields()
 	}
 	if cc.strong {
@@ -322,7 +446,7 @@ func mrzData(m pipeline.MRZFields) map[string]any {
 	}
 }
 
-// emptyBrazilFields 与 Extract 各分支返回键集一致的空字段（拒识用）。
+// emptyBrazilFields 返回与 Extract 各分支键集一致的空字段。
 func emptyBrazilFields() map[string]string {
 	return map[string]string{
 		"document_type": "", "full_name": "", "cpf": "", "rg": "",

@@ -24,13 +24,15 @@
 | 类别 | 取值 / 文件 | 行为 |
 | --- | --- | --- |
 | 官方任务 | `text` / `table` / `formula` / `seal` / `chart` | 英文固定指令（`Text Recognition:`、`Table Recognition:`、`Formula Recognition:`、`Seal Recognition:`、`Chart to Table:`） |
-| 版式提示词（`layout`） | `internal/core/ocr/prompts/br_{cin_2022,rg_sp_1983,rg_2018,cnh_2025}.txt` | 中文版式指令；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；`br_rg_2018` 需显式指定 |
+| 版式提示词（`layout`） | `internal/core/ocr/prompts/br_{cin_2022,rg_sp_1983,rg_2018,rg_legacy,cnh_2025,cnh_legacy}.txt` | 中文版式指令；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；旧州 RG/旧版 CNH 走族级 `br_rg_legacy`/`br_cnh_legacy`，支持 `br_rg_legacy_<UF>`、`br_cnh_legacy_denatran*` 别名；`br_rg_2018` 需显式指定 |
 | 通用 KIE（`generic`） | `internal/core/ocr/prompts/generic_kie.txt` | 中文模板（`{{fields}}` 占位）；`udpay` 默认固定 `name`/`cpf` 且 `document_number=cpf`；护照姓名可由 ONNX 从 TD3 回填，护照号/有效期需 `layout`；无版式文件的证件类型与 `face-server` `mode=custom` 均回退此模板 |
 | Web / A2A KIE 示例 | `web/index.html`、`cmd/a2a-server` | 英文指令 `Extract the ... Format the output as a JSON object with keys: ... If an item is not in the image, use "###".` |
 
 `a2a-server` 有两套入口语义。A2A JSON-RPC / HTTP+JSON 与 OpenAI `/v1/chat/completions` 共用同一个进程内 ONNX/stub 识别后端；`-ocr-url` 仅用于健康诊断/回滚，不参与识别。
 
 提示词通过 `go:embed` 编入二进制，修改 `prompts/*.txt` 后需重新构建。`ocr.DetectLayout` 仅提供基于文本的版式检测工具函数，未接入 `udpay CoreEngine`。
+版式检测补充：`ocr.DetectLayout` 识别联邦 CIN（含双语标签/GOVERNO FEDERAL 模糊容错/203x 有效期兜底）、SP 1983、2018 纸质 RG（要求 REGISTRO GERAL 与 CPF 同值）、各州旧版 RG 族级 `br_rg_legacy`、CNH 编号版 `br_cnh_2025` 与旧版 `br_cnh_legacy`；旧州 RG 与旧版 CNH 走族级提示词/别名，不拆 27 个州级独立 prompt。巴西配方按卡头识别目标版式；RNM、CTPS、职业委员会、市政职能等无巴西字段定义的版式只返回空字段，非巴西证件仅识别姓名；护照在 TD3 不可读时回退资料页标签字段。
+
 
 ### 图片模式（udpay CoreEngine）
 
@@ -135,6 +137,46 @@ sequenceDiagram
 | JSON 不可解析 | `face-server` 返回空 `fields` 与原文 `text`；`udpay` 视为缺失字段 | 检查输入清晰度与提示词 |
 | 模型非法 `\u` 转义 | `ParseJSONObject` 经 `repairUnicodeEscapes` 容错修复 | 避免单字段异常导致整段 JSON 丢失 |
 
+
+## 真实版式分层回归评测
+
+评测工具：`cmd/layout-eval`。按真实重新分类数据目录分层抽样，分别执行：
+
+- `ocr.DetectLayout`（版式文本检测）
+- `brazil.BrazilScheme.Extract`（配方字段提取）
+- `engine.Engine.Recognize`（完整 ONNX 流水线）
+
+口径：OCR 层不因版式未知返回拒绝结果或错误；目标版式检查版式命中、`document_type` 和核心字段完整度；巴西非目标版式检查字段为空；非巴西证件检查仅识别姓名、其他字段为空。`br_rg_2018` 目录无真实分层样本时，用“旧规则会命中 2018 的真实样本”做不误路由审计。
+
+本次本地重新分类数据抽样结果（2026-12-18，共 107 份，全部解码/引擎调用 0 错误、0 不可读）：
+
+| 版式 / 类别 | 样本数 | DetectLayout 命中 | 引擎 document_type 命中 | BrazilScheme document_type 命中 | 引擎核心字段完整 | BrazilScheme 核心字段完整 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `br_cin_2022` | 11 | 11 | 11 | 11 | 11 | 11 |
+| `br_rg_sp_1983` | 10 | 9 | 10 | 10 | 7 | 7 |
+| `br_rg_2018` | 0 | - | - | - | - | - |
+| `br_rg_legacy`（26 州各 1 份） | 26 | 25 | 26 | 26 | 15 | 15 |
+| `br_cnh_2025`（目录 `br_cnh_numbered`） | 10 | 6 | 10 | 10 | 4 | 2 |
+| `br_cnh_legacy`（含 denatran 子型） | 10 | 8 | 10 | 10 | 1 | 0 |
+| 巴西非目标：`br_rnm` / `br_ctps` / 职业卡 / 职能卡 | 20 / 16 / 2 / 1 | - | 全部 `document_type` 为空、字段为空 | 同左 | - | - |
+| 非巴西证件：`foreign_passport` | 1 | - | `document_type` 为空、仅姓名 | 同左 | - | - |
+
+补充说明：
+
+- `br_rg_2018` 在 3110 份重新分类样本中实际样本数为 0；真实抽样中有 6 份会命中旧版宽松规则（`FATOR RH + CPF` 且无 `INSTITUTO DE IDENTIFICACAO`）：分别实际为 `br_cin_2022` 1 份、`br_rg_sp_1983` 1 份、`br_rg_legacy` 4 份；新 `DetectLayout` 将其路由到 `br_rg_2018` 的数量为 0。
+- `br_cnh_2025` 与 `br_cnh_legacy` 的版式判定差异主要来自 OCR 对 4a/4b/4c/4d 编号栏位识别不稳定及分类清单中的边界样本，引擎 `document_type` 均为 `br_cnh`；旧版 CNH 核心字段完整率偏低，仍依赖后续字段解析增强。
+- 复现命令：
+
+```bash
+ORT_LIB_PATH=/path/to/onnxruntime \
+  CGO_ENABLED=0 go run ./cmd/layout-eval \
+  -root /path/to/巴西证件_重新分类 \
+  -models /path/to/models/ppocr \
+  -per-layout 10 -rg-states 1 -per-non-target 25 \
+  -include RG-122,CIN-232-RG -threads 4 \
+  -out /tmp/layout-eval.json
+```
+
 ## 证据索引
 
 | 事实 | 代码位置 |
@@ -144,6 +186,7 @@ sequenceDiagram
 | JSON 解析、CPF/RG 校验与 CNH CPF 恢复 | `internal/core/ocr/fields.go` |
 | 竖图判定、旋转与方向重试打分 | `internal/core/ocr/image.go`、`internal/core/ocr/orient.go` |
 | 版式文本检测 | `internal/core/ocr/layout.go` |
+| 真实版式分层回归评测 | `cmd/layout-eval/main.go` |
 | `face-server` `/ocr` 处理与重试 | `cmd/face-server/main.go`（`handleOCR`、`recognizeOriented`） |
 | `udpay` OCR 编排与默认值 | `internal/adapter/udpay/engine_core.go`、`internal/adapter/udpay/config.go`、`cmd/udpay/main.go` |
 | 工作台重复熔断 | `web/index.html`（`detectRepetition`、`trimRepetition`） |

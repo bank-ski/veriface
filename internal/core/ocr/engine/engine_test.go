@@ -83,6 +83,60 @@ func TestPassportFieldsTD3(t *testing.T) { // ICAO 9303 标准示例（TD3 2×44
 	}
 }
 
+func TestPassportFieldsDataPageFallback(t *testing.T) {
+	lines := []string{
+		"REPUBLICA FEDERATIVA DO BRASIL",
+		"PASSAPORTE / PASSPORT",
+		"TIPO / TYPE P PAIS EMISSOR / ISSUING COUNTRY BRA",
+		"SOBRENOME / SURNAME SILVA",
+		"NOME(S) / GIVEN NAMES JOAO",
+		"NACIONALIDADE / NATIONALITY BRASILEIRO(A)",
+		"DATA DE NASCIMENTO / DATE OF BIRTH 12/08/1990",
+		"SEXO / SEX M",
+		"DATA DE VALIDADE / DATE OF EXPIRY 15/04/2030",
+		"DATA DE EMISSAO / DATE OF ISSUE 01/01/2020",
+		"AUTORIDADE / AUTHORITY DPF",
+		"Nº DO PASSAPORTE / PASSPORT NO AB1234567",
+	}
+	fields, docType := passportFields([]*side{{fieldRows: lines}})
+	if docType != "passport" {
+		t.Fatalf("docType=%q，期望 passport", docType)
+	}
+	want := map[string]string{
+		"full_name": "SILVA JOAO", "passport_number": "AB1234567",
+		"date_of_birth": "1990-08-12", "expiry_date": "2030-04-15",
+		"issue_date": "2020-01-01", "sex": "M", "nationality": "BRA",
+		"issuing_authority": "DPF",
+	}
+	for k, v := range want {
+		if fields[k] != v {
+			t.Errorf("%s=%q，期望 %q", k, fields[k], v)
+		}
+	}
+}
+
+func TestPassportFieldsTD3Precedence(t *testing.T) {
+	lines := []string{
+		"P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<",
+		"L898902C36UTO7408122F1204159ZE184226B<<<<<10",
+		"SOBRENOME / SURNAME OTHER",
+		"NOME(S) / GIVEN NAMES NAME",
+		"DATA DE NASCIMENTO 01/01/2000",
+		"DATA DE VALIDADE 01/01/2035",
+		"PASSAPORTE NO ABC123456",
+	}
+	fields, _ := passportFields([]*side{{fieldRows: lines}})
+	if fields["passport_number"] != "L898902C3" {
+		t.Fatalf("TD3 护照号应优先: %q", fields["passport_number"])
+	}
+	if fields["date_of_birth"] != "1974-08-12" {
+		t.Fatalf("TD3 出生日期应优先: %q", fields["date_of_birth"])
+	}
+	if fields["full_name"] != "ERIKSSON ANNA MARIA" {
+		t.Fatalf("TD3 姓名应优先: %q", fields["full_name"])
+	}
+}
+
 // TestRecognizeRealSample 需要本地模型与一张真实证件图，默认跳过：
 //
 //	ORT_LIB_PATH=... OCR_ENGINE_TEST_IMAGE="testdata/巴西证件/CIN/3/正面.png" \

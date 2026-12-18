@@ -63,6 +63,21 @@ func TestDocumentPreset(t *testing.T) {
 			t.Fatalf("%s preset missing %s: %v", documentType, want, fields)
 		}
 	}
+	// 族级别名与后缀归并到基础预设。
+	for documentType, want := range map[string]string{
+		"br_rg_legacy": "rg_number", "br_rg_legacy_MG": "rg_number",
+		"br_cnh_legacy": "register_number", "br_cnh_legacy_denatran": "register_number",
+	} {
+		found := false
+		for _, f := range DocumentPreset(documentType) {
+			if f == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("DocumentPreset(%q) missing %s", documentType, want)
+		}
+	}
 	// 返回副本，调用方修改不影响共享预设。
 	fields := DocumentPreset("br_cin")
 	fields[0] = "mutated"
@@ -110,7 +125,9 @@ func TestLayoutPrompt(t *testing.T) {
 		"br_cin_2022":   "br_cin",
 		"br_rg_sp_1983": "br_rg",
 		"br_rg_2018":    "br_rg",
+		"br_rg_legacy":  "br_rg",
 		"br_cnh_2025":   "br_cnh",
+		"br_cnh_legacy": "br_cnh",
 	}
 	for version, base := range versions {
 		prompt, ok := LayoutPrompt(version)
@@ -140,6 +157,19 @@ func TestLayoutPrompt(t *testing.T) {
 			t.Fatalf("LayoutPrompt(%q) must equal %q", alias, version)
 		}
 	}
+	// 族级别名与州/子型后缀归并到族级 prompt。
+	for alias, version := range map[string]string{
+		"br_rg_legacy_state":           "br_rg_legacy",
+		"br_rg_legacy_MG":              "br_rg_legacy",
+		"br_cnh_legacy_denatran":       "br_cnh_legacy",
+		"br_cnh_legacy_denatran_infra": "br_cnh_legacy",
+	} {
+		want, _ := LayoutPrompt(version)
+		got, ok := LayoutPrompt(alias)
+		if !ok || got != want {
+			t.Fatalf("LayoutPrompt(%q) must equal %q", alias, version)
+		}
+	}
 	// 没有版式文件的预设继续走通用 KIE 模板。
 	for _, documentType := range []string{"passport", "national_id", "cn_resident_id", "../prompts/br_cin_2022"} {
 		if _, ok := LayoutPrompt(documentType); ok {
@@ -151,7 +181,7 @@ func TestLayoutPrompt(t *testing.T) {
 func TestPromptForPresetUsesLayout(t *testing.T) {
 	for _, documentType := range []string{
 		"br_cin", "br_rg", "br_cnh",
-		"br_cin_2022", "br_rg_sp_1983", "br_rg_2018", "br_cnh_2025",
+		"br_cin_2022", "br_rg_sp_1983", "br_rg_2018", "br_rg_legacy", "br_cnh_2025", "br_cnh_legacy",
 	} {
 		want, ok := LayoutPrompt(documentType)
 		if !ok {

@@ -240,25 +240,6 @@ func hasPassportMRZ(sides []*side) bool {
 	return false
 }
 
-// passportFields 用 TD3（2×44）机读区解析护照基础字段。
-func passportFields(sides []*side) (map[string]string, string) {
-	for _, sd := range sides {
-		mrz, ok := pipeline.ParseMRZ(sd.fieldRows)
-		if !ok || mrz.Format != "TD3" {
-			continue
-		}
-		return map[string]string{
-			"full_name":       mrz.MRZName(),
-			"passport_number": mrz.DocumentNumber,
-			"date_of_birth":   mrz.DateOfBirth,
-			"expiry_date":     mrz.ExpiryDate,
-			"nationality":     mrz.Nationality,
-			"sex":             mrz.Sex,
-		}, "passport"
-	}
-	return map[string]string{}, "passport"
-}
-
 // collectLineTexts 收集两面的识别行与机读区文本。
 func collectLineTexts(sides []*side) []string {
 	var texts []string

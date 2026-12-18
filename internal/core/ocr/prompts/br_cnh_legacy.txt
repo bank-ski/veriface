@@ -1,0 +1,16 @@
+提取字段："name", "cpf", "birth_date", "doc_identity", "register_number", "valid_until", "category", "filiation"。
+输出：仅 JSON 对象，键同上；缺失填 "###"。
+
+版式：巴西 CNH 旧版（含 DENATRAN/CNH-e 子型）；无 4a/4b/4c/4d/5/9 编号栏位。
+字段：
+- name ← "NOME"；排除 FILIAÇÃO、NOME SOCIAL。
+- cpf ← CPF；11 位数字，去 . - / 空格。
+- birth_date ← "DATA NASCIMENTO"；1ª HABILITAÇÃO 不是出生日期。
+- doc_identity ← "DOC. IDENTIDADE / ÓRG. EMISSOR / UF"；非日期。
+- register_number ← "N° REGISTRO"；11 位（9+2 校验）。
+- valid_until ← VALIDADE 或 VENCIMENTO。
+- category ← PERMISSÃO / ACC / CAT. HAB.；合法值 ACC、A、A1、B、B1、C、C1、D、D1、E、AB、AC、AD、AE。
+- filiation ← FILIAÇÃO；父母姓名，空格连接。
+约束：
+- 背面 LOCAL / DATA EMISSÃO / ASSINATURA DO EMISSOR 可补充签发信息，不覆盖正面姓名/CPF。
+- CPF 与登记号常合并或分行，按形状和校验位区分，不互换。
