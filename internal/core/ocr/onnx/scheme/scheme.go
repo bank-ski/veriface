@@ -5,7 +5,7 @@
 // 配方：换一个国家只新增一个 Scheme 实现，宿主与管线不动。
 package scheme
 
-import "veriface/internal/core/ocr/pipeline"
+import "veriface/internal/core/ocr/onnx/pipeline"
 
 // Check 校验面板上的一项检查（页面逐项展示）。
 type Check struct {

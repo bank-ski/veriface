@@ -19,7 +19,7 @@ import (
 	adka2av2 "google.golang.org/adk/v2/server/adka2a/v2"
 	"google.golang.org/adk/v2/session"
 
-	"veriface/internal/core/ocr/engine"
+	"veriface/internal/core/ocr/onnx"
 )
 
 const (
@@ -160,7 +160,7 @@ func main() {
 	modelName := flag.String("model", "onnx-ocr", "OpenAI model alias returned by /v1/models")
 	webDir := flag.String("web-dir", "web", "Static UI directory served at / (protocol workbench)")
 	ocrEngine := flag.String("ocr-engine", "stub", "OCR backend: stub|onnx")
-	ocrModels := flag.String("ocr-models", engine.DefaultModelDir(), "ONNX OCR model directory (det/cls/doc_ori/rec)")
+	ocrModels := flag.String("ocr-models", onnx.DefaultModelDir(), "ONNX OCR model directory (det/cls/doc_ori/rec)")
 	ocrRec := flag.String("ocr-rec", "", "Override ONNX rec model file name")
 	ocrDict := flag.String("ocr-dict", "", "Override ONNX rec dictionary file name")
 	flag.Parse()

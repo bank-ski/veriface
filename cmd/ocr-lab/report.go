@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"veriface/internal/core/ocr/brazil"
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/brazil"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // reportStat 报告头部统计。

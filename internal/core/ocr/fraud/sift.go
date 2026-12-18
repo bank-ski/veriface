@@ -5,7 +5,7 @@ import (
 	"math"
 	"sort"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // siftPoint 表示二维坐标点。

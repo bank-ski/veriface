@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"veriface/internal/core/ocr/brazil"
+	"veriface/internal/core/ocr/onnx/brazil"
 )
 
 func TestSessionEndsWithForgeryPlaceholder(t *testing.T) {

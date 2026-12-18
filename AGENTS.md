@@ -27,7 +27,9 @@ cmd/udpay         UDPay 适配层入口（purego + Postgres）
 cmd/demo          批量 OCR CLI
 cmd/a2a-client    A2A 客户端
 internal/core/face     ONNX 人脸核心
-internal/core/ocr      OCR 核心（提示词/调用/解析）
+internal/core/ocr      共享版式文本工具（DetectLayout）
+internal/core/ocr/llm  大模型版 OCR（OpenAI Client / 提示词 / 字段解析校验）
+internal/core/ocr/onnx ONNX 版 OCR（引擎 / pipeline / 巴西与通用配方）
 internal/agent/ocragent ADK LLMAgent 封装
 internal/adapter/udpay    UDPay 适配层（Engine 端口 + CoreEngine）
 web/            OCR 工作台；web/face/ 体验页与三语语音；web/identity-face/ 人脸采集页前端源码（生产由 veriface-frontend 托管）
@@ -43,7 +45,7 @@ docs/             文档体系
 
 ```bash
 CGO_ENABLED=0 go build ./...
-CGO_ENABLED=0 go test ./internal/core/ocr ./internal/adapter/udpay
+CGO_ENABLED=0 go test ./internal/core/ocr/... ./internal/adapter/udpay
 gofmt -w cmd internal
 
 ./scripts/start_server.sh   # 18499
@@ -61,8 +63,8 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 
 ## 架构规则
 
-- 核心库（`internal/core/face`、`internal/core/ocr`）不得引入 HTTP、鉴权、协议格式；
-- 官方提示词、中文别名、文档预设只在 `internal/core/ocr` 维护；
+- 核心库（`internal/core/face`、`internal/core/ocr/...`）不得引入 HTTP、鉴权、协议格式；
+- 官方提示词、中文别名、文档预设只在 `internal/core/ocr/llm` 维护；
 - API 层只做解析/校验/序列化；
 - 新业务接入新建自包含 adapter，通过端口注入核心；**不要为适配器在 face-server 加专用端点**；
 - 适配器（如 `internal/adapter/udpay`）是外部系统防腐层，保持自包含单包，不套 DDD 四层；
@@ -81,8 +83,8 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 
 ## 测试与验证
 
-- 改核心库：至少跑 `go test ./internal/core/ocr`（新增用例覆盖提示词/解析）；
-- 改 OCR 模式/提示词：跑 `go test ./internal/core/ocr ./internal/adapter/udpay`；性能对比必须让 llama-server 带 `--no-cache-prompt`；`OCR_IMAGE_MODE`/`OCR_PROMPT_MODE` 未知值应启动失败；
+- 改核心库：至少跑 `go test ./internal/core/ocr/...`（新增用例覆盖提示词/解析）；
+- 改 OCR 模式/提示词：跑 `go test ./internal/core/ocr/... ./internal/adapter/udpay`；性能对比必须让 llama-server 带 `--no-cache-prompt`；`OCR_IMAGE_MODE`/`OCR_PROMPT_MODE` 未知值应启动失败；
 - 改适配层：跑 `go test ./internal/adapter/udpay`，涉及状态/存档时跑集成测试；
 - 改 HTTP：用真实 curl 验证 `/verify`、`/liveness`、`/action`、`/ocr`；
 - 改体验页：用浏览器实测采集流程，不接受只改代码不验证；

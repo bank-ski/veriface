@@ -1,11 +1,11 @@
 package main
 
-import "veriface/internal/core/ocr/engine"
+import "veriface/internal/core/ocr/onnx"
 
 // ocrModels 是共享模型装载器的本地别名；评测台与 a2a-server 使用同一套
 // 模型文件、字典校验与默认 rec 选型。
-type ocrModels = engine.Models
+type ocrModels = onnx.Models
 
-func newOCRModels(dir string) *engine.Models { return engine.NewModels(dir) }
+func newOCRModels(dir string) *onnx.Models { return onnx.NewModels(dir) }
 
-func defaultModelDir() string { return engine.DefaultModelDir() }
+func defaultModelDir() string { return onnx.DefaultModelDir() }

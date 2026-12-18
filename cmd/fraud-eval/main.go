@@ -1,5 +1,6 @@
-// 防伪评测：读取 samples.tsv（id\tlayout\tfront\tback），对正面跑完整 OCR 引擎，
-// 输出每样本的 FraudReport（检查项/状态/风险分）与耗时。仅本地使用，产物含路径与细节。
+// 防伪评测：读取 samples.tsv（id\tlayout\tfront\tback），对正面原图直接做图像级
+// 防伪检查（不跑 OCR 流水线），输出每样本的 FraudReport（检查项/状态/风险分）与耗时。
+// 仅本地使用，产物含路径与细节。
 package main
 
 import (
@@ -14,7 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"veriface/internal/core/ocr/engine"
+	"veriface/internal/core/ocr/fraud"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 type row struct {
@@ -46,7 +48,6 @@ type resultOut struct {
 func main() {
 	samplesPath := flag.String("samples", ".bench/fraud/samples.tsv", "samples tsv")
 	outputPath := flag.String("out", ".bench/fraud/results-go.jsonl", "output jsonl")
-	modelsPath := flag.String("models", "models/ppocr", "models dir")
 	threads := flag.Int("threads", 2, "worker count")
 	flag.Parse()
 
@@ -104,12 +105,6 @@ func main() {
 	}
 	defer out.Close()
 
-	models := engine.NewModels(*modelsPath)
-	eng := engine.New(models)
-	if err := eng.Load(); err != nil {
-		panic(err)
-	}
-
 	start := time.Now()
 	var next int64 = -1
 	var count int64
@@ -124,7 +119,7 @@ func main() {
 				return
 			}
 			x := pending[i]
-			line := runOne(eng, x)
+			line := runOne(x)
 			mu.Lock()
 			_, _ = w.WriteString(line)
 			_ = w.WriteByte('\n')
@@ -144,7 +139,7 @@ func main() {
 	fmt.Printf("go done %d wall=%.0fs\n", count, time.Since(start).Seconds())
 }
 
-func runOne(eng *engine.Engine, x row) string {
+func runOne(x row) string {
 	t0 := time.Now()
 	fail := func(msg string) string {
 		ms := float64(time.Since(t0).Microseconds()) / 1000
@@ -155,21 +150,16 @@ func runOne(eng *engine.Engine, x row) string {
 	if err != nil {
 		return fail(err.Error())
 	}
-	res, err := eng.Recognize(raw, nil, nil)
-	if err != nil {
-		return fail(err.Error())
-	}
+	img, decodeErr := pipeline.DecodeImage(raw)
+	report := fraud.Default().Check(raw, img)
 	ms := float64(time.Since(t0).Microseconds()) / 1000
-	out := resultOut{ID: x.ID, Layout: x.Layout, Ms: ms, Unreadable: res.Unreadable, Type: res.DocumentType}
-	if res.Fraud != nil {
-		out.Version = res.Fraud.Version
-		out.Risk = res.Fraud.RiskScore
-		for _, c := range res.Fraud.Checks {
-			out.Checks = append(out.Checks, checkOut{Key: c.Key, Status: string(c.Status), Detail: c.Detail, Score: c.Score})
-		}
-		if out.Checks == nil {
-			out.Checks = []checkOut{}
-		}
+	out := resultOut{ID: x.ID, Layout: x.Layout, Ms: ms, Unreadable: decodeErr != nil,
+		Version: report.Version, Risk: report.RiskScore}
+	for _, c := range report.Checks {
+		out.Checks = append(out.Checks, checkOut{Key: c.Key, Status: string(c.Status), Detail: c.Detail, Score: c.Score})
+	}
+	if out.Checks == nil {
+		out.Checks = []checkOut{}
 	}
 	b, _ := json.Marshal(out)
 	return string(b)

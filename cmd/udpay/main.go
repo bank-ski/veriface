@@ -21,8 +21,11 @@ import (
 
 	"veriface/internal/adapter/udpay"
 	"veriface/internal/core/face"
-	"veriface/internal/core/ocr"
-	ocrengine "veriface/internal/core/ocr/engine"
+	"veriface/internal/core/ocr/direction"
+	"veriface/internal/core/ocr/fraud"
+	"veriface/internal/core/ocr/llm"
+	ocrengine "veriface/internal/core/ocr/onnx"
+	"veriface/internal/core/ocr/precheck"
 )
 
 // 构建时由 -ldflags -X 注入；/health/live 与启动日志会带上，便于确认线上版本。
@@ -97,6 +100,7 @@ func main() {
 			Webhook:  &udpay.WebhookClient{Config: cfg},
 			Config:   cfg,
 			Profiles: udpay.NewLegacyProfiles(db, cfg.EncryptionKey, cfg.EncryptionKeyPrevious, cfg.APIKeySecret),
+			Guard:    &precheck.Guard{Fraud: fraud.Default()},
 		},
 		StaticRoot: cfg.StaticDir,
 		Version:    buildVersion,
@@ -225,17 +229,17 @@ func buildEngine(cfg udpay.Config) (udpay.Engine, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	orient := ocr.NewOrientationNormalizer(nil)
+	var orient *direction.Normalizer
 	closers := []func(){faceEngine.Close}
 	if runner, derr := ocrengine.OpenDocOri(cfg.OCRModelDir); derr != nil {
 		slog.Warn("文档方向模型未加载，OCR 方向归一降级为不旋转",
 			"dir", cfg.OCRModelDir, "err", derr)
 	} else {
-		orient = ocr.NewOrientationNormalizer(runner)
+		orient = direction.New(runner)
 		closers = append(closers, runner.Close)
 	}
 	// 模型别名固定为 MiniCPM OCR 服务启动时的 --alias（core/ocr 默认 minicpm-ocr）。
-	ocrClient := ocr.New(ocr.Config{BaseURL: cfg.OCRBaseURL, Timeout: 5 * time.Minute})
+	ocrClient := llm.New(llm.Config{BaseURL: cfg.OCRBaseURL, Timeout: 5 * time.Minute})
 	engine := &udpay.CoreEngine{Face: faceEngine, OCR: ocrClient, Orient: orient,
 		ImageMode: cfg.OCRImageMode, PromptMode: cfg.OCRPromptMode}
 	return engine, func() {

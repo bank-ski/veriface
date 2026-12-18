@@ -11,7 +11,7 @@ import (
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // 展示层叠加绘制（仅 cmd 宿主使用，核心库不出图）。

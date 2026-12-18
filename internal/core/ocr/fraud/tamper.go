@@ -6,7 +6,7 @@ import (
 	"math"
 	"sort"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // AnalyzeImageTamper 检测近纯色区域与复制移动篡改。

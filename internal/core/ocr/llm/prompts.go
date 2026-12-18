@@ -1,4 +1,4 @@
-package ocr
+package llm
 
 import (
 	"embed"

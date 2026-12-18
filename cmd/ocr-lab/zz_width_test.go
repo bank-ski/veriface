@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 func TestRecWidthSpaces(t *testing.T) {

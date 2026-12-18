@@ -19,8 +19,11 @@ import (
 	"time"
 
 	"veriface/internal/core/face"
-	"veriface/internal/core/ocr"
-	ocrengine "veriface/internal/core/ocr/engine"
+	"veriface/internal/core/ocr/direction"
+	"veriface/internal/core/ocr/fraud"
+	"veriface/internal/core/ocr/llm"
+	ocrengine "veriface/internal/core/ocr/onnx"
+	"veriface/internal/core/ocr/precheck"
 )
 
 const maxImageBytes = 12 << 20
@@ -31,8 +34,8 @@ type server struct {
 	livenessThreshold float64
 	liveRatio         float64
 	modelVersion      string
-	ocr               *ocr.Client
-	orient            *ocr.OrientationNormalizer
+	ocr               *llm.Client
+	guard             *precheck.Guard
 }
 
 func main() {
@@ -56,13 +59,14 @@ func main() {
 	}
 	defer engine.Close()
 
-	orient := ocr.NewOrientationNormalizer(nil)
+	var orient *direction.Normalizer
 	if runner, oerr := ocrengine.OpenDocOri(*ocrModels); oerr != nil {
 		log.Printf("ocr orientation model unavailable (%s): %v; orientation normalization disabled", *ocrModels, oerr)
 	} else {
-		orient = ocr.NewOrientationNormalizer(runner)
+		orient = direction.New(runner)
 		defer runner.Close()
 	}
+	guard := &precheck.Guard{Fraud: fraud.Default(), Orient: orient}
 
 	s := &server{
 		engine:            engine,
@@ -70,8 +74,8 @@ func main() {
 		livenessThreshold: *livenessThreshold,
 		liveRatio:         *liveRatio,
 		modelVersion:      engine.ModelVersion(),
-		ocr:               ocr.New(ocr.Config{BaseURL: *ocrURL, Model: *ocrModel, Timeout: 3 * time.Minute}),
-		orient:            orient,
+		ocr:               llm.New(llm.Config{BaseURL: *ocrURL, Model: *ocrModel, Timeout: 3 * time.Minute}),
+		guard:             guard,
 	}
 
 	mux := http.NewServeMux()
@@ -389,18 +393,25 @@ type ocrResponse struct {
 	ElapsedMs int64          `json:"elapsed_ms"`
 	Truncated bool           `json:"truncated,omitempty"`
 	Rotation  int            `json:"rotation_degrees,omitempty"`
+	Fraud     *fraud.Report  `json:"fraud,omitempty"`
 }
 
-// recognizeOriented 先用专用文档方向分类模型（doc-ori）把图片归一为正向，
-// 再送大模型识别；模型缺失或低置信时按原图继续（fail closed），返回采用的修正角。
-func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt string) (ocr.Result, int, error) {
-	normalized, nerr := s.orient.Normalize(raw)
-	if nerr != nil {
-		log.Printf("ocr orientation normalize failed: %v; using original image", nerr)
-		normalized = ocr.Normalized{Bytes: raw}
+// errFraudRejected 表示前置防伪检测未通过，OCR 在调用大模型前被中断。
+var errFraudRejected = errors.New("防伪检测未通过")
+
+// recognizeOriented 通过前置门禁完成 doc-ori 方向归一与图像级防伪检查：
+// 未通过立即中断并返回 errFraudRejected；通过后才送大模型识别。
+func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt string) (llm.Result, int, *fraud.Report, error) {
+	verdict := s.guard.CheckOriented(raw)
+	if verdict.Normalized.Info.DecidedBy == "decode-error" {
+		log.Printf("ocr orientation normalize failed: invalid image; using original image")
 	}
-	result, err := s.ocr.Chat(ctx, [][]byte{normalized.Bytes}, prompt, 4096)
-	return result, normalized.Info.Angle, err
+	report := verdict.Report
+	if verdict.Rejected() {
+		return llm.Result{}, verdict.Normalized.Info.Angle, &report, errFraudRejected
+	}
+	result, err := s.ocr.Chat(ctx, [][]byte{verdict.Normalized.Bytes}, prompt, 4096)
+	return result, verdict.Normalized.Info.Angle, &report, err
 }
 
 func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
@@ -421,15 +432,28 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "text"
 	}
-	prompt, isKIE := ocr.PromptFor(mode, r.FormValue("fields"))
+	prompt, isKIE := llm.PromptFor(mode, r.FormValue("fields"))
 
 	raw, err := readUpload(images[0])
 	if err != nil {
 		writeFaceError(w, err)
 		return
 	}
-	result, rotation, err := s.recognizeOriented(r.Context(), raw, prompt)
+	result, rotation, fraudReport, err := s.recognizeOriented(r.Context(), raw, prompt)
 	if err != nil {
+		if errors.Is(err, errFraudRejected) {
+			message := "防伪检测未通过"
+			if fraudReport != nil {
+				if reason := fraudReport.Reason(); reason != "" {
+					message = reason
+				}
+			}
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"error": &face.Error{Code: "FRAUD_REJECTED", Message: message},
+				"fraud": fraudReport,
+			})
+			return
+		}
 		code := "OCR_ERROR"
 		if strings.Contains(err.Error(), "unavailable") {
 			code = "OCR_UNAVAILABLE"
@@ -446,21 +470,22 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 		ElapsedMs: result.Elapsed.Milliseconds(),
 		Truncated: result.Truncated(),
 		Rotation:  rotation,
+		Fraud:     fraudReport,
 	}
 	if isKIE {
-		if fields := ocr.ParseJSONObject(out.Text); fields != nil {
+		if fields := llm.ParseJSONObject(out.Text); fields != nil {
 			cpf, _ := fields["cpf"].(string)
 			// 旋转 CNH 上 4d CPF 与 5 Nº REGISTRO 常被对调；把 CPF 形状的
 			// register_number 收回到 cpf，避免“图上有 CPF、结果却缺 CPF”。
 			if mode == "br_cnh" || mode == "br_cnh_2025" || mode == "br_cnh_legacy" || mode == "br_cnh_legacy_denatran" || mode == "br_cnh_legacy_denatran_infra" {
 				if reg, ok := fields["register_number"].(string); ok {
-					cpf, reg = ocr.RecoverCNHCPF(cpf, reg)
+					cpf, reg = llm.RecoverCNHCPF(cpf, reg)
 					fields["register_number"] = reg
 				}
 			}
-			cpf = ocr.NormalizeCPF(cpf)
+			cpf = llm.NormalizeCPF(cpf)
 			if cpf != "" && cpf != "###" {
-				valid := ocr.ValidateCPF(cpf)
+				valid := llm.ValidateCPF(cpf)
 				out.CPFValid = &valid
 				if !valid {
 					cpf = "###"
@@ -468,7 +493,7 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 			}
 			fields["cpf"] = cpf
 			if mode == "br_rg" || mode == "br_rg_sp_1983" || mode == "br_rg_2018" || mode == "br_rg_legacy" || mode == "br_rg_legacy_state" {
-				if raw, ok := fields["rg_number"].(string); ok && !ocr.ValidateRG(raw) {
+				if raw, ok := fields["rg_number"].(string); ok && !llm.ValidateRG(raw) {
 					fields["rg_number"] = "###"
 				}
 			}

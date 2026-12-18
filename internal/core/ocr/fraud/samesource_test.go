@@ -10,7 +10,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 func syntheticDoc(seed int64, w, h int) *image.NRGBA {

@@ -1,4 +1,4 @@
-package ocr
+package direction
 
 import (
 	"bytes"
@@ -70,9 +70,9 @@ func decodeBounds(t *testing.T, raw []byte) (image.Rectangle, image.Image) {
 	return img.Bounds(), img
 }
 
-func TestOrientationNormalizerStaysUpright(t *testing.T) {
+func TestNormalizerStaysUpright(t *testing.T) {
 	raw := testOriImage(t)
-	n := NewOrientationNormalizer(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
+	n := New(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
 	out, err := n.Normalize(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -83,11 +83,14 @@ func TestOrientationNormalizerStaysUpright(t *testing.T) {
 	if !bytes.Equal(out.Bytes, raw) {
 		t.Fatal("0° 判定不应重编码原图")
 	}
+	if out.Image == nil || out.Image.Bounds().Dx() != 32 || out.Image.Bounds().Dy() != 16 {
+		t.Fatalf("0° 判定应提供原尺寸解码图，实际 %v", out.Image)
+	}
 }
 
-func TestOrientationNormalizerRotate90(t *testing.T) {
+func TestNormalizerRotate90(t *testing.T) {
 	raw := testOriImage(t)
-	n := NewOrientationNormalizer(&fixedOriRunner{outputs: [][]float32{oriOutput(90)}})
+	n := New(&fixedOriRunner{outputs: [][]float32{oriOutput(90)}})
 	out, err := n.Normalize(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +102,9 @@ func TestOrientationNormalizerRotate90(t *testing.T) {
 	if bounds.Dx() != 16 || bounds.Dy() != 32 {
 		t.Fatalf("旋转 90° 后尺寸 = %dx%d，期望 16x32", bounds.Dx(), bounds.Dy())
 	}
+	if out.Image == nil || out.Image.Bounds().Dx() != 16 || out.Image.Bounds().Dy() != 32 {
+		t.Fatalf("旋转 90° 后解码像素尺寸 = %v，期望 16x32", out.Image.Bounds())
+	}
 	// 原左上红块顺时针 90° 后位于右上区域（x 12, y 4）。
 	r, g, b, _ := img.At(12, 4).RGBA()
 	if r>>8 < 180 || g>>8 > 90 || b>>8 > 90 {
@@ -106,9 +112,9 @@ func TestOrientationNormalizerRotate90(t *testing.T) {
 	}
 }
 
-func TestOrientationNormalizerRotate180(t *testing.T) {
+func TestNormalizerRotate180(t *testing.T) {
 	raw := testOriImage(t)
-	n := NewOrientationNormalizer(&fixedOriRunner{outputs: [][]float32{oriOutput(180)}})
+	n := New(&fixedOriRunner{outputs: [][]float32{oriOutput(180)}})
 	out, err := n.Normalize(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -127,9 +133,9 @@ func TestOrientationNormalizerRotate180(t *testing.T) {
 	}
 }
 
-func TestOrientationNormalizerLowConfidenceFailsClosed(t *testing.T) {
+func TestNormalizerLowConfidenceFailsClosed(t *testing.T) {
 	raw := testOriImage(t)
-	n := NewOrientationNormalizer(&fixedOriRunner{outputs: [][]float32{uniformOri()}})
+	n := New(&fixedOriRunner{outputs: [][]float32{uniformOri()}})
 	out, err := n.Normalize(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -142,11 +148,11 @@ func TestOrientationNormalizerLowConfidenceFailsClosed(t *testing.T) {
 	}
 }
 
-func TestOrientationNormalizerNilRunner(t *testing.T) {
+func TestNormalizerNilRunner(t *testing.T) {
 	raw := testOriImage(t)
-	for name, n := range map[string]*OrientationNormalizer{
+	for name, n := range map[string]*Normalizer{
 		"nil receiver": nil,
-		"nil runner":   NewOrientationNormalizer(nil),
+		"nil runner":   New(nil),
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := n.Normalize(raw)
@@ -163,9 +169,9 @@ func TestOrientationNormalizerNilRunner(t *testing.T) {
 	}
 }
 
-func TestOrientationNormalizerDecodeError(t *testing.T) {
+func TestNormalizerDecodeError(t *testing.T) {
 	raw := []byte("not an image")
-	n := NewOrientationNormalizer(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
+	n := New(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
 	out, err := n.Normalize(raw)
 	if err == nil {
 		t.Fatal("非法图片应返回解码错误")
@@ -175,12 +181,12 @@ func TestOrientationNormalizerDecodeError(t *testing.T) {
 	}
 }
 
-func TestOrientationNormalizerPairPrior(t *testing.T) {
+func TestNormalizerPairPrior(t *testing.T) {
 	frontRaw := testOriImage(t)
 	backRaw := testOriImage(t)
 	// front 判 90°，back 低置信 → 用 front 角度作先验重判 back。
 	runner := &fixedOriRunner{outputs: [][]float32{oriOutput(90), uniformOri(), uniformOri()}}
-	n := NewOrientationNormalizer(runner)
+	n := New(runner)
 	front, back := n.NormalizePair(frontRaw, backRaw)
 	if front.Info.Angle != 90 || front.Info.DecidedBy != "doc-ori" {
 		t.Fatalf("front info = %+v", front.Info)
@@ -196,12 +202,12 @@ func TestOrientationNormalizerPairPrior(t *testing.T) {
 	}
 }
 
-func TestOrientationNormalizerPairReversePrior(t *testing.T) {
+func TestNormalizerPairReversePrior(t *testing.T) {
 	frontRaw := testOriImage(t)
 	backRaw := testOriImage(t)
 	// front 低置信、back 判 270° → 反向跨面先验修正 front。
 	runner := &fixedOriRunner{outputs: [][]float32{uniformOri(), oriOutput(270), uniformOri()}}
-	n := NewOrientationNormalizer(runner)
+	n := New(runner)
 	front, back := n.NormalizePair(frontRaw, backRaw)
 	if front.Info.Angle != 270 || front.Info.DecidedBy != "doc-prior" {
 		t.Fatalf("front info = %+v", front.Info)
@@ -214,11 +220,11 @@ func TestOrientationNormalizerPairReversePrior(t *testing.T) {
 	}
 }
 
-func TestOrientationNormalizerPairBothUncertain(t *testing.T) {
+func TestNormalizerPairBothUncertain(t *testing.T) {
 	frontRaw := testOriImage(t)
 	backRaw := testOriImage(t)
 	runner := &fixedOriRunner{outputs: [][]float32{uniformOri(), uniformOri()}}
-	n := NewOrientationNormalizer(runner)
+	n := New(runner)
 	front, back := n.NormalizePair(frontRaw, backRaw)
 	if front.Info.Rotated || !front.Info.Uncertain || back.Info.Rotated || !back.Info.Uncertain {
 		t.Fatalf("两面低置信应不旋转：front=%+v back=%+v", front.Info, back.Info)
@@ -231,9 +237,9 @@ func TestOrientationNormalizerPairBothUncertain(t *testing.T) {
 	}
 }
 
-func TestOrientationNormalizerPairEmptyBack(t *testing.T) {
+func TestNormalizerPairEmptyBack(t *testing.T) {
 	frontRaw := testOriImage(t)
-	n := NewOrientationNormalizer(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
+	n := New(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
 	front, back := n.NormalizePair(frontRaw, nil)
 	if !bytes.Equal(front.Bytes, frontRaw) {
 		t.Fatal("front 应保持原图")

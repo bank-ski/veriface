@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // AnalyzeConsistency 检查字段日期逻辑及字段与机读区的一致性。

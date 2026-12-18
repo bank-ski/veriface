@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"veriface/internal/core/face"
+	"veriface/internal/core/ocr/precheck"
 )
 
 // archivePhoto 把上传的证件图换成归档规格：保持原尺寸的 JPEG（见 face.ArchiveJPEG）。
@@ -34,6 +35,20 @@ type Service struct {
 	Webhook  *WebhookClient
 	Config   Config
 	Profiles *LegacyProfiles
+	// Guard 是调用大模型前对原始上传正面图做前置防伪门禁的守卫；为空时跳过（测试用）。
+	Guard *precheck.Guard
+}
+
+// checkFraud 在归档重编码之前对原始上传正面图做前置防伪门禁；未通过立即
+// 返回 422 IDENTITY_DOCUMENT_FRAUD，不调用引擎/大模型。
+func (s *Service) checkFraud(front []byte) *APIError {
+	if s.Guard == nil || len(front) == 0 {
+		return nil
+	}
+	if s.Guard.CheckRaw(front).Rejected() {
+		return NewError("IDENTITY_DOCUMENT_FRAUD")
+	}
+	return nil
 }
 
 // DocumentFields 复刻 C# DocumentFieldsDto，并补 CPay 需求的卡面 CPF。
@@ -121,6 +136,11 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		} else {
 			return nil, NewError("IDENTITY_DOCUMENT_DUPLICATE_SIDES")
 		}
+	}
+
+	// 防伪检测用原始上传图（归档重编码会干扰文件/纹理信号），未通过直接中断。
+	if apiErr := s.checkFraud(front); apiErr != nil {
+		return nil, apiErr
 	}
 
 	// 识别、人像校验与存储都用归档规格的那一份：质检能过的图，建档后一定能比对。
@@ -322,8 +342,8 @@ func decryptOperationSnapshot(crypto *Crypto, tenantID uuid.UUID, operation *Ide
 }
 
 // PreviewDocument 是仅识别不建档的预识别：不写 profile、历史、失败计数。
-// 与 idswyft 一致，422 类读取失败（过期、正反面相同、不可读）降级为空字段，
-// 由用户手填；只有请求本身非法才返回非 2xx。
+// 过期或不可读降级为空字段，由用户手填；前置防伪未通过直接返回 422
+// IDENTITY_DOCUMENT_FRAUD（不调用大模型）；请求本身非法同样返回非 2xx。
 func (s *Service) PreviewDocument(ctx context.Context, documentType string,
 	front []byte, frontContentType string, back []byte, backContentType string) (map[string]any, *APIError) {
 	if !allowedDocumentTypes[documentType] {
@@ -342,6 +362,10 @@ func (s *Service) PreviewDocument(ctx context.Context, documentType string,
 		back, backContentType = nil, ""
 	}
 
+	// 防伪检测用原始上传图（归档重编码会干扰文件/纹理信号），未通过直接中断。
+	if apiErr := s.checkFraud(front); apiErr != nil {
+		return nil, apiErr
+	}
 	// 预识别与提交核验用的是同一份归档规格的图，保证回填字段与提交时的校验结果一致。
 	front, frontContentType = archivePhoto(front, frontContentType)
 	back, backContentType = archivePhoto(back, backContentType)

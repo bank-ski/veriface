@@ -14,7 +14,7 @@
 | 业务后端 | 携带 `X-API-Key` 调用预识别、核验、建档、查询、解绑、删除与会话管理，接收同步 webhook |
 | 采集页前端 | `veriface-frontend`（`/identity/face`），携带 `X-Face-Embed-Token` 调用 `/session-info` 与 `/capture` |
 | `udpay` | `cmd/udpay` + `internal/adapter/udpay`（`/api/v2/identities/*`） |
-| `CoreEngine` | 进程内 `internal/core/face`（ONNX）+ `internal/core/ocr` |
+| `CoreEngine` | 进程内 `internal/core/face`（ONNX）+ `internal/core/ocr/llm` + `internal/core/ocr/direction` |
 | `llama-server` | MiniCPM-OCR 推理服务（`OCR_BASE_URL`，默认 `:18499`） |
 | PostgreSQL | 外部库 `public` schema（档案表 + 适配层 5 张表） |
 
@@ -27,10 +27,13 @@ flowchart TD
     C --> D["Service.PreviewDocument"]
     D --> E{"同图且非 br_cnh?"}
     E -->|是| F["200 空字段"]
-    E -->|否| G["CoreEngine.ExtractPreview"]
-    G --> H{"OCR_IMAGE_MODE=multi 且有背面?"}
+    E -->|否| G0["前置防伪检测（原始上传图，归档前）"]
+    G0 -->|warn/fail 阻断| GR["422 IDENTITY_DOCUMENT_FRAUD（不调用大模型）"]
+    G0 -->|通过| G["CoreEngine.ExtractPreview"]
+    G --> G1["doc-ori 方向归一"]
+    G1 --> H{"OCR_IMAGE_MODE=multi 且有背面?"}
     H -->|是| I["ChatJSON([front, back])"]
-    H -->|否| J["doc-ori 方向归一 → 读正面，缺字段补 back"]
+    H -->|否| J["读正面，缺字段补 back"]
     I --> K["llama-server /v1/chat/completions"]
     J --> K
     K --> L["过期/截断降级空字段，否则返回 full_name / document_number / cpf"]
@@ -45,14 +48,17 @@ sequenceDiagram
     participant L as llama-server
 
     C->>U: POST /api/v2/identities/documents/preview（multipart + X-API-Key）
-    U->>E: ExtractPreview(document_type, front, back)
+    U->>U: 前置防伪检测（原始上传图，归档前）
+    Note over U: 未通过 (warn/fail) 立即返回 422 IDENTITY_DOCUMENT_FRAUD，不调用大模型
+    U->>E: ExtractPreview(document_type, 归档图 front/back)
+    E->>E: doc-ori 方向归一
     E->>L: POST /v1/chat/completions（json_schema）
     L-->>E: JSON
     E-->>U: full_name / document_number / cpf / is_expired
     U-->>C: 200 {full_name, document_number, cpf}
 ```
 
-关键异常：缺/错 Key `401`；类型或缺少必填背面 `400`；OCR 不可用 `503 FACE_DEMO_UNAVAILABLE`；过期/同图/截断降级 `200` 空字段。
+关键异常：缺/错 Key `401`；类型或缺少必填背面 `400`；前置防伪未通过 `422 IDENTITY_DOCUMENT_FRAUD`（立即中断，不调用大模型）；OCR 不可用 `503 FACE_DEMO_UNAVAILABLE`；过期/同图/截断降级 `200` 空字段。
 
 ## 2. 只读核验与票据签发（POST /documents/verify）
 
@@ -308,5 +314,5 @@ sequenceDiagram
 | 预识别、建档、会话、查询、解绑 | `internal/adapter/udpay/service.go` |
 | 只读核验与票据 | `internal/adapter/udpay/verification.go` |
 | 抓拍认证、回调与删除 | `internal/adapter/udpay/capture.go`、`webhook.go` |
-| 核心引擎 | `internal/adapter/udpay/engine_core.go`、`engine_core_face.go`、`internal/core/face`、`internal/core/ocr` |
+| 核心引擎 | `internal/adapter/udpay/engine_core.go`、`engine_core_face.go`、`internal/core/face`、`internal/core/ocr/llm`、`internal/core/ocr/direction` |
 | 档案存储与 IDSW 加密 | `internal/adapter/udpay/legacy_store.go`、`idswyft_legacy.go`、`crypto.go` |

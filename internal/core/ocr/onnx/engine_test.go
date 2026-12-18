@@ -1,4 +1,4 @@
-package engine
+package onnx
 
 import (
 	"io/fs"
@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 func TestDeclaredFromSchema(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"math"
 	"sort"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // AnalyzeLayout 版式/字体一致性信号：只依赖方向归一后的像素尺寸、检测框与识别行，

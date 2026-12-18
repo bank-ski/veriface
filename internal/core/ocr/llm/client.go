@@ -1,6 +1,6 @@
 // Package ocr 提供可复用的 MiniCPM-OCR 客户端：提示词选择、Chat 调用与结构化字段解析；
 // 由 face-server、适配层等 API 层封装使用。
-package ocr
+package llm
 
 import (
 	"bytes"

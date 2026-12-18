@@ -15,7 +15,7 @@ import (
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/genai"
 
-	"veriface/internal/core/ocr"
+	"veriface/internal/core/ocr/llm"
 )
 
 // Config configures the ADK-based MiniCPM-OCR agent.
@@ -101,7 +101,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 // RecognizeFile reads an image file and invokes the ADK agent with the given prompt.
 func (c *Client) RecognizeFile(ctx context.Context, imagePath, prompt string) Result {
 	if prompt == "" {
-		prompt = ocr.TextPrompt()
+		prompt = llm.TextPrompt()
 	}
 
 	res := Result{

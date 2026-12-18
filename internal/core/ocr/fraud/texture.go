@@ -8,7 +8,7 @@ import (
 	"math"
 	"sort"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // AnalyzeImageTexture 检测局部噪声与重压缩一致性。

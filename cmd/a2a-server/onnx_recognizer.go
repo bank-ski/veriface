@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"veriface/internal/core/ocr/engine"
+	"veriface/internal/core/ocr/onnx"
 )
 
 // chatRecognizer 是 OpenAI Chat Completions 协议面的识别后端。
@@ -22,7 +22,7 @@ func (stubRecognizer) Respond(_ context.Context, meta *chatMeta) (string, error)
 }
 
 type onnxRecognizer struct {
-	engine *engine.Engine
+	engine *onnx.Engine
 }
 
 func (r *onnxRecognizer) Respond(_ context.Context, meta *chatMeta) (string, error) {
@@ -118,8 +118,8 @@ func newChatRecognizer(kind, modelsDir, recFile, recDict string) (chatRecognizer
 	case "", "stub":
 		return stubRecognizer{}, nil
 	case "onnx":
-		models := engine.NewModels(modelsDir).WithRec(recFile, recDict)
-		eng := engine.New(models)
+		models := onnx.NewModels(modelsDir).WithRec(recFile, recDict)
+		eng := onnx.New(models)
 		if err := eng.Load(); err != nil {
 			return nil, fmt.Errorf("加载 ONNX OCR 模型: %w", err)
 		}

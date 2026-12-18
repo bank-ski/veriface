@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"veriface/internal/core/ocr"
+	"veriface/internal/core/ocr/llm"
 )
 
 // TestOCRImageModeCompare 用 testdata 中的 CIN/RG/CNH 样本对比单图与多图
@@ -100,7 +100,7 @@ func TestOCRImageModeCompare(t *testing.T) {
 			}
 			for _, mode := range modes {
 				engine := &CoreEngine{
-					OCR:        ocr.New(ocr.Config{BaseURL: baseURL}),
+					OCR:        llm.New(llm.Config{BaseURL: baseURL}),
 					ImageMode:  mode,
 					PromptMode: promptMode,
 				}

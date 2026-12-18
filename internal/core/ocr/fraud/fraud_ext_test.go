@@ -5,7 +5,7 @@ import (
 	"image/color"
 	"testing"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 func TestAnalyzeImageTamper(t *testing.T) {

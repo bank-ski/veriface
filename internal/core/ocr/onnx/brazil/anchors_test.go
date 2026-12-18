@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 func TestAnchorRowsMatchesNearbyValueAfterRotation(t *testing.T) {

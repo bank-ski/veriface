@@ -10,7 +10,7 @@ import (
 	"math"
 	"math/rand"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 type Document struct {

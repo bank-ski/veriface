@@ -67,10 +67,10 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 | 公式 | `Formula Recognition:` |
 | 印章 | `Seal Recognition:` |
 | 图表转表 | `Chart to Table:` |
-| 字段抽取（`internal/core/ocr`） | 中文模板 `internal/core/ocr/prompts/generic_kie.txt`（缺失填 `"###"`） |
+| 字段抽取（`internal/core/ocr/llm`） | 中文模板 `internal/core/ocr/llm/prompts/generic_kie.txt`（缺失填 `"###"`） |
 | 字段抽取（Web / A2A 示例） | `Extract the "field1", "field2". Format the output as a JSON object with keys: "field1", "field2". If an item is not in the image, use "###".` |
 
-- 提示词常量、中文别名、KIE 模板、巴西版式提示词与 CPF/RG 校验统一维护在 `internal/core/ocr`；
+- 提示词常量、中文别名、KIE 模板、巴西版式提示词与 CPF/RG 校验统一维护在 `internal/core/ocr/llm`；
 - 巴西版式独立文件：`prompts/br_cin_2022.txt`、`br_rg_sp_1983.txt`、`br_rg_2018.txt`、`br_rg_legacy.txt`、`br_cnh_2025.txt`、`br_cnh_legacy.txt`；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；`br_rg_legacy`/`br_cnh_legacy` 可按族级或州/子型别名（如 `br_rg_legacy_MG`、`br_cnh_legacy_denatran`）指定；`br_rg_2018` 需显式指定；
 - 提示词经 `go:embed` 编入二进制，修改 `.txt` 需重新构建；性能对比须给 `llama-server` 传 `--no-cache-prompt`；
 - 重复输出防护：服务端 `--repeat-penalty 1.1 --repeat-last-n 256`；Web 工作台检测末尾同内容行连续 ≥5 次或 60/120/240 字符块连续重复 ≥3 次时自动中止并截断。
@@ -130,7 +130,7 @@ go build -o bin/a2a-client ./cmd/a2a-client
 
 | 端点 | 参数 | 说明 |
 | --- | --- | --- |
-| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再代理 `llama-server`，返回 `text`/`fields`/`cpf_valid`/`rotation_degrees` |
+| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再做图像级防伪检测（未通过返回 422 `FRAUD_REJECTED` 并中断，不调用大模型），通过后代理 `llama-server`，返回 `text`/`fields`/`cpf_valid`/`rotation_degrees`/`fraud` |
 | `POST /action` | `image`、`action`（`straight`/`turn_left`/`turn_right`/`mouth_open`）、`baseline` | 阈值：正对 `\|yaw\| ≤ 0.15`、左转 `yaw ≤ -0.20`、右转 `yaw ≥ 0.20`、张嘴 `mouth ≥ baseline × 1.08` |
 | `POST /compare` | `a`、`b`、`threshold`（默认 `0.30`） | 两图 SFace 余弦相似度；体验页动作一致性校验传 `0.25` |
 | `POST /verify` | `document`、`probe`（N 张）、`threshold`（默认 `0.35`） | 1:1 人脸比对；无人脸返回 `422 NO_FACE` |
@@ -141,7 +141,7 @@ go build -o bin/a2a-client ./cmd/a2a-client
 - 16 个 `/api/v2/identities/*` 业务端点 + 6 个健康探针路径；
 - 静态鉴权：`X-API-Key` 校验 `DEFAULT_API_KEY`，加密作用域固定使用 `DEFAULT_TENANT_ID`；
 - 持久化：全部表位于外部 PostgreSQL `public` schema；原地读写 `public.identity_profiles`（IDSW 信封，不存人脸向量），适配层 5 张表由 AutoMigrate / 迁移 Job 维护；
-- 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`。
+- 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/llm` + `internal/core/ocr/onnx`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`。
 
 ```bash
 cp deploy/udpay.env.example deploy/udpay.env   # 填写 DATABASE_URL 与密钥
@@ -152,7 +152,7 @@ cp deploy/udpay.env.example deploy/udpay.env   # 填写 DATABASE_URL 与密钥
 测试：
 
 ```bash
-CGO_ENABLED=0 go test ./internal/core/ocr ./internal/adapter/udpay
+CGO_ENABLED=0 go test ./internal/core/ocr/... ./internal/adapter/udpay
 UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmode=disable" \
   CGO_ENABLED=0 go test ./internal/adapter/udpay -run TestUdpayIntegrationFlow -v
 ```
@@ -211,7 +211,12 @@ cmd/
   demo/            ADK 批量 OCR CLI
 internal/
   core/face/       ONNX 人脸核心（YuNet / SFace / MiniFASNetV2）
-  core/ocr/        OCR 核心（提示词 / Chat / 解析 / doc-ori 方向归一 / 校验）
+  core/ocr/        OCR 核心共享版式工具（DetectLayout）
+    llm/           大模型版 OCR（Client / 提示词 / 解析校验）
+    onnx/          ONNX 版 OCR（engine / pipeline / brazil / generic / scheme）
+    direction/     doc-ori 方向归一
+    fraud/         防伪检测
+    precheck/      OCR 前置门禁
   agent/ocragent/  ADK LLMAgent 封装
   adapter/udpay/   UDPay 自包含适配层（Engine 端口 + CoreEngine）
 third_party/       ONNX Runtime Go 绑定（purego,无 CGO;OrtApi 契约测试守护 ABI 序号）

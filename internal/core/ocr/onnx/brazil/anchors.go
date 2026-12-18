@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 type anchorField int

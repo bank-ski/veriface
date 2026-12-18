@@ -1,6 +1,6 @@
-// Package engine 提供证件 ONNX 识别引擎：模型装载、方向归一、文本检测/识别、
+// Package onnx 提供证件 ONNX 识别引擎：模型装载、方向归一、文本检测/识别、
 // 阅读顺序与版式字段提取。包内不依赖 HTTP、协议或 UI，供 a2a-server 等宿主注入。
-package engine
+package onnx
 
 import (
 	"fmt"
@@ -14,7 +14,7 @@ import (
 	ort "github.com/microsoft/onnxruntime/go/onnxruntime"
 
 	"veriface/internal/core/face"
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // RecInputHeight 是识别模型的行高（PP-OCR 系列默认 48）。

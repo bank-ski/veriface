@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"veriface/internal/agent/ocragent"
-	"veriface/internal/core/ocr"
+	"veriface/internal/core/ocr/llm"
 )
 
 type batchReport struct {
@@ -88,7 +88,7 @@ func main() {
 		fmt.Printf("\n[%d/%d] %s (%s)\n", i+1, len(files), rel, docType)
 
 		if *mode == "ocr" || *mode == "both" {
-			r := client.RecognizeFile(ctx, path, ocr.TextPrompt())
+			r := client.RecognizeFile(ctx, path, llm.TextPrompt())
 			r.File = rel
 			outcome.OCR = &r
 			if r.Error != "" {
@@ -104,8 +104,8 @@ func main() {
 		}
 
 		if *mode == "kie" || *mode == "both" {
-			prompt := ocr.KIEPrompt(fieldsForDocType(docType))
-			if layout, ok := ocr.LayoutPrompt(docType); ok {
+			prompt := llm.KIEPrompt(fieldsForDocType(docType))
+			if layout, ok := llm.LayoutPrompt(docType); ok {
 				prompt = layout
 			}
 			r := client.RecognizeFile(ctx, path, prompt)

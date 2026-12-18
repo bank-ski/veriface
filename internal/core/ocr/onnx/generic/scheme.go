@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"veriface/internal/core/ocr/pipeline"
-	"veriface/internal/core/ocr/scheme"
+	"veriface/internal/core/ocr/onnx/pipeline"
+	"veriface/internal/core/ocr/onnx/scheme"
 )
 
 // Scheme 通用证件配方。

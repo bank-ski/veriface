@@ -14,9 +14,9 @@ import (
 	"os"
 	"sync"
 
-	"veriface/internal/core/ocr/brazil"
-	"veriface/internal/core/ocr/pipeline"
-	"veriface/internal/core/ocr/scheme"
+	"veriface/internal/core/ocr/onnx/brazil"
+	"veriface/internal/core/ocr/onnx/pipeline"
+	"veriface/internal/core/ocr/onnx/scheme"
 )
 
 var (

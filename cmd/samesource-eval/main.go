@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"veriface/internal/core/ocr/fraud"
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 type sample struct{ id, layout, front string }

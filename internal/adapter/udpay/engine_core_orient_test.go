@@ -13,7 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"veriface/internal/core/ocr"
+	"veriface/internal/core/ocr/direction"
+	"veriface/internal/core/ocr/fraud/synth"
+	"veriface/internal/core/ocr/llm"
 )
 
 // docOriRunner 固定返回指定修正角的 doc-ori 模型输出（模型类别 = 图像当前
@@ -26,7 +28,7 @@ func (r docOriRunner) Run(_ string, _ []int64, _ []float32) ([]int64, []float32,
 	return []int64{1, 4}, r.output, nil
 }
 
-// orientationTestPNG 生成 w×h 的纯色测试图。
+// orientationTestPNG 生成 w×h 的纯色 PNG；纯色块会触发防伪 image_tamper，用于验证阻断。
 func orientationTestPNG(t *testing.T, w, h int) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -40,6 +42,18 @@ func orientationTestPNG(t *testing.T, w, h int) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// passingJPEG 返回一份能通过防伪检测的合成证件 JPEG（720x480）。
+func passingJPEG(t *testing.T, seed int64) []byte {
+	t.Helper()
+	for _, c := range synth.Attacks(seed) {
+		if c.Kind == "original" {
+			return c.Raw
+		}
+	}
+	t.Fatal("synth 缺少 original 样本")
+	return nil
 }
 
 // captureOCRSizes 启动假 OCR 服务：记录每次请求中图片的宽高，并返回空字段 JSON。
@@ -93,8 +107,8 @@ func TestCoreEngineNormalizesOrientationBeforeOCR(t *testing.T) {
 	defer server.Close()
 
 	engine := &CoreEngine{
-		OCR:        ocr.New(ocr.Config{BaseURL: server.URL}),
-		Orient:     ocr.NewOrientationNormalizer(docOriRunner{output: []float32{0, 0, 0, 1}}),
+		OCR:        llm.New(llm.Config{BaseURL: server.URL}),
+		Orient:     direction.New(docOriRunner{output: []float32{0, 0, 0, 1}}),
 		ImageMode:  "single",
 		PromptMode: "generic",
 	}
@@ -123,7 +137,7 @@ func TestCoreEngineWithoutOrientationModelKeepsOriginal(t *testing.T) {
 	defer server.Close()
 
 	engine := &CoreEngine{
-		OCR:        ocr.New(ocr.Config{BaseURL: server.URL}),
+		OCR:        llm.New(llm.Config{BaseURL: server.URL}),
 		ImageMode:  "single",
 		PromptMode: "generic",
 	}

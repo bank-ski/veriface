@@ -11,7 +11,7 @@ import (
 
 	"veriface/internal/core/ocr/fraud"
 	"veriface/internal/core/ocr/fraud/synth"
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 func main() {

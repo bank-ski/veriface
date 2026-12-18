@@ -1,12 +1,12 @@
-package engine
+package onnx
 
 import (
 	"regexp"
 	"strings"
 	"time"
 
-	"veriface/internal/core/ocr/brazil"
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/brazil"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 var (

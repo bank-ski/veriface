@@ -11,7 +11,7 @@ import (
 	"math"
 	"testing"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 func smallImage() *image.NRGBA {
@@ -284,5 +284,34 @@ func TestInspectorDefaultUsesClassicalDetector(t *testing.T) {
 	c := checkByKey(report.Checks, "recapture")
 	if c.Status != StatusWarn || report.RiskScore != 0.25 {
 		t.Fatalf("recapture=%v risk=%v", c.Status, report.RiskScore)
+	}
+}
+
+func TestReportPassed(t *testing.T) {
+	passed := Report{Checks: []Check{
+		{Key: "a", Status: StatusInfo}, {Key: "b", Status: StatusPass}, {Key: "c", Status: StatusNotEvaluated},
+	}}
+	if !passed.Passed() {
+		t.Fatal("info/pass/not_evaluated 应视为通过")
+	}
+	for _, status := range []Status{StatusWarn, StatusFail} {
+		report := Report{Checks: []Check{{Key: "x", Status: status}}}
+		if report.Passed() {
+			t.Fatalf("%s 应视为未通过", status)
+		}
+	}
+}
+
+func TestReportReason(t *testing.T) {
+	report := Report{Checks: []Check{
+		{Key: "a", Label: "甲", Status: StatusPass},
+		{Key: "b", Label: "乙", Status: StatusWarn},
+		{Key: "c", Label: "丙", Status: StatusFail},
+	}}
+	if got := report.Reason(); got != "防伪检测未通过：乙、丙" {
+		t.Fatalf("Reason() = %q", got)
+	}
+	if got := (Report{Checks: []Check{{Key: "a", Label: "甲", Status: StatusPass}}}).Reason(); got != "" {
+		t.Fatalf("通过时 Reason() = %q，期望空", got)
 	}
 }

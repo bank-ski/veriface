@@ -3,8 +3,8 @@ package brazil
 import (
 	"strings"
 
-	"veriface/internal/core/ocr/pipeline"
-	"veriface/internal/core/ocr/scheme"
+	"veriface/internal/core/ocr/onnx/pipeline"
+	"veriface/internal/core/ocr/onnx/scheme"
 )
 
 // BrazilScheme 巴西证件配方（RG / CIN / CNH）：类型路由、字段提取、

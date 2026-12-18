@@ -4,7 +4,7 @@ import (
 	"image"
 	"testing"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 func TestOverlayQuadsMapsOriginalCoordinatesOntoBoundedPreview(t *testing.T) {

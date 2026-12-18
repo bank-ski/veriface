@@ -1,3 +1,5 @@
+// Package ocr 存放两种 OCR 实现共享的版式文本标识与检测工具；
+// 大模型实现见 internal/core/ocr/llm，ONNX 实现见 internal/core/ocr/onnx。
 package ocr
 
 import (

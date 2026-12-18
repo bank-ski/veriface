@@ -37,6 +37,7 @@ var errorCatalog = map[string]struct {
 	"IDENTITY_DOCUMENT_NUMBER_REQUIRED":   {422, "无法识别证件号码，请上传号码清晰可见的证件照片。"},
 	"IDENTITY_DOCUMENT_NUMBER_INVALID":    {422, "证件号码格式无效。"},
 	"IDENTITY_DOCUMENT_FIELDS_UNREADABLE": {422, "无法完整识别姓名和证件号码，请上传这两项清晰可见的证件照片。"},
+	"IDENTITY_DOCUMENT_FRAUD":             {422, "证件照片未通过防伪检测，请上传未经编辑或翻拍的原始证件照片。"},
 	"IDENTITY_PASSPORT_INVALID":           {422, "请上传完整清晰的护照资料页，确保机读码有效且能识别人像。"},
 	"IDENTITY_PASSPORT_EXPIRED":           {422, "护照已过期，请上传有效护照。"},
 	"FACE_DEMO_NO_FACE":                   {422, "未提取到可用人脸，请正对摄像头、保持光线充足后重试。"},

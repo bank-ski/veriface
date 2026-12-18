@@ -9,17 +9,18 @@ import (
 	"time"
 
 	"veriface/internal/core/face"
-	"veriface/internal/core/ocr"
+	"veriface/internal/core/ocr/direction"
+	"veriface/internal/core/ocr/llm"
 )
 
 // CoreEngine 在进程内实现身份提取端口：MiniCPM-OCR 读取证件字段，
 // 本地 ONNX 引擎负责人脸与活体；udpay 相关语义（证件类型、字段映射、过期）都留在本层。
 type CoreEngine struct {
 	Face *face.Engine
-	OCR  *ocr.Client
+	OCR  *llm.Client
 	// Orient 用专用文档方向分类模型（doc-ori）做 OCR 前置方向归一；
 	// 为空或模型缺失时不旋转（fail closed）。
-	Orient *ocr.OrientationNormalizer
+	Orient *direction.Normalizer
 
 	// ImageMode 控制 OCR 图片组织：multi（默认）正反面一次请求，single 保持
 	// 正面优先、缺字段再补背面。PromptMode 控制提示词：generic（默认）仅用
@@ -58,20 +59,20 @@ func (e *CoreEngine) fieldsFor(documentType string) []string {
 	if e.genericMode() {
 		return append([]string(nil), genericKIEFields...)
 	}
-	return ocr.DocumentPreset(documentType)
+	return llm.DocumentPreset(documentType)
 }
 
 // promptFor 选择单图/多图提示词；generic 模式跳过版式提示词。
 func (e *CoreEngine) promptFor(documentType string, fields []string, multi bool) string {
 	if multi {
-		return ocr.MultiImagePrompt(documentType, fields, 2, e.promptMode())
+		return llm.MultiImagePrompt(documentType, fields, 2, e.promptMode())
 	}
 	if !strings.EqualFold(strings.TrimSpace(e.promptMode()), "generic") {
-		if layout, ok := ocr.LayoutPrompt(documentType); ok {
+		if layout, ok := llm.LayoutPrompt(documentType); ok {
 			return layout
 		}
 	}
-	return ocr.KIEPrompt(fields)
+	return llm.KIEPrompt(fields)
 }
 
 // coreKIEMaxTokens 只覆盖证件字段 JSON 的输出长度（通常 <300 tokens），
@@ -129,7 +130,7 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 	if truncated {
 		return out
 	}
-	parsed := ocr.ParseJSONObject(text)
+	parsed := llm.ParseJSONObject(text)
 	if parsed == nil {
 		return out
 	}
@@ -152,7 +153,7 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 	out.cpf = coreCPF(parsed)
 	if documentType == "br_cnh" && out.cpf == "" {
 		// 旋转 CNH 可能把 CPF 放进 register_number；只接受 CPF 形状且校验通过的值。
-		if cpf, _ := ocr.RecoverCNHCPF(coreField(parsed, "cpf"), coreField(parsed, "register_number")); ocr.ValidateCPF(cpf) {
+		if cpf, _ := llm.RecoverCNHCPF(coreField(parsed, "cpf"), coreField(parsed, "register_number")); llm.ValidateCPF(cpf) {
 			out.cpf = cpf
 		}
 	}
@@ -473,8 +474,8 @@ func coreCPF(fields map[string]any) string {
 // validCPFValue 是 coreCPF 的纯值版本：去掉版式分隔符后校验位通过返回 11 位
 // 纯数字，否则空串。
 func validCPFValue(raw string) string {
-	normalized := ocr.NormalizeCPF(raw)
-	if normalized == "" || normalized == "###" || !ocr.ValidateCPF(normalized) {
+	normalized := llm.NormalizeCPF(raw)
+	if normalized == "" || normalized == "###" || !llm.ValidateCPF(normalized) {
 		return ""
 	}
 	return normalized

@@ -1,15 +1,14 @@
-package engine
+package onnx
 
 import (
 	"fmt"
 	"image"
 	"strings"
 
-	"veriface/internal/core/ocr/brazil"
-	"veriface/internal/core/ocr/fraud"
-	"veriface/internal/core/ocr/generic"
-	"veriface/internal/core/ocr/pipeline"
-	"veriface/internal/core/ocr/scheme"
+	"veriface/internal/core/ocr/onnx/brazil"
+	"veriface/internal/core/ocr/onnx/generic"
+	"veriface/internal/core/ocr/onnx/pipeline"
+	"veriface/internal/core/ocr/onnx/scheme"
 )
 
 // Engine 是进程内证件识别引擎：固定流水线 + 国家配方。
@@ -17,12 +16,11 @@ type Engine struct {
 	Models  *Models
 	Scheme  scheme.Scheme
 	Generic scheme.Scheme
-	fraud   *fraud.Inspector
 }
 
 // New 创建引擎；默认加载巴西配方与通用证件兜底。
 func New(models *Models) *Engine {
-	return &Engine{Models: models, Scheme: brazil.NewScheme(), Generic: generic.NewScheme(), fraud: fraud.Default()}
+	return &Engine{Models: models, Scheme: brazil.NewScheme(), Generic: generic.NewScheme()}
 }
 
 // Load 预加载模型，供宿主启动时 fail fast。
@@ -43,7 +41,6 @@ type Result struct {
 	Fields       map[string]string // 配方规范字段（未映射到 json_schema）
 	Text         string            // 无 json_schema 时的全文
 	Unreadable   bool              // 图片解码失败：按“不可读”返回，不是服务故障
-	Fraud        *fraud.Report     // 图像级防伪报告；不可读时为 nil
 }
 
 type side struct {
@@ -110,25 +107,11 @@ func (e *Engine) Recognize(front, back []byte, schemaFields []string) (Result, e
 			docType = v
 		}
 	}
-	report := e.fraud.Inspect(front, sides[0].oriented, sides[0].boxes, sides[0].lines)
-	report = fraud.AppendCheck(report, fraud.AnalyzeConsistency(fields, collectLineTexts(sides)))
 	return Result{
 		DocumentType: docType,
 		Fields:       fields,
 		Text:         fullText(sides),
-		Fraud:        &report,
 	}, nil
-}
-
-// RecognizeWithReference 识别证件并追加参考图同源检测。
-func (e *Engine) RecognizeWithReference(front, back []byte, schemaFields []string, reference []byte) (Result, error) {
-	res, err := e.Recognize(front, back, schemaFields)
-	if err != nil || res.Unreadable || res.Fraud == nil || len(reference) == 0 {
-		return res, err
-	}
-	updated := fraud.AppendCheck(*res.Fraud, fraud.InspectSameSource(front, reference))
-	res.Fraud = &updated
-	return res, nil
 }
 
 // orientSides 两面各判一次；若一面可信、另一面不确定，则用可信面的角度
@@ -238,18 +221,6 @@ func hasPassportMRZ(sides []*side) bool {
 		}
 	}
 	return false
-}
-
-// collectLineTexts 收集两面的识别行与机读区文本。
-func collectLineTexts(sides []*side) []string {
-	var texts []string
-	for _, sd := range sides {
-		for _, l := range sd.lines {
-			texts = append(texts, l.Text)
-		}
-		texts = append(texts, sd.mrz...)
-	}
-	return texts
 }
 
 // fullText 拼接两面的阅读顺序文本与机读区行。

@@ -17,8 +17,8 @@ import (
 	"time"
 	"unicode"
 
-	"veriface/internal/core/ocr/brazil"
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/brazil"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // batchEval 用真实样本目录 + 记录清单真值批量评测流水线。

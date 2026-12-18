@@ -15,7 +15,7 @@
 | --- | --- |
 | 业务调用方 | 携带 `X-API-Key` 调用管理/建档/会话接口；采集页携带 `X-Face-Embed-Token` 调用会话与抓拍接口 |
 | 适配层 | `cmd/udpay` + `internal/adapter/udpay` |
-| 引擎 | `CoreEngine`（进程内 `internal/core/face` + `internal/core/ocr`，唯一生产实现） |
+| 引擎 | `CoreEngine`（进程内 `internal/core/face` + `internal/core/ocr/llm` + `internal/core/ocr/direction`，唯一生产实现） |
 | 存储 | 外部 PostgreSQL `public` schema：档案表 `identity_profiles`、`identity_profile_tombstones`（配套 SQL 维护）；适配层 5 张表（AutoMigrate） |
 | 回调目标 | 业务方 webhook 端点（`/w/v1/webhooks/face-kyc/{approved,failed}`） |
 
@@ -187,7 +187,7 @@ flowchart LR
     S["udpay.Service"] --> I{"udpay.Engine 接口"}
     I --> C["CoreEngine（生产）"]
     C --> F["internal/core/face"]
-    C --> O["internal/core/ocr"]
+    C --> O["internal/core/ocr/llm"]
 ```
 
 ## 关键错误码

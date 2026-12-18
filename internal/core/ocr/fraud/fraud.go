@@ -1,13 +1,15 @@
 // Package fraud 提供图像级防伪检查（P0）：文件/容器信号、版式/字体信号、
-// 传统算法翻拍检测，以及可注入模型的汇总器。输出只给证据与风险分，不阻断 OCR。
+// 传统算法翻拍检测，以及可注入模型的汇总器。Check/Passed/Reason 供 OCR
+// 前置门禁（precheck）判定与中断；完整 Inspect 与同源 API 供评测使用。
 package fraud
 
 import (
 	"fmt"
 	"image"
 	"math"
+	"strings"
 
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // Status 单项防伪检查状态。
@@ -106,6 +108,37 @@ func AppendCheck(report Report, check Check) Report {
 	report.Checks = append(report.Checks, check)
 	report.RiskScore = scoreChecks(report.Checks)
 	return report
+}
+
+// Check 执行 OCR 前置的图像级防伪检查：只依赖文件字节与图像像素，不需要
+// 文本检测框与识别行（版式两项标为 not_evaluated）。
+func (in *Inspector) Check(raw []byte, oriented *image.NRGBA) Report {
+	return in.Inspect(raw, oriented, nil, nil)
+}
+
+// Passed 判断报告是否未发现 warn/fail 风险项；info/pass/not_evaluated 不构成未通过。
+// 调用方在 OCR 前用它决定是否立即中断。
+func (r Report) Passed() bool {
+	for _, check := range r.Checks {
+		if check.Status == StatusWarn || check.Status == StatusFail {
+			return false
+		}
+	}
+	return true
+}
+
+// Reason 汇总未通过（warn/fail）检查项的标签；通过时返回空字符串。
+func (r Report) Reason() string {
+	labels := make([]string, 0, 2)
+	for _, check := range r.Checks {
+		if check.Status == StatusWarn || check.Status == StatusFail {
+			labels = append(labels, check.Label)
+		}
+	}
+	if len(labels) == 0 {
+		return ""
+	}
+	return "防伪检测未通过：" + strings.Join(labels, "、")
 }
 
 func scoreChecks(checks []Check) float64 {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"veriface/internal/core/ocr/engine"
-	"veriface/internal/core/ocr/pipeline"
+	"veriface/internal/core/ocr/onnx"
+	"veriface/internal/core/ocr/onnx/pipeline"
 )
 
 // TestCardHeadImageClassifierWiring 卡头图像分类器的通路测试。
@@ -28,7 +28,7 @@ func TestCardHeadImageClassifierWiring(t *testing.T) {
 	if os.Getenv("ORT_LIB_PATH") == "" {
 		t.Skip("需要 ORT_LIB_PATH")
 	}
-	models := engine.NewModels(filepath.Join("..", "..", "..", "..", "models", "ppocr"))
+	models := onnx.NewModels(filepath.Join("..", "..", "..", "..", "models", "ppocr"))
 	if err := models.Load(); err != nil {
 		t.Skipf("本地 ONNX 模型缺失: %v", err)
 	}

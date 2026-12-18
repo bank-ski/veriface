@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"veriface/internal/core/face"
-	"veriface/internal/core/ocr/engine"
+	"veriface/internal/core/ocr/onnx"
 )
 
 func TestV6IO(t *testing.T) {
@@ -25,7 +25,7 @@ func TestV6IO(t *testing.T) {
 		out := NewOutputsProbe(s)
 		fmt.Printf("%s outputs: %v\n", name, out)
 		// 跑一次 48x320
-		r := engine.NewRunner(s, s.Inputs()[0].Name)
+		r := onnx.NewRunner(s, s.Inputs()[0].Name)
 		in := make([]float32, 3*48*320)
 		shape, data, err := r.Run(r.Name, []int64{1, 3, 48, 320}, in)
 		fmt.Printf("%s run shape=%v len=%d err=%v\n", name, shape, len(data), err)

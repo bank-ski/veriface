@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"veriface/internal/core/ocr/engine"
+	"veriface/internal/core/ocr/onnx"
 )
 
 func TestOCRDetectionStableDuringBatchCPUProfile(t *testing.T) {
@@ -108,13 +108,13 @@ func TestOCRModelsValidateRecognitionDictionary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			models := newOCRModels(dir).WithRec(tc.model, tc.dict)
 			err := models.Load()
-			for _, runner := range []*engine.Runner{models.Det, models.Cls, models.DocOri} {
+			for _, runner := range []*onnx.Runner{models.Det, models.Cls, models.DocOri} {
 				if runner != nil {
 					t.Cleanup(runner.Close)
 				}
 			}
 			if models.Rec != nil {
-				t.Cleanup(models.Rec.Runner.(*engine.Runner).Close)
+				t.Cleanup(models.Rec.Runner.(*onnx.Runner).Close)
 			}
 			if len(tc.wantError) != 0 {
 				if err == nil || models.Rec != nil {

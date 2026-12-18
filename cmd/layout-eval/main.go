@@ -13,8 +13,9 @@ import (
 	"time"
 
 	"veriface/internal/core/ocr"
-	"veriface/internal/core/ocr/brazil"
-	"veriface/internal/core/ocr/engine"
+	"veriface/internal/core/ocr/llm"
+	"veriface/internal/core/ocr/onnx"
+	"veriface/internal/core/ocr/onnx/brazil"
 )
 
 type sample struct {
@@ -117,7 +118,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	eng := engine.New(engine.NewModels(*models))
+	eng := onnx.New(onnx.NewModels(*models))
 	if err := eng.Load(); err != nil {
 		fmt.Fprintf(os.Stderr, "加载 ONNX OCR 模型失败: %v\n", err)
 		os.Exit(1)
@@ -315,7 +316,7 @@ func newStat() *stat {
 
 func round1(v float64) float64 { return float64(int(v*10+0.5)) / 10 }
 
-func runOne(eng *engine.Engine, s sample) sampleResult {
+func runOne(eng *onnx.Engine, s sample) sampleResult {
 	res := sampleResult{id: s.id, category: s.category, expected: s.expected, expectedType: s.expectedType}
 	front, err := os.ReadFile(s.front)
 	if err != nil {
@@ -357,13 +358,13 @@ func runOne(eng *engine.Engine, s sample) sampleResult {
 func schemaFor(expType string) []string {
 	switch expType {
 	case "br_cin":
-		return ocr.DocumentPreset("br_cin")
+		return llm.DocumentPreset("br_cin")
 	case "br_rg":
-		return ocr.DocumentPreset("br_rg")
+		return llm.DocumentPreset("br_rg")
 	case "br_cnh":
-		return ocr.DocumentPreset("br_cnh")
+		return llm.DocumentPreset("br_cnh")
 	default:
-		return ocr.DocumentPreset("br_rg")
+		return llm.DocumentPreset("br_rg")
 	}
 }
 
