@@ -4,12 +4,13 @@ GO ?= go
 CGO_ENABLED ?= 0
 export CGO_ENABLED
 
-.PHONY: help fmt vet build test lint check
+.PHONY: help fmt vet build build-simd test test-simd lint check
 
 help:
 	@echo "make fmt     # gofmt"
 	@echo "make vet     # go vet ./..."
 	@echo "make build   # go build ./..."
+	@echo "make build-simd # GOEXPERIMENT=simd go build ./..."
 	@echo "make test    # go test ./..."
 	@echo "make lint    # golangci-lint run -c .golangci.yml ./..."
 	@echo "make check   # fmt + build + test"
@@ -23,8 +24,14 @@ vet:
 build:
 	$(GO) build ./...
 
+build-simd:
+	GOEXPERIMENT=simd $(GO) build ./...
+
 test:
 	$(GO) test ./...
+
+test-simd:
+	GOEXPERIMENT=simd $(GO) test ./internal/core/ocr/fraud
 
 lint:
 	golangci-lint run -c .golangci.yml ./...
