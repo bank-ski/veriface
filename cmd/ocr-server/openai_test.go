@@ -380,3 +380,70 @@ func TestOnnxRecognizerUnreadableImage(t *testing.T) {
 		t.Fatalf("text=%q，期望全 ###", text)
 	}
 }
+
+func TestChatCompletionsStreamIncludeUsage(t *testing.T) {
+	srv := newTestChatServer(t)
+	payload := testChatPayload(true, true, testImageDataURL)
+	payload["stream_options"] = map[string]any{"include_usage": true}
+	resp := postChat(t, srv.URL, payload)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+	var chunks []chatCompletionChunk
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
+			continue
+		}
+		var chunk chatCompletionChunk
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &chunk); err != nil {
+			t.Fatalf("解析 SSE chunk: %v", err)
+		}
+		chunks = append(chunks, chunk)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if len(chunks) != 3 {
+		t.Fatalf("chunk 数 = %d，期望内容、finish、usage 共 3 个", len(chunks))
+	}
+	last := chunks[len(chunks)-1]
+	if len(last.Choices) != 0 || last.Usage == nil || last.Usage.TotalTokens != 0 {
+		t.Fatalf("usage chunk = %+v，期望空 choices + usage 全 0", last)
+	}
+}
+
+func TestDecodeDataURLAllowsWhitespace(t *testing.T) {
+	raw := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z1ZkAAAAASUVORK5CYII="
+	_, want, ok := decodeDataURL(raw)
+	if !ok || len(want) == 0 {
+		t.Fatal("基准 data URL 应可解码")
+	}
+	wrapped := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z1Zk\nAAAAASUVORK5CYII="
+	_, got, ok := decodeDataURL(wrapped)
+	if !ok || !bytes.Equal(got, want) {
+		t.Fatalf("换行折行 base64 应可解码: len=%d ok=%v", len(got), ok)
+	}
+}
+
+func TestAPIErrorShapeIncludesParamAndCode(t *testing.T) {
+	srv := newTestChatServer(t)
+	resp, err := http.Post(srv.URL+chatCompletionsPath, "application/json", strings.NewReader("{"))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Error map[string]json.RawMessage `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	for _, key := range []string{"message", "type", "param", "code"} {
+		if _, ok := out.Error[key]; !ok {
+			t.Fatalf("error 缺少 %q: %v", key, out.Error)
+		}
+	}
+}

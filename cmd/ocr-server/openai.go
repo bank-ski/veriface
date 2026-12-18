@@ -56,8 +56,13 @@ func newOpenAIServer(modelAlias string, rec chatRecognizer) (*openAIServer, erro
 type chatRequest struct {
 	Model          string              `json:"model"`
 	Stream         bool                `json:"stream"`
+	StreamOptions  *chatStreamOptions  `json:"stream_options"`
 	Messages       []chatMessage       `json:"messages"`
 	ResponseFormat *chatResponseFormat `json:"response_format"`
+}
+
+type chatStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 type chatMessage struct {
@@ -115,6 +120,7 @@ type chatCompletionChunk struct {
 	Created int64         `json:"created"`
 	Model   string        `json:"model"`
 	Choices []chunkChoice `json:"choices"`
+	Usage   *chatUsage    `json:"usage,omitempty"`
 }
 
 type chunkChoice struct {
@@ -181,7 +187,8 @@ func (s *openAIServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		model = s.model
 	}
 	if req.Stream {
-		writeChatStream(w, model, text)
+		includeUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
+		writeChatStream(w, model, text, includeUsage)
 		return
 	}
 	writeJSON(w, http.StatusOK, chatCompletionResponse{
@@ -302,6 +309,14 @@ func decodeDataURL(raw string) (mimeType string, data []byte, ok bool) {
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
+	// 兼容客户端在 data URL base64 中换行/空白折行的情况。
+	payload = strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			return -1
+		}
+		return r
+	}, payload)
 	decoded, err := base64.StdEncoding.DecodeString(payload)
 	if err != nil {
 		return mimeType, nil, true
@@ -324,7 +339,7 @@ func buildUserContent(prompt string, images []decodedImage) *genai.Content {
 	return &genai.Content{Role: genai.RoleUser, Parts: parts}
 }
 
-func writeChatStream(w http.ResponseWriter, model, content string) {
+func writeChatStream(w http.ResponseWriter, model, content string, includeUsage bool) {
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -355,6 +370,14 @@ func writeChatStream(w http.ResponseWriter, model, content string) {
 		ID: id, Object: "chat.completion.chunk", Created: created, Model: model,
 		Choices: []chunkChoice{{Index: 0, Delta: chunkDelta{}, FinishReason: &finish}},
 	})
+	if includeUsage {
+		// OpenAI stream_options.include_usage 语义：finish chunk 之后追加
+		// choices 为空、带 usage 的收尾 chunk，再发送 [DONE]。
+		writeEvent(chatCompletionChunk{
+			ID: id, Object: "chat.completion.chunk", Created: created, Model: model,
+			Choices: []chunkChoice{}, Usage: &chatUsage{},
+		})
+	}
 	fmt.Fprint(w, "data: [DONE]\n\n")
 	if flusher != nil {
 		flusher.Flush()
@@ -373,7 +396,12 @@ func writeAPIError(w http.ResponseWriter, status int, message string) {
 		kind = "server_error"
 	}
 	writeJSON(w, status, map[string]any{
-		"error": map[string]string{"message": message, "type": kind},
+		"error": map[string]any{
+			"message": message,
+			"type":    kind,
+			"param":   nil,
+			"code":    nil,
+		},
 	})
 }
 

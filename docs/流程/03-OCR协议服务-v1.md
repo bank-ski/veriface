@@ -78,10 +78,32 @@ sequenceDiagram
 | schema | 读取 `response_format.json_schema.schema.properties` 键，映射受支持字段；缺失为 `"###"` |
 | 无 schema | 提示词首段含 KIE 字段清单（官方英文 `Extract the "a", "b". Format ...` 或中文 `提取字段："a", "b"。`）时按字段清单输出结构化 JSON；纯文本提示词返回全文 |
 | 非流式 | `object=chat.completion`、单个 `finish_reason=stop` choice、`usage` 全 0 |
-| 流式 | `object=chat.completion.chunk`，一个 assistant 内容 chunk、一个 `stop` chunk、最后 `data: [DONE]` |
+| 流式 | `object=chat.completion.chunk`，一个 assistant 内容 chunk、一个 `stop` chunk；`stream_options.include_usage=true` 时在 `stop` 后追加 `choices: []` + `usage` 全 0 的收尾 chunk；最后 `data: [DONE]` |
 | model | 非空请求值原样回显，缺失时使用 `-model` |
 
 `json_schema`/字段清单映射仅覆盖巴西 RG/CIN/CNH 与护照 TD3 的已知字段；未覆盖字段返回 `"###"`，不是通用 KIE。
+
+### 请求字段消费口径
+
+| 请求字段 | 行为 |
+| --- | --- |
+| `messages` | 只读取最后一条 `role=user` 消息；`system`/`assistant`/`tool` 消息不参与提示词或字段解析 |
+| user `content` | 字符串视为纯文本；数组按 part 类型解析：`text` 以换行拼接，`image_url` 按顺序收集，其他 part 忽略 |
+| `image_url.url` | 仅接受 `data:<mime>;base64,<payload>`；HTTP/HTTPS URL 返回 400；base64 中的空白/换行会先剔除；图片最多取前两张（第 1 张正面、第 2 张背面），第 3 张起忽略 |
+| `response_format.type=json_schema` | 读取 `json_schema.schema.properties` 的顶层键作为输出键集并排序；属性类型/嵌套结构不解析；键必须映射到受支持字段，否则输出 `"###"` |
+| `response_format.type=text` / `json_object` / 缺失 | 不走 schema；若提示词首段含 KIE 字段清单仍按字段清单输出 JSON，否则输出全文 |
+| `stream` | true 返回 SSE，false 返回单个 JSON |
+| `stream_options.include_usage` | 仅在 `stream=true` 时生效，在 `stop` chunk 后追加 `choices: []` 与 `usage`（三项均为 0）的收尾 chunk |
+| `model` | 非空原样回显；缺失时用 `-model`（默认 `onnx-ocr`） |
+| `temperature`/`top_p`/`max_tokens`/`max_completion_tokens`/`n`/`stop`/`seed`/`tools` 等 | 接受请求但不生效，始终返回单 choice、`finish_reason=stop`、`usage` 全 0 |
+
+### 响应与流式细节
+
+- 非流式响应：`id` 为 `chatcmpl-<24 hex>`、`object=chat.completion`、`created` 为 Unix 秒、`choices[0].index=0`、`message.role=assistant`、`message.content` 为字符串（全文或 JSON 字符串）、`finish_reason=stop`、`usage` 三项为 0。
+- 流式响应：`Content-Type: text/event-stream; charset=utf-8`、`Cache-Control: no-cache`；事件为 `data: <json>\n\n`，内容一次性放在首个 chunk 的 `delta.role=assistant` + `delta.content`，第二个 chunk 带 `delta={}` 与 `finish_reason=stop`；不拆分 token 增量；最后固定 `data: [DONE]`。
+- 错误响应统一包含 `message`/`type`/`param`/`code` 四个键（`param`/`code` 目前为 `null`）。
+- 服务无鉴权，定位回环/内网本地服务；不实现 `Authorization`、CORS 头或 OpenAI 组织/项目头。
+- 未实现其它 OpenAI 端点与能力：`/v1/responses`、`/v1/embeddings`、`/v1/images/*`、`/v1/audio/*`、`tool_calls`/函数调用、模型微调，以及 `GET /v1/models/{id}`。
 
 ## 异常口径
 
@@ -91,7 +113,9 @@ OpenAI 错误响应统一为：
 {
   "error": {
     "message": "错误信息",
-    "type": "invalid_request_error"
+    "type": "invalid_request_error",
+    "param": null,
+    "code": null
   }
 }
 ```
@@ -121,7 +145,9 @@ base64 结构合法但内容损坏时按“不可读”处理，返回 HTTP 200�
 | 表格/公式/印章/图表 | 不支持 |
 | 通用 KIE | 不支持；仅按受支持字段映射 |
 | OpenAI 图片为 HTTP URL | 400，只接受 data URL |
+| 多张图片超过 2 张 | 仅第 1/2 张参与识别（正面/背面），其余忽略 |
 | 提示词无字段清单 | 返回全文 |
+| 非 OpenAI 采样参数/工具调用 | 接受但忽略，不产生 `tool_calls` 或 `n>1` |
 
 ## 证据索引
 
