@@ -20,7 +20,7 @@ func IsPortrait(raw []byte) bool {
 
 // RotateImage rotates an encoded JPEG/PNG/WebP image clockwise by 90 or 270
 // degrees and returns JPEG bytes. Other angles return the input unchanged.
-// EXIF orientation is not interpreted; the caller rotates the decoded pixels.
+// EXIF orientation is not interpreted anywhere in the OCR pipeline; the caller rotates the decoded pixels.
 func RotateImage(raw []byte, degrees int) ([]byte, error) {
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {

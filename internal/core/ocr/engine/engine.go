@@ -150,7 +150,7 @@ func (e *Engine) orientOne(sd *side, prior *int) error {
 	if e.Models.DocOri != nil {
 		docOri = e.Models.DocOri
 	}
-	final, info, err := pipeline.Orient(sd.raw, sd.orig, docOri, prior)
+	final, info, err := pipeline.Orient(sd.orig, docOri, prior)
 	if err != nil {
 		return fmt.Errorf("方向归一: %w", err)
 	}

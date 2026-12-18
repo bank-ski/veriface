@@ -37,11 +37,7 @@ var detStd = [3]float32{0.229, 0.224, 0.225}
 func Detect(r OnnxRunner, img *image.NRGBA, opt DetOptions) ([]TextBox, error) {
 	w, h := img.Rect.Dx(), img.Rect.Dy()
 	px, py := int(float64(w)*opt.Padding), int(float64(h)*opt.Padding)
-	padded := image.NewNRGBA(image.Rect(0, 0, w+2*px, h+2*py))
-	fillWhite(padded)
-	drawDraw(padded, image.Rect(px, py, px+w, py+h), img)
-
-	pw, ph := padded.Rect.Dx(), padded.Rect.Dy()
+	pw, ph := w+2*px, h+2*py
 	// 官方 DetResizeForTest 语义：limit_type=max 时仅当长边超过基准才缩小；
 	// limit_type=min 时短边不足基准则等比放大（只放大不缩小）。
 	limitType := opt.LimitType
@@ -61,16 +57,19 @@ func Detect(r OnnxRunner, img *image.NRGBA, opt DetOptions) ([]TextBox, error) {
 	}
 	rw := roundUp32(int(float64(pw)*ratio + 0.5))
 	rh := roundUp32(int(float64(ph)*ratio + 0.5))
-	resized := ResizeExact(padded, rw, rh)
+	resized := resizeExactPadded(img, px, py, rw, rh)
 
 	input := make([]float32, 3*rw*rh)
+	pix, stride := resized.Pix, resized.Stride
+	plane := rw * rh
 	for y := 0; y < rh; y++ {
+		row := pix[y*stride:]
+		base := y * rw
 		for x := 0; x < rw; x++ {
-			c := resized.NRGBAAt(x, y)
-			ch := [3]float32{float32(c.R) / 255, float32(c.G) / 255, float32(c.B) / 255}
-			for k := 0; k < 3; k++ {
-				input[k*rw*rh+y*rw+x] = (ch[k] - detMean[k]) / detStd[k]
-			}
+			p := x * 4
+			input[base+x] = (float32(row[p])/255 - detMean[0]) / detStd[0]
+			input[plane+base+x] = (float32(row[p+1])/255 - detMean[1]) / detStd[1]
+			input[2*plane+base+x] = (float32(row[p+2])/255 - detMean[2]) / detStd[2]
 		}
 	}
 	name, err := r.InputName()
@@ -106,20 +105,6 @@ func Detect(r OnnxRunner, img *image.NRGBA, opt DetOptions) ([]TextBox, error) {
 		return bi.Min.X < bj.Min.X
 	})
 	return out, nil
-}
-
-func fillWhite(dst *image.NRGBA) {
-	for i := range dst.Pix {
-		dst.Pix[i] = 0xF5
-	}
-}
-
-func drawDraw(dst *image.NRGBA, r image.Rectangle, src *image.NRGBA) {
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		for x := r.Min.X; x < r.Max.X; x++ {
-			dst.SetNRGBA(x, y, src.NRGBAAt(x-r.Min.X, y-r.Min.Y))
-		}
-	}
 }
 
 // dbPostprocess 概率图 → 二值化 → 4 连通域 → 凸包最小旋转矩形 → unclip。

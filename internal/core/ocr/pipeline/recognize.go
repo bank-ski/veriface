@@ -65,13 +65,16 @@ func RecognizeQuadsMax(m *RecModel, img *image.NRGBA, boxes []TextBox, maxWidth 
 			row = WarpQuad(img, quad, w, h)
 		}
 		input := make([]float32, 3*h*w)
+		pix, stride := row.Pix, row.Stride
+		plane := h * w
 		for y := 0; y < h; y++ {
+			rp := pix[y*stride:]
+			base := y * w
 			for x := 0; x < w; x++ {
-				c := row.NRGBAAt(x, y)
-				ch := [3]float32{float32(c.R) / 255, float32(c.G) / 255, float32(c.B) / 255}
-				for k := 0; k < 3; k++ {
-					input[k*h*w+y*w+x] = (ch[k] - 0.5) / 0.5
-				}
+				p := x * 4
+				input[base+x] = (float32(rp[p])/255 - 0.5) / 0.5
+				input[plane+base+x] = (float32(rp[p+1])/255 - 0.5) / 0.5
+				input[2*plane+base+x] = (float32(rp[p+2])/255 - 0.5) / 0.5
 			}
 		}
 		shape, out, err := m.Runner.Run(m.InputName, []int64{1, 3, int64(h), int64(w)}, input)

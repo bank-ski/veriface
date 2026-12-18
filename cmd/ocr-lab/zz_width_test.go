@@ -26,7 +26,7 @@ func TestRecWidthSpaces(t *testing.T) {
 	}
 	img, _ := pipeline.DecodeImage(raw)
 	var docOri pipeline.OnnxRunner = models.DocOri
-	oriented, _, _ := pipeline.Orient(raw, img, docOri, nil)
+	oriented, _, _ := pipeline.Orient(img, docOri, nil)
 	boxes, _ := pipeline.Detect(models.Det, oriented, pipeline.DefaultDetOptions())
 	for _, w := range []int{320, 640, 960} {
 		lines, err := pipeline.RecognizeQuadsMax(models.Rec, oriented, boxes, w)

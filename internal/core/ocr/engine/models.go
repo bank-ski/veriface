@@ -81,9 +81,8 @@ func (r *Runner) Run(inputName string, inputShape []int64, input []float32) ([]i
 		return nil, nil, err
 	}
 	out := outs[0]
-	shape := append([]int64(nil), out.Shape...)
-	data := append([]float32(nil), out.Float32...)
-	return shape, data, nil
+	// 直接返回已复制的输出数据。
+	return out.Shape, out.Float32, nil
 }
 
 func (r *Runner) Close() { _ = r.s.Close() }

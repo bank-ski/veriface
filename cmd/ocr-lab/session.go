@@ -41,7 +41,7 @@ type stepMeta struct {
 
 var stepDefs = []stepMeta{
 	{"quality", "质量门", "评估分辨率、模糊、曝光与反光"},
-	{"orient", "方向归一", "EXIF 方向与 PP-LCNet 文档判向"},
+	{"orient", "方向归一", "PP-LCNet 文档判向（不解析 EXIF）"},
 	{"det", "文本检测", "PP-OCRv4 在方向归一后的整图检测文字框"},
 	{"rec", "文本识别", "逐行拉正后识别，默认 PP-OCRv6 medium"},
 	{"order", "阅读顺序", "按文字方向分行并排序"},
@@ -147,7 +147,7 @@ func (s *session) runNext(m *ocrModels) (*stepResult, error) {
 			if m.DocOri != nil {
 				docOri = m.DocOri
 			}
-			final, info, err := pipeline.Orient(sd.raw, sd.orig, docOri, nil)
+			final, info, err := pipeline.Orient(sd.orig, docOri, nil)
 			if err != nil {
 				return nil, fmt.Errorf("orient(%s): %w", sd.label, err)
 			}
@@ -177,7 +177,7 @@ func (s *session) runNext(m *ocrModels) (*stepResult, error) {
 					continue
 				}
 				prior := decidedAngle
-				final, info, err := pipeline.Orient(firstResults[i].sd.raw, firstResults[i].sd.orig, docOri, &prior)
+				final, info, err := pipeline.Orient(firstResults[i].sd.orig, docOri, &prior)
 				if err != nil {
 					return nil, fmt.Errorf("orient(%s): %w", firstResults[i].sd.label, err)
 				}
@@ -189,7 +189,7 @@ func (s *session) runNext(m *ocrModels) (*stepResult, error) {
 			sd.oriented, sd.orientInfo = final, info
 			sd.preview = makePreview(final, previewMaxSide)
 			// 证据展示：四个候选方向的缩略图 + 模型给出的概率。
-			before := pipeline.ApplyOrientation(sd.orig, pipeline.EXIFOrientation(sd.raw))
+			before := sd.orig
 			thumb := makePreview(before, orientationThumbMaxSide).img
 			thumbs := []*image.NRGBA{thumb, pipeline.Rotate90CW(thumb), pipeline.Rotate180(thumb), pipeline.Rotate270CW(thumb)}
 			probs := [4]float64{info.Conf0, info.Conf90, info.Conf180, info.Conf270}
@@ -485,13 +485,12 @@ func orientData(i pipeline.OrientationResult) map[string]any {
 		note = "模型缺失或置信 <0.80：按 0° 继续并标记不确定（不猜测）"
 	}
 	return map[string]any{
-		"exifApplied": i.EXIFApplied,
-		"decidedBy":   i.DecidedBy, "docOriConf": i.DocOriConf,
+		"decidedBy": i.DecidedBy, "docOriConf": i.DocOriConf,
 		"conf0": i.Conf0, "conf90": i.Conf90, "conf180": i.Conf180, "conf270": i.Conf270,
 		"recLabel": i.Label, "rotated": i.Rotated, "uncertain": i.Uncertain,
 		"target":   "归一目标：文本正向朝上（阅读方向水平、字头朝上）",
 		"decision": note,
-		"limitation": "判向 = EXIF + PP-LCNet_x1_0_doc_ori（官方 Top-1 99.06%）；" +
+		"limitation": "判向 = PP-LCNet_x1_0_doc_ori（官方 Top-1 99.06%）；" +
 			"无模型/低置信时 fail closed，不做启发式猜测",
 	}
 }

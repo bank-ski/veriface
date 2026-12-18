@@ -527,9 +527,9 @@ func dumpSample(dir, ref string) error {
 		}
 	}
 	printOrient := func(label string, oi pipeline.OrientationResult) {
-		fmt.Printf("orient%s: %s 判 %d° rot=%v p 0/90/180/270 = %.2f/%.2f/%.2f/%.2f (EXIF=%v uncertain=%v)\n",
+		fmt.Printf("orient%s: %s 判 %d° rot=%v p 0/90/180/270 = %.2f/%.2f/%.2f/%.2f (uncertain=%v)\n",
 			label, oi.DecidedBy, oi.Label, oi.Rotated, oi.Conf0, oi.Conf90, oi.Conf180, oi.Conf270,
-			oi.EXIFApplied, oi.Uncertain)
+			oi.Uncertain)
 	}
 	printOrient("", s.front.orientInfo)
 	if s.back != nil {
