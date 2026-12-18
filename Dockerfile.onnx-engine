@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# ONNX OCR 引擎镜像：a2a-server（A2A + OpenAI 兼容面）+ ONNX Runtime 1.32.0 CPU
+# ONNX OCR 引擎镜像：ocr-server（OpenAI 兼容面）+ ONNX Runtime 1.32.0 CPU
 # + PP-OCR 默认模型（det/cls/doc_ori/rec/dict）。镜像自带模型，可直接替换
 # veriface-ocr 服务；监听 18499，保持 OCR_BASE_URL=http://veriface-ocr:18499/v1。
 #
@@ -23,7 +23,7 @@ ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags="-s -w" \
-      -o /out/a2a-server ./cmd/a2a-server
+      -o /out/ocr-server ./cmd/ocr-server
 
 # ONNX Runtime 1.32.0 官方 CPU 发布包，按目标架构校验 SHA-256。
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS ort-amd64
@@ -45,7 +45,7 @@ ARG VERSION=dev
 ARG REVISION=unknown
 ARG BUILD_DATE=unknown
 LABEL org.opencontainers.image.title="veriface-engine-onnx" \
-      org.opencontainers.image.description="ONNX OCR engine for veriface (a2a-server + ONNX Runtime)" \
+      org.opencontainers.image.description="ONNX OCR engine for veriface (ocr-server + ONNX Runtime)" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${BUILD_DATE}" \
@@ -75,5 +75,5 @@ USER app
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD wget -qO- http://127.0.0.1:18499/health || exit 1
 
-ENTRYPOINT ["/app/bin/a2a-server"]
+ENTRYPOINT ["/app/bin/ocr-server"]
 CMD ["-listen", "0.0.0.0:18499", "-ocr-engine", "onnx", "-ocr-models", "/app/models/ppocr", "-web-dir", "/app/web", "-ocr-url", ""]

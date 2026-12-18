@@ -37,7 +37,7 @@ func newOpenAIServer(modelAlias string, rec chatRecognizer) (*openAIServer, erro
 		return nil, fmt.Errorf("创建 Chat 智能体: %w", err)
 	}
 	r, err := runner.New(runner.Config{
-		AppName:           appName + "-openai",
+		AppName:           serviceName + "-openai",
 		Agent:             ag,
 		SessionService:    session.InMemoryService(),
 		AutoCreateSession: true,
@@ -46,7 +46,7 @@ func newOpenAIServer(modelAlias string, rec chatRecognizer) (*openAIServer, erro
 		return nil, fmt.Errorf("创建 OpenAI 协议 runner: %w", err)
 	}
 	if strings.TrimSpace(modelAlias) == "" {
-		modelAlias = agentName
+		modelAlias = serviceName
 	}
 	return &openAIServer{runner: r, model: modelAlias}, nil
 }
@@ -160,7 +160,7 @@ func (s *openAIServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	meta := &chatMeta{Images: imageParts}
+	meta := &chatMeta{Images: imageParts, Prompt: prompt}
 	if rf := req.ResponseFormat; rf != nil && rf.Type == "json_schema" && rf.JSONSchema != nil {
 		meta.HasSchema = true
 		for name := range rf.JSONSchema.Schema.Properties {

@@ -1,6 +1,6 @@
 ---
 name: release-veriface-api
-description: 发布 veriface API 镜像（udpay/idswyft:veriface-api-<RELEASE>）：仅构建 udpay + ONNX Runtime；face/a2a/采集页为独立镜像。当用户要求 API 发版/推送、更新 idswyft 镜像、排查 API 镜像内容或部署标签时使用。
+description: 发布 veriface API 镜像（udpay/idswyft:veriface-api-<RELEASE>）：仅构建 udpay + ONNX Runtime；face/采集页为独立镜像。当用户要求 API 发版/推送、更新 idswyft 镜像、排查 API 镜像内容或部署标签时使用。
 ---
 
 # Release Veriface API
@@ -8,8 +8,8 @@ description: 发布 veriface API 镜像（udpay/idswyft:veriface-api-<RELEASE>�
 ## 目标与事实源
 
 只用于发布 API 镜像；OCR engine 使用 `release-veriface-ocr`，采集页使用
-`release-veriface-frontend`；face-server 与 a2a-server 仅本地 arm64，用
-`Dockerfile.face`、`Dockerfile.a2a` 单独构建，不发布 amd 生产镜像。face 模型数据
+`release-veriface-frontend`；face-server 仅本地 arm64，用
+`Dockerfile.face` 单独构建，不发布 amd 生产镜像。face 模型数据
 镜像 `udpay/idswyft:veriface-face-models-<MODEL_VERSION>` 仍需随 API 发布，供进程内
 CoreEngine 使用。
 
@@ -21,7 +21,7 @@ CoreEngine 使用。
 - `scripts/docker-build-app-amd64.sh`
 
 镜像内容：仅 `udpay` 二进制与 ONNX Runtime 1.22.0。人脸 ONNX 模型由 face-models
-数据镜像/共享卷提供，face/a2a/采集页分别由独立镜像提供。
+数据镜像/共享卷提供，face/采集页分别由独立镜像提供。
 
 ## 镜像命名
 
@@ -71,7 +71,7 @@ docker buildx imagetools inspect \
 
 - 远端为 `linux/amd64`；
 - 镜像大小约 48MB（以实际构建为准）；
-- 仅 `/app/bin/udpay` 存在，不应包含 face-server/a2a-server；
+- 仅 `/app/bin/udpay` 存在，不应包含 face-server/ocr-server；
 - `/opt/onnxruntime/libonnxruntime.so` 存在；
 - 镜像内没有模型、`web/`、`testdata/`、数据库文件或密钥。
 

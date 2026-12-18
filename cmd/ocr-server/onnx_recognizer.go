@@ -18,7 +18,11 @@ type chatRecognizer interface {
 type stubRecognizer struct{}
 
 func (stubRecognizer) Respond(_ context.Context, meta *chatMeta) (string, error) {
-	return stubChatText(meta), nil
+	fields, hasSchema := effectiveFields(meta)
+	if !hasSchema {
+		return "", nil
+	}
+	return encodeSchemaFields(fields, nil), nil
 }
 
 type onnxRecognizer struct {
@@ -29,36 +33,55 @@ func (r *onnxRecognizer) Respond(_ context.Context, meta *chatMeta) (string, err
 	if meta == nil {
 		meta = &chatMeta{}
 	}
-	if len(meta.Images) == 0 {
-		return stubChatText(meta), nil
+	fields, hasSchema := effectiveFields(meta)
+	empty := func() string {
+		if !hasSchema {
+			return ""
+		}
+		return encodeSchemaFields(fields, nil)
 	}
-	front := meta.Images[0].Data
-	if len(front) == 0 {
-		return stubChatText(meta), nil
+	if len(meta.Images) == 0 || len(meta.Images[0].Data) == 0 {
+		return empty(), nil
 	}
 	var back []byte
 	if len(meta.Images) > 1 {
 		back = meta.Images[1].Data
 	}
-	result, err := r.engine.Recognize(front, back, meta.Fields)
+	result, err := r.engine.Recognize(meta.Images[0].Data, back, fields)
 	if err != nil {
 		return "", err
 	}
 	if result.Unreadable {
-		return stubChatText(meta), nil
+		return empty(), nil
 	}
-	if !meta.HasSchema {
+	if !hasSchema {
 		return result.Text, nil
 	}
-	return encodeSchemaFields(meta.Fields, result.Fields), nil
+	return encodeSchemaFields(fields, result.Fields), nil
+}
+
+// effectiveFields 决定本次请求的结构化字段集：response_format.json_schema 优先；
+// 没有 schema 时从提示词首段 KIE 字段清单解析（官方英文句或中文“提取字段：”模板）。
+func effectiveFields(meta *chatMeta) ([]string, bool) {
+	if meta == nil {
+		return nil, false
+	}
+	if meta.HasSchema {
+		return meta.Fields, true
+	}
+	if fields := parsePromptFields(meta.Prompt); len(fields) > 0 {
+		return fields, true
+	}
+	return nil, false
 }
 
 // stubChatText 返回格式合规的空结果：带 schema 时全字段 "###"，否则空全文。
 func stubChatText(meta *chatMeta) string {
-	if meta == nil || !meta.HasSchema {
+	fields, hasSchema := effectiveFields(meta)
+	if !hasSchema {
 		return ""
 	}
-	return encodeSchemaFields(meta.Fields, nil)
+	return encodeSchemaFields(fields, nil)
 }
 
 // schemaFieldAliases 把 udpay/前端使用的 json_schema 字段名映射到配方规范字段。

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建 ONNX OCR 引擎镜像（a2a-server + ONNX Runtime 1.32.0 CPU + PP-OCR 默认模型）。
+# 构建 ONNX OCR 引擎镜像（ocr-server + ONNX Runtime 1.32.0 CPU + PP-OCR 默认模型）。
 # 镜像 tag 固定为 udpay/idswyft:veriface-engine-<日期>-<序号>，例如 20261212-1。
 # 模型随镜像发布；构建机必须存在 models/ppocr 下默认模型文件（不入库）。
 # 默认只本地构建，不推送；PUSH=1 时推送。

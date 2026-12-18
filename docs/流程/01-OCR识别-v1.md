@@ -5,13 +5,13 @@
 
 ## 目标
 
-将图片转换为文本、表格、公式、印章或结构化字段 JSON。入口包括：Web 工作台直连 `llama-server`、`face-server /ocr`、`a2a-server` / `cmd/demo`、`udpay CoreEngine`。
+将图片转换为文本、表格、公式、印章或结构化字段 JSON。入口包括：Web 工作台直连 OCR 后端、`face-server /ocr`、`ocr-server` / `cmd/demo`、`udpay CoreEngine`。
 
 ## 角色与前置
 
 | 角色 | 说明 |
 | --- | --- |
-| 调用方 | 浏览器工作台（`web/index.html`）、`face-server`、`a2a-server`、`cmd/demo`、`udpay CoreEngine` |
+| 调用方 | 浏览器工作台（`web/index.html`）、`face-server`、`ocr-server`、`cmd/demo`、`udpay CoreEngine` |
 | 核心库 | `internal/core/ocr/llm`：提示词管理、单/多图 Chat 与 ChatJSON、JSON 解析、CPF/RG 校验；`internal/core/ocr/direction`：方向归一；`internal/core/ocr/precheck`：前置门禁 |
 | OCR 后端 | `llama-server`（`:18499`），加载 `MiniCPM-OCR-1_0-Q4_K_M.gguf` + `mmproj-model-f16-4x.gguf` |
 
@@ -26,9 +26,9 @@
 | 官方任务 | `text` / `table` / `formula` / `seal` / `chart` | 英文固定指令（`Text Recognition:`、`Table Recognition:`、`Formula Recognition:`、`Seal Recognition:`、`Chart to Table:`） |
 | 版式提示词（`layout`） | `internal/core/ocr/llm/prompts/br_{cin_2022,rg_sp_1983,rg_2018,rg_legacy,cnh_2025,cnh_legacy}.txt` | 官方英文 KIE 句式为前缀（`Extract the ... If an item is not in the image, use "###".`），后接中文版式与字段规则（保留葡语标签）；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；旧州 RG/旧版 CNH 走族级 `br_rg_legacy`/`br_cnh_legacy`，支持 `br_rg_legacy_<UF>`、`br_cnh_legacy_denatran*` 别名；`br_rg_2018` 需显式指定 |
 | 通用 KIE（`generic`） | `internal/core/ocr/llm/prompts/generic_kie.txt` | 官方英文 KIE 模板（`Extract the {{fields}}. Format the output as a JSON object with keys: {{fields}}. If an item is not in the image, use "###".`）；命中 `name`/`cpf`/`passport_number` 等证件事务字段时按字段动态追加中文补充规则（未命中字段与官方模板完全一致）；`udpay` 默认固定 `name`/`cpf` 且 `document_number=cpf`；护照姓名可由 ONNX 从 TD3 回填，护照号/有效期需 `layout`；无版式文件的证件类型与 `face-server` `mode=custom` 均回退此模板 |
-| Web / A2A KIE 示例 | `web/index.html`、`cmd/a2a-server` | 英文指令 `Extract the ... Format the output as a JSON object with keys: ... If an item is not in the image, use "###".` |
+| Web / KIE 示例 | `web/index.html`、`cmd/ocr-server` | 英文指令 `Extract the ... Format the output as a JSON object with keys: ... If an item is not in the image, use "###".` |
 
-`a2a-server` 有两套入口语义。A2A JSON-RPC / HTTP+JSON 与 OpenAI `/v1/chat/completions` 共用同一个进程内 ONNX/stub 识别后端；`-ocr-url` 仅用于健康诊断/回滚，不参与识别。
+`ocr-server` 提供 OpenAI `/v1/chat/completions` 协议面，默认使用进程内 ONNX/stub 识别后端；`-ocr-url` 仅用于健康诊断/回滚，不参与识别。
 
 提示词通过 `go:embed` 编入二进制，修改 `prompts/*.txt` 后需重新构建。`ocr.DetectLayout` 仅提供基于文本的版式检测工具函数，未接入 `udpay CoreEngine`。
 版式检测补充：`ocr.DetectLayout` 识别联邦 CIN（含双语标签/GOVERNO FEDERAL 模糊容错/203x 有效期兜底）、SP 1983、2018 纸质 RG（要求 REGISTRO GERAL 与 CPF 同值）、各州旧版 RG 族级 `br_rg_legacy`、CNH 编号版 `br_cnh_2025` 与旧版 `br_cnh_legacy`；旧州 RG 与旧版 CNH 走族级提示词/别名，不拆 27 个州级独立 prompt。巴西配方按卡头识别目标版式；RNM、CTPS、职业委员会、市政职能等无巴西字段定义的版式只返回空字段，非巴西证件仅识别姓名；护照在 TD3 不可读时回退资料页标签字段。
@@ -139,10 +139,11 @@ sequenceDiagram
 - 方向归一：大模型识别前由专用文档方向分类模型 doc-ori（`PP-LCNet_x1_0_doc_ori`，置信 ≥0.60）判向并旋转（正向不重编码）；低置信或模型缺失时按 0° 原图继续，不做 90°/270° 试读打分；
 - 前置防伪：调用大模型之前经 `precheck.Guard` 做图像级防伪门禁（`fraud.Inspector.Check`：文件信号/图像篡改/纹理/翻拍；无检测框时 `layout_text_region`/`layout_font_height` 为 `not_evaluated`，不做 `field_consistency`/`same_source`）；`face-server /ocr` 用 `Guard.CheckOriented(raw)`（doc-ori 方向归一后的像素图），`udpay` 在 Service 层用 `Guard.CheckRaw(front)`（原始上传正面图，`archivePhoto` 重编码前，避免重编码干扰文件/纹理信号）。`Verdict.Rejected()`（任一 `warn`/`fail`）立即中断，不调用大模型：`face-server /ocr` 返回 422 `FRAUD_REJECTED` 并附 `fraud` 报告；`udpay` 返回 422 `IDENTITY_DOCUMENT_FRAUD`（预识别不再降级为空字段）；通过后 `face-server` 200 响应带 `fraud` 报告；
 - 图片预处理：长边超过 1280 的图片在 `llm.Client` 内等比缩小并重编码为 JPEG（质量 100）；实测 2304×1728 双图请求 token 5613→4123、耗时约 8.2s→5.9s（约 -28%），Gold 集 32/37 不变；1024 长边会掉字段（29/37），不再下调；
+- ONNX 协议面：`/v1/chat/completions` 优先读 `response_format.json_schema` 字段集；未带 schema 时从提示词首段 KIE 字段清单（官方英文 `Extract the "a", "b". Format ...` 或中文 `提取字段："a", "b"。`，仅看前几个非空行）解析字段并返回同 schema 的 JSON；纯文本提示词仍返回全文，因此 `face-server /ocr` 的版式/`custom` 模式在 ONNX 后端也能得到 `fields`。
 - 图片载荷：`data:<mime>;base64,...`，多图按顺序排列，提示词置于图片之后；
-- 生成参数：`temperature=0`；`udpay` 使用 `max_tokens=1024` + `response_format=json_schema`（全 string 字段、`required` 覆盖全部键、`additionalProperties=false`），`face-server` 与 `a2a-server` 默认 `4096`，`cmd/demo` 默认 `2048`；
+- 生成参数：`temperature=0`；`udpay` 使用 `max_tokens=1024` + `response_format=json_schema`（全 string 字段、`required` 覆盖全部键、`additionalProperties=false`），`face-server` 与 `ocr-server` 默认 `4096`，`cmd/demo` 默认 `2048`；
 - 截断处理：`udpay` 将 `finish_reason=length` 整段丢弃；
-- 超时：`ocr.Client` 默认 3 分钟，`cmd/udpay` 配置 5 分钟，`face-server` 与 `a2a-server` 配置 3 分钟；
+- 超时：`ocr.Client` 默认 3 分钟，`cmd/udpay` 配置 5 分钟，`face-server` 与 `ocr-server` 配置 3 分钟；
 - 重复输出防护：`llama-server` 启用 `--repeat-penalty 1.1 --repeat-last-n 256`；`web/index.html` 检测末尾相同行连续 ≥5 次或 60/120/240 字符块连续重复 ≥3 次时中止流并截断；
 - 性能评测：`llama-server` 须带 `--no-cache-prompt` 避免 prompt cache 影响耗时。
 

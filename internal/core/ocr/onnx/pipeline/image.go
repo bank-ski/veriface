@@ -6,7 +6,7 @@ import (
 	"image"
 	"image/draw"
 
-	// 解码格式随本包注册：任何 import pipeline 的入口（a2a-server / ocr-lab 等）
+	// 解码格式随本包注册：任何 import pipeline 的入口（ocr-server / ocr-lab 等）
 	// 不再依赖顶层 ocr 包或传递依赖是否恰好被引入。格式集合须与
 	// TestDecodeImageFormats 保持一致。
 	_ "golang.org/x/image/webp"

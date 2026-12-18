@@ -6,7 +6,7 @@
 
 - MiniCPM-OCR 本地推理与 OCR 核心库；
 - ONNX 人脸比对、活体、动作挑战；
-- A2A Agent 接入与 UDPay 业务适配层。
+- ONNX OCR 协议服务与 UDPay 业务适配层。
 
 修改代码前先读 `docs/架构全景图.md` 与相关 `docs/流程/`，不要凭猜测改业务语义。
 
@@ -22,10 +22,9 @@
 
 ```text
 cmd/face-server   人脸/活体/动作/比对/OCR HTTP API（purego 调 ORT）
-cmd/a2a-server    A2A v1.0（JSON-RPC + HTTP+JSON）
+cmd/ocr-server    ONNX OCR 协议服务（OpenAI 兼容面，ONNX/stub）
 cmd/udpay         UDPay 适配层入口（purego + Postgres）
 cmd/demo          批量 OCR CLI
-cmd/a2a-client    A2A 客户端
 internal/core/face     ONNX 人脸核心
 internal/core/ocr      共享版式文本工具（DetectLayout）
 internal/core/ocr/llm  大模型版 OCR（OpenAI Client / 提示词 / 字段解析校验）
@@ -37,7 +36,7 @@ models/           模型（不入库）；testdata/ 测试证件（含 PII，不
 deploy/           环境变量模板（含 docker.env.example）与 nginx 模板
 scripts/          启动脚本与镜像构建发布脚本
 docker-compose.yml 本地冒烟编排
-Dockerfile.*      应用（app）、前端（frontend）、OCR（ocr）、本地调试（face/a2a）及模型数据镜像（ocr-models/face-models）
+Dockerfile.*      应用（app）、前端（frontend）、OCR（ocr / onnx-engine）、本地调试（face）及模型数据镜像（ocr-models/face-models）
 docs/             文档体系
 ```
 
@@ -48,10 +47,10 @@ CGO_ENABLED=0 go build ./...
 CGO_ENABLED=0 go test ./internal/core/ocr/... ./internal/adapter/udpay
 gofmt -w cmd internal
 
-./scripts/start_server.sh   # 18499
-./scripts/start_face.sh     # 8092
-./scripts/start_a2a.sh      # 8090
-./scripts/start_udpay.sh    # 8095
+./scripts/start_server.sh     # 18499（llama.cpp 大模型版）
+./scripts/start_ocr_server.sh # 18499（ONNX 协议服务）
+./scripts/start_face.sh       # 8092
+./scripts/start_udpay.sh      # 8095
 ```
 
 集成测试需要独立 Postgres：
@@ -100,7 +99,7 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 
 - `models/`、`testdata/` 不入库；`testdata/` 含真实证件，禁止外传或截图；
 - 密钥只从环境变量读取，示例文件不得出现真实值；
-- face-server / A2A / llama-server 无鉴权，仅用于回环；
+- face-server / ocr-server / llama-server 无鉴权，仅用于回环；
 - 回调地址校验主机与私网限制，不要放宽。
 
 ## Git

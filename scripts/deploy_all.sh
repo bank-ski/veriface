@@ -4,7 +4,7 @@
 # 镜像命名：udpay/idswyft:veriface-frontend-<RELEASE>、veriface-api-<RELEASE>、
 # veriface-engine-<RELEASE>-cpu、veriface-engine-models-<MODEL_VERSION>、
 # veriface-face-models-<MODEL_VERSION>。
-# face-server / a2a-server 仅本地 arm64 使用，不发布 amd 生产镜像。
+# face-server 仅本地 arm64 使用，不发布 amd 生产镜像。
 # 用法：bash scripts/deploy_all.sh [RELEASE]
 # 示例：bash scripts/deploy_all.sh 20261208-1
 #   产出 udpay/idswyft:veriface-frontend-20261208-1、veriface-api-20261208-1、

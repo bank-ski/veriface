@@ -1,5 +1,5 @@
 // Package onnx 提供证件 ONNX 识别引擎：模型装载、方向归一、文本检测/识别、
-// 阅读顺序与版式字段提取。包内不依赖 HTTP、协议或 UI，供 a2a-server 等宿主注入。
+// 阅读顺序与版式字段提取。包内不依赖 HTTP、协议或 UI，供 ocr-server 等宿主注入。
 package onnx
 
 import (

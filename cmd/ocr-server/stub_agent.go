@@ -25,6 +25,7 @@ type chatMeta struct {
 	HasSchema bool
 	Fields    []string
 	Images    []decodedImage
+	Prompt    string // 无 response_format 时用于解析 KIE 字段清单
 }
 
 // stubLLM 是“后排模型”占位：正常路径不应被调用。若 BeforeModelCallback
@@ -45,16 +46,15 @@ func (stubLLM) GenerateContent(context.Context, *model.LLMRequest, bool) iter.Se
 // recognizer 在 BeforeModelCallback 里同步完成识别，直接返回 LLMResponse。
 func newChatAgent(rec chatRecognizer) (agent.Agent, error) {
 	return llmagent.New(llmagent.Config{
-		Name:        agentName,
+		Name:        serviceName,
 		Model:       stubLLM{},
 		Description: "证件 OCR 协议面：BeforeModelCallback 直接返回识别结果，不经过后排模型。",
 		BeforeModelCallbacks: []llmagent.BeforeModelCallback{
 			func(ctx agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
-				// OpenAI 面由 handler 通过 context 传入 meta；A2A 面没有 schema，
-				// 从请求内容提取图片后只走全文识别。
+				// OpenAI 面由 handler 通过 context 传入本次请求的字段契约与图片。
 				meta, _ := ctx.Value(chatMetaKey{}).(*chatMeta)
 				if meta == nil {
-					meta = chatMetaFromRequest(req)
+					return nil, errors.New("chat 请求缺少上下文元数据")
 				}
 				text, err := rec.Respond(ctx, meta)
 				if err != nil {
@@ -68,30 +68,4 @@ func newChatAgent(rec chatRecognizer) (agent.Agent, error) {
 			},
 		},
 	})
-}
-
-// chatMetaFromRequest 从 A2A/ADK 请求的最后一条消息提取图片。
-// 文本提示词由 ONNX 管线忽略；A2A 卡片当前只声明全文识别。
-func chatMetaFromRequest(req *model.LLMRequest) *chatMeta {
-	if req == nil || len(req.Contents) == 0 {
-		return nil
-	}
-	last := req.Contents[len(req.Contents)-1]
-	if last == nil {
-		return nil
-	}
-	meta := &chatMeta{}
-	for _, part := range last.Parts {
-		if part == nil || part.InlineData == nil {
-			continue
-		}
-		meta.Images = append(meta.Images, decodedImage{
-			MIMEType: part.InlineData.MIMEType,
-			Data:     part.InlineData.Data,
-		})
-	}
-	if len(meta.Images) == 0 {
-		return nil
-	}
-	return meta
 }

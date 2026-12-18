@@ -98,21 +98,6 @@ services:
     ports:
       - "${FACE_PORT:-8092}:8092"
 
-  # 可选：A2A 智能体（独立镜像，仅 a2a-server）
-  a2a:
-    profiles: ["a2a"]
-    image: ${VERIFACE_A2A_IMAGE:-veriface-a2a:local}
-    restart: unless-stopped
-    depends_on:
-      ocr:
-        condition: service_healthy
-    command:
-      - "-listen"
-      - "0.0.0.0:8090"
-      - "-ocr-url"
-      - "http://ocr:18499/v1"
-    ports:
-      - "${A2A_PORT:-8090}:8090"
 
 volumes:
   ocr_models:

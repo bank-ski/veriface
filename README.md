@@ -2,7 +2,7 @@
 
 本地化身份核验与文档识别服务，包含：
 
-- **证件 OCR 智能体（ONNX）**：进程内 PP-OCR 检测/识别 + 巴西证件配方（护照走 TD3 MRZ），提供 A2A v1.0（当前 1 个文本识别 skill）、OpenAI 兼容 `/v1` 与中文 Web 工作台（`web/index.html`，`cmd/a2a-server`）；
+- **证件 OCR 协议服务（ONNX）**：进程内 PP-OCR 检测/识别 + 巴西证件配方（护照走 TD3 MRZ），提供 OpenAI 兼容 `/v1` 与中文 Web 工作台（`web/index.html`，`cmd/ocr-server`）；
 - **MiniCPM-OCR-1.0（llama.cpp）**：基于 `Q4_K_M` GGUF，供 `face-server` OCR 代理、批量 CLI（`cmd/demo`）与回滚链路使用；
 - **ONNX 人脸与活体**：基于 ONNX Runtime（purego 绑定，无 CGO）运行 YuNet、SFace（128 维）与 MiniFASNetV2，提供独立 HTTP 服务与体验页（`cmd/face-server`、`web/face/`）；
 - **UDPay 身份适配层**：提供 16 个 `/api/v2/identities/*` 端点、进程内 `CoreEngine`、PostgreSQL 持久化与同步 webhook 回调（`cmd/udpay`、`internal/adapter/udpay`）；人脸采集页源码位于 `web/identity-face/`，生产由 `veriface-frontend` 托管于 `/identity/face`。
@@ -68,7 +68,7 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 | 印章 | `Seal Recognition:` |
 | 图表转表 | `Chart to Table:` |
 | 字段抽取（`internal/core/ocr/llm`） | 官方英文 KIE 模板 `internal/core/ocr/llm/prompts/generic_kie.txt`（`Extract the ... If an item is not in the image, use "###".`）；命中证件事务字段时按字段追加规则 |
-| 字段抽取（Web / A2A 示例） | `Extract the "field1", "field2". Format the output as a JSON object with keys: "field1", "field2". If an item is not in the image, use "###".` |
+| 字段抽取（Web / KIE 示例） | `Extract the "field1", "field2". Format the output as a JSON object with keys: "field1", "field2". If an item is not in the image, use "###".` |
 
 - 提示词常量、中文别名、KIE 模板、巴西版式提示词与 CPF/RG 校验统一维护在 `internal/core/ocr/llm`；
 - 巴西版式独立文件：`prompts/br_cin_2022.txt`、`br_rg_sp_1983.txt`、`br_rg_2018.txt`、`br_rg_legacy.txt`、`br_cnh_2025.txt`、`br_cnh_legacy.txt`（均以官方英文 KIE 句式为前缀，后接中文版式与字段规则（保留葡语标签））；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；`br_rg_legacy`/`br_cnh_legacy` 可按族级或州/子型别名（如 `br_rg_legacy_MG`、`br_cnh_legacy_denatran`）指定；`br_rg_2018` 需显式指定；
@@ -90,34 +90,22 @@ go build -o bin/ocr-demo ./cmd/demo
 ./bin/ocr-demo -dir ./testdata -mode ocr -out ./results_ocr.json
 ```
 
-## 3. A2A 智能体与 OpenAI 协议面
+## 3. OCR 协议服务与 OpenAI 兼容面
 
 ```bash
-./scripts/start_a2a.sh          # 默认 127.0.0.1:8090
+./scripts/start_ocr_server.sh   # 默认 127.0.0.1:18499（进程内 ONNX）
 ```
 
 | 端点 | 说明 |
 | --- | --- |
-| `GET /.well-known/agent-card.json` | Agent Card（1 个 skill：证件文本识别；JSON-RPC + HTTP+JSON） |
-| `POST /a2a` | A2A JSON-RPC 1.0（`SendMessage` / `SendStreamingMessage` / `GetTask` / `CancelTask`） |
-| `POST /rest/message:send` | HTTP+JSON 非流式 |
-| `POST /rest/message:stream` | HTTP+JSON SSE 流式 |
-| `POST /v1/chat/completions` | OpenAI 兼容，流式/非流式；默认进程内 ONNX，带 `json_schema` 时按受支持字段映射、缺失 `###`；无 schema 返回全文；`OCR_ENGINE=stub` 时返回协议桩 |
+| `POST /v1/chat/completions` | OpenAI 兼容，流式/非流式；默认进程内 ONNX，带 `json_schema` 时按受支持字段映射、缺失 `###`；无 schema 但提示词含 KIE 字段清单（官方 `Extract the "a", "b". Format ...` 或中文 `提取字段：` 模板）时同样返回结构化字段 JSON；其余返回全文；`OCR_ENGINE=stub` 时返回协议桩 |
 | `GET /v1/models` | 模型别名列表（默认 `onnx-ocr`，工作台不展示） |
-| `GET /health` | 本进程固定健康 `200`（`chat_engine=stub\|onnx`、`capabilities` 由 skill 定义派生）；附带上游探测结果，后端异常不改变 HTTP 状态 |
+| `GET /health` | 本进程固定健康 `200`（`chat_engine=stub\|onnx`、`capabilities` 固定 `["text"]`）；附带上游探测结果（可选 `-ocr-url`），后端异常不改变 HTTP 状态 |
 | `GET /` | Web 工作台 `web/index.html`；静态目录缺失时退回端点索引 JSON |
 
-> `scripts/start_a2a.sh` 默认 `OCR_ENGINE=onnx`，需要 `ORT_LIB_PATH` 与 `models/ppocr`；`OCR_ENGINE=stub` 回到协议桩。A2A 与 OpenAI 面共用同一个识别后端：A2A 当前只声明全文识别，ONNX 的 `response_format` 字段映射仍供 udpay 使用，不作为通用 KIE 展示。`-ocr-url` 仅用于 `/health` 诊断/回滚，不再参与 A2A OCR。a2a 镜像默认仍以 stub 运行，ONNX 运行时与模型卷在 M2 部署补齐。
+> `scripts/start_ocr_server.sh` 默认 `LISTEN=127.0.0.1:18499`、`OCR_ENGINE=onnx`，需要 `ORT_LIB_PATH` 与 `models/ppocr`；`OCR_ENGINE=stub` 回到协议桩。`-ocr-url` 仅用于 `/health` 诊断/回滚，不参与识别。
 
 相关环境变量：`OCR_ENGINE`（`onnx`/`stub`）、`OCR_MODELS`、`OCR_REC`、`OCR_DICT`、`ORT_LIB_PATH`；也可直接使用 `-ocr-engine`、`-ocr-models`、`-ocr-rec`、`-ocr-dict` 参数。
-
-A2A 调用需携带 `A2A-Version: 1.0`，JSON-RPC 方法名使用驼峰形式（如 `SendMessage`）。`/v1/*` 协议面不读取该请求头。ONNX 模式下 A2A 提示词仅作为消息文本，识别由图片驱动。
-
-```bash
-go build -o bin/a2a-client ./cmd/a2a-client
-./bin/a2a-client -image "testdata/巴西证件/CIN/3/正面.png" -prompt "识别图片文字"
-./bin/a2a-client -stream -image "testdata/巴西证件/CIN/4/正面.jpg" -prompt "识别图片文字"
-```
 
 ## 4. 人脸核验与静默活体服务
 
@@ -131,7 +119,7 @@ go build -o bin/a2a-client ./cmd/a2a-client
 
 | 端点 | 参数 | 说明 |
 | --- | --- | --- |
-| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再做图像级防伪检测（未通过返回 422 `FRAUD_REJECTED` 并中断，不调用大模型），通过后代理 `llama-server`，返回 `text`/`fields`/`cpf_valid`/`rotation_degrees`/`fraud` |
+| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再做图像级防伪检测（未通过返回 422 `FRAUD_REJECTED` 并中断，不调用 OCR），通过后代理 `OCR_BASE_URL` 上游（大模型或 ONNX 协议服务；结构化模式带 `response_format=json_schema`），返回 `text`/`fields`/`cpf_valid`/`rotation_degrees`/`fraud` |
 | `POST /action` | `image`、`action`（`straight`/`turn_left`/`turn_right`/`mouth_open`）、`baseline` | 阈值：正对 `\|yaw\| ≤ 0.15`、左转 `yaw ≤ -0.20`、右转 `yaw ≥ 0.20`、张嘴 `mouth ≥ baseline × 1.08` |
 | `POST /compare` | `a`、`b`、`threshold`（默认 `0.30`） | 两图 SFace 余弦相似度；体验页动作一致性校验传 `0.25` |
 | `POST /verify` | `document`、`probe`（N 张）、`threshold`（默认 `0.35`） | 1:1 人脸比对；无人脸返回 `422 NO_FACE` |
@@ -146,7 +134,7 @@ go build -o bin/a2a-client ./cmd/a2a-client
 
 ```bash
 cp deploy/udpay.env.example deploy/udpay.env   # 填写 DATABASE_URL 与密钥
-./scripts/start_server.sh                      # OCR 后端（18499）
+./scripts/start_ocr_server.sh                  # OCR 后端（18499，ONNX；大模型版用 start_server.sh）
 ./scripts/start_udpay.sh                       # 适配层（默认 127.0.0.1:8095）
 ```
 
@@ -162,18 +150,18 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 
 ## 6. 容器镜像
 
-生产 amd64 镜像统一发布至 `udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft`；`face-server` 仅用于本地 arm64，`a2a-server` 同时作为 ONNX OCR 引擎镜像入口。
+生产 amd64 镜像统一发布至 `udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft`；`face-server` 仅用于本地 arm64，`ocr-server` 同时作为 ONNX OCR 引擎镜像入口。
 
 | 范围 | 镜像 | 内容 | 端口 |
 | --- | --- | --- | --- |
 | amd64 | `udpay/idswyft:veriface-frontend-<RELEASE>` | nginx 采集页，`/api/` 反代 `API_UPSTREAM` | 8080 |
 | amd64 | `udpay/idswyft:veriface-api-<RELEASE>` | `udpay` + ONNX Runtime 1.32.0 | 3001 |
 | amd64 | `udpay/idswyft:veriface-engine-<RELEASE>-cuda-12.8` | `llama-server` + OCR 工作台 | 18499 |
-| amd64 | `udpay/idswyft:veriface-engine-<YYYYMMDD>-<N>` | `a2a-server` + ONNX Runtime 1.32.0 + PP-OCR 模型（内置） | 18499 |
+| amd64 | `udpay/idswyft:veriface-engine-<YYYYMMDD>-<N>` | `ocr-server` + ONNX Runtime 1.32.0 + PP-OCR 模型（内置） | 18499 |
 | amd64 | `udpay/idswyft:veriface-engine-models-minicpm-ocr-1.0` | OCR GGUF 数据镜像 | — |
 | amd64 | `udpay/idswyft:veriface-face-models-1.0` | 3 个人脸 ONNX 数据镜像 | — |
 | amd64 | `udpay/idswyft:veriface-engine-runtime-cuda-12.8-llama-b13043` | GPU OCR 固定父镜像 | — |
-| 本地 arm64 | `veriface-a2a:local`、`veriface-face:local` | 本地测试镜像 | 8090 / 8092 |
+| 本地 arm64 | `veriface-face:local` | 本地测试镜像 | 8092 |
 
 本地 arm64 冒烟：
 
@@ -206,8 +194,7 @@ bash scripts/deploy_all.sh <RELEASE>
 ```text
 cmd/
   face-server/     人脸比对、活体、动作、OCR 代理 HTTP 服务（purego 调 ONNX Runtime）
-  a2a-server/      A2A v1.0 智能体 + OpenAI 兼容协议面（ONNX/stub）
-  a2a-client/      A2A 客户端 CLI
+  ocr-server/      ONNX OCR 协议服务（OpenAI 兼容面，ONNX/stub）
   udpay/           UDPay 身份适配层入口（purego + PostgreSQL）
   demo/            ADK 批量 OCR CLI
 internal/
