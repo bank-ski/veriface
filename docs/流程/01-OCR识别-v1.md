@@ -138,6 +138,7 @@ sequenceDiagram
 
 - 方向归一：大模型识别前由专用文档方向分类模型 doc-ori（`PP-LCNet_x1_0_doc_ori`，置信 ≥0.60）判向并旋转（正向不重编码）；低置信或模型缺失时按 0° 原图继续，不做 90°/270° 试读打分；
 - 前置防伪：调用大模型之前经 `precheck.Guard` 做图像级防伪门禁（`fraud.Inspector.Check`：文件信号/图像篡改/纹理/翻拍；无检测框时 `layout_text_region`/`layout_font_height` 为 `not_evaluated`，不做 `field_consistency`/`same_source`）；`face-server /ocr` 用 `Guard.CheckOriented(raw)`（doc-ori 方向归一后的像素图），`udpay` 在 Service 层用 `Guard.CheckRaw(front)`（原始上传正面图，`archivePhoto` 重编码前，避免重编码干扰文件/纹理信号）。`Verdict.Rejected()`（任一 `warn`/`fail`）立即中断，不调用大模型：`face-server /ocr` 返回 422 `FRAUD_REJECTED` 并附 `fraud` 报告；`udpay` 返回 422 `IDENTITY_DOCUMENT_FRAUD`（预识别不再降级为空字段）；通过后 `face-server` 200 响应带 `fraud` 报告；
+- 图片预处理：长边超过 1280 的图片在 `llm.Client` 内等比缩小并重编码为 JPEG（质量 100）；实测 2304×1728 双图请求 token 5613→4123、耗时约 8.2s→5.9s（约 -28%），Gold 集 32/37 不变；1024 长边会掉字段（29/37），不再下调；
 - 图片载荷：`data:<mime>;base64,...`，多图按顺序排列，提示词置于图片之后；
 - 生成参数：`temperature=0`；`udpay` 使用 `max_tokens=1024` + `response_format=json_schema`（全 string 字段、`required` 覆盖全部键、`additionalProperties=false`），`face-server` 与 `a2a-server` 默认 `4096`，`cmd/demo` 默认 `2048`；
 - 截断处理：`udpay` 将 `finish_reason=length` 整段丢弃；

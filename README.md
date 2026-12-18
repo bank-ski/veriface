@@ -73,7 +73,8 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 - 提示词常量、中文别名、KIE 模板、巴西版式提示词与 CPF/RG 校验统一维护在 `internal/core/ocr/llm`；
 - 巴西版式独立文件：`prompts/br_cin_2022.txt`、`br_rg_sp_1983.txt`、`br_rg_2018.txt`、`br_rg_legacy.txt`、`br_cnh_2025.txt`、`br_cnh_legacy.txt`（均以官方英文 KIE 句式为前缀，后接中文版式与字段规则（保留葡语标签））；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；`br_rg_legacy`/`br_cnh_legacy` 可按族级或州/子型别名（如 `br_rg_legacy_MG`、`br_cnh_legacy_denatran`）指定；`br_rg_2018` 需显式指定；
 - 提示词经 `go:embed` 编入二进制，修改 `.txt` 需重新构建；性能对比须给 `llama-server` 传 `--no-cache-prompt`；
-- 重复输出防护：服务端 `--repeat-penalty 1.1 --repeat-last-n 256`；Web 工作台检测末尾同内容行连续 ≥5 次或 60/120/240 字符块连续重复 ≥3 次时自动中止并截断。
+- 重复输出防护：服务端 `--repeat-penalty 1.1 --repeat-last-n 256`；Web 工作台检测末尾同内容行连续 ≥5 次或 60/120/240 字符块连续重复 ≥3 次时自动中止并截断；
+- 速度优化：`llm.Client` 发送前会把长边超过 1280 的图片等比缩小为 JPEG（质量 100）；实测大图双面请求耗时约降 28%，Gold 集准确率不变。
 
 ### udpay OCR 模式
 

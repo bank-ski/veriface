@@ -105,7 +105,8 @@ func (c *Client) chat(ctx context.Context, images [][]byte, prompt string, maxTo
 	}
 	content := make([]any, 0, len(images)+1)
 	for _, image := range images {
-		dataURL := "data:" + http.DetectContentType(image) + ";base64," + base64.StdEncoding.EncodeToString(image)
+		prepared := prepareImage(image, DefaultImageMaxSide)
+		dataURL := "data:" + http.DetectContentType(prepared) + ";base64," + base64.StdEncoding.EncodeToString(prepared)
 		content = append(content, map[string]any{"type": "image_url", "image_url": map[string]string{"url": dataURL}})
 	}
 	content = append(content, map[string]any{"type": "text", "text": prompt})
