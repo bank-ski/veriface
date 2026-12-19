@@ -157,11 +157,11 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 | 范围 | 镜像 | 内容 | 端口 |
 | --- | --- | --- | --- |
 | amd64 | `udpay/idswyft:veriface-frontend-<RELEASE>` | nginx 采集页，`/api/` 反代 `API_UPSTREAM` | 8080 |
-| amd64 | `udpay/idswyft:veriface-api-<RELEASE>` | `udpay` + ONNX Runtime 1.32.0 | 3001 |
+| amd64 | `udpay/idswyft:veriface-api-<RELEASE>` | `udpay` + ONNX Runtime 1.32.0 + 内置人脸 ONNX 与 `doc_ori.onnx` | 3001 |
 | amd64 | `udpay/idswyft:veriface-engine-<RELEASE>-cuda-12.8` | `llama-server` + OCR 工作台 | 18499 |
 | amd64 | `udpay/idswyft:veriface-engine-<YYYYMMDD>-<N>` | `ocr-server` + ONNX Runtime 1.32.0 + PP-OCR 模型（内置） | 18499 |
 | amd64 | `udpay/idswyft:veriface-engine-models-minicpm-ocr-1.0` | OCR GGUF 数据镜像 | — |
-| amd64 | `udpay/idswyft:veriface-face-models-1.0` | 3 个人脸 ONNX 数据镜像 | — |
+| amd64 | `udpay/idswyft:veriface-face-models-1.0` | 3 个人脸 ONNX 数据镜像（API 已内置，本地 face 体验用） | — |
 | amd64 | `udpay/idswyft:veriface-engine-runtime-cuda-12.8-llama-b13043` | GPU OCR 固定父镜像 | — |
 | 本地 arm64 | `veriface-face:local` | 本地测试镜像 | 8092 |
 

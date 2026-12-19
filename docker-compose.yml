@@ -8,7 +8,7 @@ services:
       - ocr_models:/target
     restart: "no"
 
-  # 一次性把人脸 ONNX 模型从数据镜像复制到共享卷；应用镜像不再内置模型。
+  # 一次性把人脸 ONNX 模型从数据镜像复制到共享卷；供本地 face profile 使用（veriface-api 已内置模型）。
   face-models:
     # 生产可覆盖为 udpay/idswyft:veriface-face-models-1.0
     image: ${VERIFACE_FACE_MODELS_IMAGE:-veriface-face-models:local}
@@ -56,10 +56,6 @@ services:
     depends_on:
       ocr:
         condition: service_healthy
-      face-models:
-        condition: service_completed_successfully
-    volumes:
-      - face_models:/app/models/face:ro
     ports:
       - "${VERIFACE_HTTP_PORT:-3001}:3001"
 

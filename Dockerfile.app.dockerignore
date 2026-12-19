@@ -1,4 +1,4 @@
-# App 镜像只需要的 API 源码
+# App 镜像只需要的 API 源码与内置 ONNX 模型
 *
 !go.mod
 !go.sum
@@ -8,7 +8,10 @@
 !internal/**
 !third_party/
 !third_party/**
-
-# 模型、采集页、face 体验页均由独立镜像/数据镜像提供
-models/
-web/
+!models
+!models/face
+!models/face/2.7_80x80_MiniFASNetV2.onnx
+!models/face/face_detection_yunet_2023mar.onnx
+!models/face/face_recognition_sface_2021dec.onnx
+!models/ppocr
+!models/ppocr/doc_ori.onnx

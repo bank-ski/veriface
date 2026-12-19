@@ -1,6 +1,6 @@
 ---
 name: release-veriface-api
-description: 发布 veriface API 镜像（udpay/idswyft:veriface-api-<RELEASE>）：仅构建 udpay + ONNX Runtime；face/采集页为独立镜像。当用户要求 API 发版/推送、更新 idswyft 镜像、排查 API 镜像内容或部署标签时使用。
+description: 发布 veriface API 镜像（udpay/idswyft:veriface-api-<RELEASE>）：构建 udpay + ONNX Runtime + 内置人脸/方向 ONNX 模型；face/采集页为独立镜像。当用户要求 API 发版/推送、更新 idswyft 镜像、排查 API 镜像内容或部署标签时使用。
 ---
 
 # Release Veriface API
@@ -9,9 +9,9 @@ description: 发布 veriface API 镜像（udpay/idswyft:veriface-api-<RELEASE>�
 
 只用于发布 API 镜像；OCR engine 使用 `release-veriface-ocr`，采集页使用
 `release-veriface-frontend`；face-server 仅本地 arm64，用
-`Dockerfile.face` 单独构建，不发布 amd 生产镜像。face 模型数据
-镜像 `udpay/idswyft:veriface-face-models-<MODEL_VERSION>` 仍需随 API 发布，供进程内
-CoreEngine 使用。
+`Dockerfile.face` 单独构建，不发布 amd 生产镜像。API 镜像内置 3 个人脸 ONNX 与
+`doc_ori.onnx`，不再依赖 `veriface-face-models-<MODEL_VERSION>` 数据镜像
+（该镜像仅本地 face 体验/旧部署保留）。
 
 先读：
 
@@ -20,8 +20,9 @@ CoreEngine 使用。
 - `Dockerfile.app`
 - `scripts/docker-build-app-amd64.sh`
 
-镜像内容：仅 `udpay` 二进制与 ONNX Runtime 1.22.0。人脸 ONNX 模型由 face-models
-数据镜像/共享卷提供，face/采集页分别由独立镜像提供。
+镜像内容：`udpay` 二进制、ONNX Runtime 1.32.0、3 个人脸 ONNX
+（`/app/models/face`）与 `doc_ori.onnx`（`/app/models/ppocr`）；不含前端与采集页，
+face/采集页分别由独立镜像提供。
 
 ## 镜像命名
 
@@ -41,7 +42,11 @@ udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:veriface-api-<RELEASE>
 docker login udpay-registry.us-east-1.cr.aliyuncs.com
 ```
 
-3. `testdata/` 不得进入构建上下文；本镜像不打包模型。
+3. 构建机必须存在 `models/face/2.7_80x80_MiniFASNetV2.onnx`、
+   `models/face/face_detection_yunet_2023mar.onnx`、
+   `models/face/face_recognition_sface_2021dec.onnx` 与
+   `models/ppocr/doc_ori.onnx`（缺失时构建脚本与 Dockerfile `COPY` 直接失败）；
+   `testdata/` 不得进入构建上下文。
 4. 数据库和密钥只在部署时注入，不写入镜像：
 
 - `DATABASE_URL`
@@ -70,10 +75,11 @@ docker buildx imagetools inspect \
 至少确认：
 
 - 远端为 `linux/amd64`；
-- 镜像大小约 48MB（以实际构建为准）；
+- 镜像大小约 95MB（含模型，以实际构建为准）；
 - 仅 `/app/bin/udpay` 存在，不应包含 face-server/ocr-server；
 - `/opt/onnxruntime/libonnxruntime.so` 存在；
-- 镜像内没有模型、`web/`、`testdata/`、数据库文件或密钥。
+- `/app/models/face/` 存在 3 个人脸 ONNX，`/app/models/ppocr/doc_ori.onnx` 存在；
+- 镜像内没有 `web/`、`testdata/`、数据库文件或密钥。
 
 运行时冒烟（需要外部 PostgreSQL）：
 
@@ -92,7 +98,7 @@ curl -fsS http://127.0.0.1:3001/health/ready
 - 不要把 `testdata/`、真实证件、密钥或数据库文件打进镜像。
 - 不要在 API 镜像中内置 PostgreSQL；数据库始终外部注入。
 - 不要复用 OCR runtime 镜像；API 和 OCR 是不同运行契约。
-- 不要只重建 frontend 而遗漏 face-models 卷；API 不再内置采集页或人脸模型。
+- API 已内置人脸与方向模型，生产部署无需挂载 face-models 卷或初始化容器；人脸/方向模型升级需重建 API 镜像并递增 RELEASE。
 - 推送失败时先检查 `udpay/idswyft` 的仓库/账号权限，不要把目标改成其他仓库。
 - `docker save` 的 tar 不是在线增量发布方式；发版走 registry push/pull。
 
