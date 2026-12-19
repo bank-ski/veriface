@@ -15,10 +15,9 @@ import (
 	"veriface/internal/core/ocr/precheck"
 )
 
-// archivePhoto 把上传的证件图换成归档规格：保持原尺寸的 JPEG（见 face.ArchiveJPEG）。
+// archivePhoto 把上传的证件图换成归档规格：长边超 1280 缩到 1280、JPEG 质量 90（见 face.ArchiveJPEG）。
 // 预识别、质检、建档存储与之后的认证比对都用这一份，保证口径一致，入库体积也不再随上传图增长。
-// 图片解不开、编码失败或压完没有变小时保留上传原图：压缩只是体积优化，不能阻断请求，
-// 也没有理由去改动一张本来就不大的图。
+// 图片解不开、编码失败或压完没有变小时保留上传原图：压缩只是体积优化，不能阻断请求。
 func archivePhoto(data []byte, contentType string) ([]byte, string) {
 	archived, err := face.ArchiveJPEG(data)
 	if err != nil || len(archived) >= len(data) {

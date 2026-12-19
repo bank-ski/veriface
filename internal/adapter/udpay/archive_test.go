@@ -14,15 +14,15 @@ import (
 	"veriface/internal/core/face"
 )
 
-// TestArchivePhotoKeepsOriginalWhenNotSmaller 钉住入口压缩的取舍：默认保持原尺寸、只重新编码，
-// 压完确实变小才用压缩图；压不下来的大图才缩到长边上限；解不开的图原样保留。
+// TestArchivePhotoKeepsOriginalWhenNotSmaller 钉住入口压缩的取舍：长边超 1280 缩到 1280、
+// JPEG 质量 90，压完确实变小才用归档图；解不开的图原样保留。
 func TestArchivePhotoKeepsOriginalWhenNotSmaller(t *testing.T) {
-	t.Run("存得很精的图重新编码后变小：用压缩图，尺寸不变", func(t *testing.T) {
+	t.Run("存得很精的大图重新编码后变小：用压缩图并缩到长边上限", func(t *testing.T) {
 		source := archiveTestJPEG(t, 2600, 1950, 98)
 		got, contentType := archivePhoto(source, "image/jpeg")
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(got))
-		if err != nil || format != "jpeg" || cfg.Width != 2600 || cfg.Height != 1950 {
-			t.Fatalf("归档图 = %s %dx%d %v，want jpeg 2600x1950", format, cfg.Width, cfg.Height, err)
+		if err != nil || format != "jpeg" || cfg.Width != face.ArchiveMaxSide || cfg.Height != 960 {
+			t.Fatalf("归档图 = %s %dx%d %v，want jpeg %dx960", format, cfg.Width, cfg.Height, err, face.ArchiveMaxSide)
 		}
 		if bytes.Equal(got, source) || len(got) >= len(source) {
 			t.Fatalf("存得很精的图应被重新编码且变小：same=%v %d -> %d 字节", bytes.Equal(got, source), len(source), len(got))
@@ -44,8 +44,8 @@ func TestArchivePhotoKeepsOriginalWhenNotSmaller(t *testing.T) {
 		source := archiveNoiseJPEG(t, 3200, 2400)
 		got, _ := archivePhoto(source, "image/jpeg")
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(got))
-		if err != nil || format != "jpeg" || cfg.Width != face.ArchiveMaxSide || cfg.Height != 1920 {
-			t.Fatalf("归档图 = %s %dx%d %v，want jpeg %dx1920", format, cfg.Width, cfg.Height, err, face.ArchiveMaxSide)
+		if err != nil || format != "jpeg" || cfg.Width != face.ArchiveMaxSide || cfg.Height != 960 {
+			t.Fatalf("归档图 = %s %dx%d %v，want jpeg %dx960", format, cfg.Width, cfg.Height, err, face.ArchiveMaxSide)
 		}
 	})
 
@@ -59,7 +59,7 @@ func TestArchivePhotoKeepsOriginalWhenNotSmaller(t *testing.T) {
 }
 
 // TestSaveDocumentStoresArchivedImages 钉住建档的存储规格：档案与历史里的证件图都是归档规格——
-// 默认保持原尺寸、只重新编码，压不下来的大图缩到长边上限；正面在两处是同一份字节；
+// 长边超 1280 缩到 1280、JPEG 质量 90；正面在两处是同一份字节；
 // 解不开的图片原样保存，不阻断建档；证件摘要仍按上传原图算。
 func TestSaveDocumentStoresArchivedImages(t *testing.T) {
 	g := newIntegration(t)
@@ -81,7 +81,7 @@ func TestSaveDocumentStoresArchivedImages(t *testing.T) {
 		t.Fatalf("历史照片数量 = %d，want 2", len(photos))
 	}
 
-	// 档案里的证件正面：保持原尺寸的 JPEG，字节已重新编码，与历史副本是同一份。
+	// 档案里的证件正面：长边 1280 的 JPEG，字节已重新编码，与历史副本是同一份。
 	row, err := svc.Profiles.Find(t.Context(), caller.TenantID, "archive-user")
 	if err != nil {
 		t.Fatal(err)
@@ -91,8 +91,8 @@ func TestSaveDocumentStoresArchivedImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(document))
-	if err != nil || format != "jpeg" || cfg.Width != 2600 || cfg.Height != 1950 {
-		t.Fatalf("档案正面 = %s %dx%d %v，want jpeg 2600x1950", format, cfg.Width, cfg.Height, err)
+	if err != nil || format != "jpeg" || cfg.Width != face.ArchiveMaxSide || cfg.Height != 960 {
+		t.Fatalf("档案正面 = %s %dx%d %v，want jpeg %dx960", format, cfg.Width, cfg.Height, err, face.ArchiveMaxSide)
 	}
 	if bytes.Equal(document, front) || len(document) >= len(front) {
 		t.Fatalf("档案正面应是被重新编码且变小的图：same=%v %d -> %d 字节", bytes.Equal(document, front), len(front), len(document))
@@ -137,8 +137,8 @@ func TestSaveDocumentStoresArchivedImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg, format, err := image.DecodeConfig(bytes.NewReader(archiveBack2)); err != nil || format != "jpeg" || cfg.Width != 1871 || cfg.Height != face.ArchiveMaxSide {
-		t.Fatalf("档案背面 = %s %dx%d %v，want jpeg 1871x%d", format, cfg.Width, cfg.Height, err, face.ArchiveMaxSide)
+	if cfg, format, err := image.DecodeConfig(bytes.NewReader(archiveBack2)); err != nil || format != "jpeg" || cfg.Width != 935 || cfg.Height != face.ArchiveMaxSide {
+		t.Fatalf("档案背面 = %s %dx%d %v，want jpeg 935x%d", format, cfg.Width, cfg.Height, err, face.ArchiveMaxSide)
 	}
 	var history2 IdentityHistory
 	if err := g.db.Where("user_id = ?", "archive-user-2").Take(&history2).Error; err != nil {
@@ -164,7 +164,7 @@ func TestVerifyAndSaveUseSameArchivedImage(t *testing.T) {
 	if apiErr != nil || preview["full_name"] != g.engine.fullName {
 		t.Fatalf("preview: %+v %+v", preview, apiErr)
 	}
-	if cfg, format, err := image.DecodeConfig(bytes.NewReader(g.engine.lastPreviewFront)); err != nil || format != "jpeg" || cfg.Width != 2600 || cfg.Height != 1950 {
+	if cfg, format, err := image.DecodeConfig(bytes.NewReader(g.engine.lastPreviewFront)); err != nil || format != "jpeg" || cfg.Width != face.ArchiveMaxSide || cfg.Height != 960 {
 		t.Fatalf("预识别收到的不是归档图：%s %dx%d %v", format, cfg.Width, cfg.Height, err)
 	}
 

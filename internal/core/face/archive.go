@@ -12,19 +12,15 @@ import (
 	xdraw "golang.org/x/image/draw"
 )
 
-// 归档规格：建档写入档案与历史的证件图都是重新编码的 JPEG（质量 ArchiveJPEGQuality），
-// 上传图存得太精时体积大幅下降，入库体积不再随上传图增长。
-//
-// 尺寸保持不变：人脸检测的打分与图片尺寸有关，缩小会让一部分原本能检出的人脸漏掉。
-// 只有重新编码后仍超过 ArchiveMaxBytes 的大图才等比缩小到长边 ArchiveMaxSide，给入库体积一个上限。
-// 档案里的证件正面是认证比对的参考照。
+// 归档规格：建档写入档案与历史的证件图都是重新编码的 JPEG（质量 ArchiveJPEGQuality）；
+// 长边超过 ArchiveMaxSide 的图等比缩小到 ArchiveMaxSide，不放大；透明区域铺白底，按 EXIF 方向摆正。
+// 档案里的证件正面是认证比对的参考照，识别与大模型输入共用同一份归档图。
 const (
-	ArchiveMaxSide     = 2560
-	ArchiveMaxBytes    = 1536 << 10 // 1.5 MB
-	ArchiveJPEGQuality = 85
+	ArchiveMaxSide     = 1280
+	ArchiveJPEGQuality = 90
 )
 
-// ArchiveJPEG 把图片按原尺寸重新编码为 JPEG，重新编码后仍超过 ArchiveMaxBytes 的大图等比缩小到长边不超过 ArchiveMaxSide。
+// ArchiveJPEG 把图片规整为归档 JPEG：长边超过 ArchiveMaxSide 的等比缩小到 ArchiveMaxSide，
 // 不放大；透明区域铺白底；按 EXIF 方向摆正像素，重新编码后不再依赖 EXIF。
 // 解码或编码失败时返回错误，由调用方保留原图。
 func ArchiveJPEG(data []byte) ([]byte, error) {
@@ -37,7 +33,16 @@ func ArchiveJPEG(data []byte) ([]byte, error) {
 	if format == "jpeg" {
 		orientation = jpegEXIFOrientation(data)
 	}
-	// 先按原尺寸重新编码：多数图到这一步就够了，像素尺寸不变。
+	if maxInt(w, h) > ArchiveMaxSide {
+		// 旋转/翻转与等比缩放可以交换顺序：先缩小再摆正，避免逐像素处理整张大图。
+		scale := float64(ArchiveMaxSide) / float64(maxInt(w, h))
+		smallW := maxInt(1, int(math.Round(float64(w)*scale)))
+		smallH := maxInt(1, int(math.Round(float64(h)*scale)))
+		small := image.NewRGBA(image.Rect(0, 0, smallW, smallH))
+		draw.Draw(small, small.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+		xdraw.CatmullRom.Scale(small, small.Bounds(), src, src.Bounds(), draw.Over, nil)
+		return encodeJPEG(applyOrientation(small, orientation))
+	}
 	// JPEG 没有透明通道，直接编码；其他格式先铺白底，避免透明区域编码成黑色。
 	upright := image.Image(src)
 	if format != "jpeg" {
@@ -46,20 +51,7 @@ func ArchiveJPEG(data []byte) ([]byte, error) {
 	if orientation >= 2 && orientation <= 8 {
 		upright = applyOrientation(toRGBA(upright), orientation)
 	}
-	if encoded, err := encodeJPEG(upright); err == nil && len(encoded) <= ArchiveMaxBytes {
-		return encoded, nil
-	} else if err != nil {
-		return nil, err
-	}
-	// 重新编码后仍超过上限的大图才缩小。
-	// 旋转/翻转与等比缩放可以交换顺序：先缩小再摆正，避免逐像素处理整张大图。
-	scale := math.Min(1, float64(ArchiveMaxSide)/float64(maxInt(w, h)))
-	smallW := maxInt(1, int(math.Round(float64(w)*scale)))
-	smallH := maxInt(1, int(math.Round(float64(h)*scale)))
-	small := image.NewRGBA(image.Rect(0, 0, smallW, smallH))
-	draw.Draw(small, small.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-	xdraw.CatmullRom.Scale(small, small.Bounds(), src, src.Bounds(), draw.Over, nil)
-	return encodeJPEG(applyOrientation(small, orientation))
+	return encodeJPEG(upright)
 }
 
 func encodeJPEG(img image.Image) ([]byte, error) {
