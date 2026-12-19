@@ -5,6 +5,7 @@ package precheck
 
 import (
 	"image"
+	"log/slog"
 
 	"veriface/internal/core/ocr/direction"
 	"veriface/internal/core/ocr/fraud"
@@ -55,7 +56,11 @@ func (g *Guard) CheckRaw(raw []byte) Verdict {
 func (g *Guard) CheckOriented(raw []byte) Verdict {
 	var norm direction.Normalized
 	if g != nil && g.Orient != nil {
-		norm, _ = g.Orient.Normalize(raw)
+		var normErr error
+		norm, normErr = g.Orient.Normalize(raw)
+		if normErr != nil {
+			slog.Warn("防伪前置方向归一失败，按原图继续", "err", normErr)
+		}
 	} else {
 		norm = direction.Normalized{Bytes: raw}
 	}

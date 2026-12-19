@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,9 @@ func (s *Service) SessionInfo(ctx context.Context, rawEmbedToken string) (map[st
 	tokenHash := SHA256HexString(trimSpace(rawEmbedToken))
 	var session EmbedSession
 	if err := s.DB.WithContext(ctx).Where("token_hash = ?", tokenHash).Take(&session).Error; err != nil {
+		if !isDBNotFound(err) {
+			slog.Error("按嵌入令牌查询人脸会话失败", "err", err)
+		}
 		return nil, NewError("FACE_EMBED_EXPIRED")
 	}
 	if !session.ExpiresAt.After(time.Now().UTC()) {
@@ -28,7 +32,9 @@ func (s *Service) SessionInfo(ctx context.Context, rawEmbedToken string) (map[st
 	}
 	var prev map[string]any
 	if session.ResultJSON != nil {
-		_ = json.Unmarshal([]byte(*session.ResultJSON), &prev)
+		if err := json.Unmarshal([]byte(*session.ResultJSON), &prev); err != nil {
+			slog.Warn("解析会话上次结果失败", "err", err)
+		}
 	}
 	return captureResponse(&session, prev), nil
 }
@@ -44,6 +50,9 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	tokenHash := SHA256HexString(trimSpace(rawEmbedToken))
 	var session EmbedSession
 	if err := s.DB.WithContext(ctx).Where("token_hash = ?", tokenHash).Take(&session).Error; err != nil {
+		if !isDBNotFound(err) {
+			slog.Error("按嵌入令牌查询人脸会话失败", "err", err)
+		}
 		return nil, NewError("FACE_EMBED_EXPIRED")
 	}
 	now := time.Now().UTC()
@@ -59,6 +68,9 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 
 	row, findErr := s.Profiles.FindByID(ctx, session.TenantID, session.ProfileID)
 	if findErr != nil {
+		if !isDBNotFound(findErr) {
+			slog.Error("查询人证会话对应档案失败", "err", findErr)
+		}
 		return nil, NewError("IDENTITY_NOT_FOUND")
 	}
 	if legacyRevision(row) != session.ProfileRevisionUUID {
@@ -73,18 +85,22 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 		}
 		var prev map[string]any
 		if session.ResultJSON != nil {
-			_ = json.Unmarshal([]byte(*session.ResultJSON), &prev)
+			if err := json.Unmarshal([]byte(*session.ResultJSON), &prev); err != nil {
+				slog.Warn("解析会话上次结果失败", "err", err)
+			}
 		}
 		return captureResponse(&session, prev), nil
 	}
 
 	if err := s.DB.WithContext(ctx).Model(&EmbedSession{}).
 		Where("id = ?", session.ID).Update("status", "processing").Error; err != nil {
+		slog.Error("更新人脸会话为处理中状态失败", "err", err, "session_id", session.ID.String())
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 
 	live, engineErr := s.Engine.AnalyzeLiveCapture(ctx, selfie, selfieContentType, metadata)
 	if engineErr != nil {
+		slog.Error("活体采集分析失败", "err", engineErr, "session_id", session.ID.String())
 		s.resetSession(ctx, session.ID, "active")
 		return nil, NewError("FACE_DEMO_UNAVAILABLE")
 	}
@@ -116,6 +132,7 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 			referenceEmbedding, refErr = s.Engine.ExtractFaceEmbedding(ctx, referenceImage)
 		}
 		if refErr != nil {
+			slog.Error("提取档案参考照人脸特征失败", "err", refErr, "profile_id", session.ProfileID.String())
 			s.resetSession(ctx, session.ID, "active")
 			return nil, NewError("FACE_DEMO_UNAVAILABLE")
 		}
@@ -153,11 +170,14 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	}
 
 	// 处理期间档案版本复核（复刻 ReloadAsync + 比对）。
-	if fresh, freshErr := s.Profiles.FindByID(ctx, session.TenantID, session.ProfileID); freshErr == nil {
-		if legacyRevision(fresh) != session.ProfileRevisionUUID {
-			s.resetSession(ctx, session.ID, "active")
-			return nil, NewError("IDENTITY_CHANGED")
+	fresh, freshErr := s.Profiles.FindByID(ctx, session.TenantID, session.ProfileID)
+	if freshErr != nil {
+		if !isDBNotFound(freshErr) {
+			slog.Warn("复核会话档案版本失败", "err", freshErr, "session_id", session.ID.String())
 		}
+	} else if legacyRevision(fresh) != session.ProfileRevisionUUID {
+		s.resetSession(ctx, session.ID, "active")
+		return nil, NewError("IDENTITY_CHANGED")
 	}
 
 	buildResult := func(matched bool, code *string) map[string]any {
@@ -176,10 +196,14 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	// authenticate 人证不匹配 → failed_mismatch + 失败回调 + 历史。
 	if !matched && failureCode != nil && *failureCode == "IDENTITY_DOCUMENT_FACE_MISMATCH" && session.Mode == "authenticate" {
 		mismatchResult := buildResult(false, failureCode)
-		mismatchPhotosEnc, _ := s.Crypto.Encrypt(session.TenantID, jsonString(mustJSON(capturedPhotos)))
+		mismatchPhotosEnc, encErr := s.Crypto.Encrypt(session.TenantID, jsonString(mustJSON(capturedPhotos)))
+		if encErr != nil {
+			slog.Error("加密人证不匹配抓拍照片失败", "err", encErr, "session_id", session.ID.String())
+		}
 		if err := s.DB.WithContext(ctx).Model(&EmbedSession{}).Where("id = ?", session.ID).
 			Updates(map[string]any{"status": "failed_mismatch",
 				"result_json": jsonString(mustJSON(mismatchResult)), "mismatch_photos_enc": mismatchPhotosEnc}).Error; err != nil {
+			slog.Error("更新人证不匹配会话结果失败", "err", err, "session_id", session.ID.String())
 			return nil, NewError("IDENTITY_UNAVAILABLE")
 		}
 		if session.CallbackHost != nil && *session.CallbackHost != "" {
@@ -200,6 +224,7 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 			failedResult := buildResult(false, strPtr("IDENTITY_CALLBACK_FAILED"))
 			if err := s.DB.WithContext(ctx).Model(&EmbedSession{}).Where("id = ?", session.ID).
 				Updates(map[string]any{"status": "completed", "result_json": jsonString(mustJSON(failedResult))}).Error; err != nil {
+				slog.Error("更新回调失败会话结果失败", "err", err, "session_id", session.ID.String())
 				return nil, NewError("IDENTITY_UNAVAILABLE")
 			}
 			s.recordHistory(ctx, &session, false, "IDENTITY_CALLBACK_FAILED", live.LivenessScore,
@@ -212,11 +237,14 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	if matched && session.Mode == "authenticate" {
 		snapshots := legacySnapshotsFromMetadata(metadata)
 		if len(snapshots) != 3 {
+			slog.Warn("认证抓拍帧不完整", "count", len(snapshots), "session_id", session.ID.String())
 			s.resetSession(ctx, session.ID, "active")
 			return nil, NewError("FACE_DEMO_UNAVAILABLE")
 		}
 		certified, certErr := s.Profiles.Certify(ctx, row, selfie, snapshots)
 		if certErr != nil {
+			slog.Error("写入认证人脸与抓拍失败", "code", certErr.Code, "status", certErr.Status,
+				"session_id", session.ID.String())
 			s.resetSession(ctx, session.ID, "active")
 			return nil, certErr
 		}
@@ -228,6 +256,7 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	if err := s.DB.WithContext(ctx).Model(&EmbedSession{}).Where("id = ?", session.ID).
 		Updates(map[string]any{"status": "completed", "result_json": jsonString(mustJSON(finalResult)),
 			"profile_revision_uuid": session.ProfileRevisionUUID}).Error; err != nil {
+		slog.Error("更新人脸会话完成结果失败", "err", err, "session_id", session.ID.String())
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 
@@ -280,6 +309,7 @@ func (s *Service) DeleteProfile(ctx context.Context, tenantID uuid.UUID, userID,
 			id := row.ID
 			existingID = &id
 		case !isDBNotFound(findErr):
+			slog.Error("删除档案前查询身份档案失败", "err", findErr, "user_id", userID)
 			return NewError("IDENTITY_UNAVAILABLE")
 		}
 	}
@@ -291,8 +321,10 @@ func (s *Service) DeleteProfile(ctx context.Context, tenantID uuid.UUID, userID,
 		cleanupID = existingID
 	}
 	if cleanupID != nil {
-		_ = s.DB.WithContext(ctx).Where("tenant_id = ? AND profile_id = ?", tenantID, *cleanupID).
-			Delete(&IdentityOperation{}).Error
+		if err := s.DB.WithContext(ctx).Where("tenant_id = ? AND profile_id = ?", tenantID, *cleanupID).
+			Delete(&IdentityOperation{}).Error; err != nil {
+			slog.Warn("清理档案幂等操作记录失败", "err", err, "profile_id", cleanupID.String())
+		}
 	}
 	return nil
 }
@@ -305,10 +337,13 @@ func (s *Service) decryptPhotos(tenantID uuid.UUID, enc *string) []FacePhoto {
 	}
 	plain, err := s.Crypto.Decrypt(tenantID, *enc)
 	if err != nil {
+		slog.Error("解密会话照片失败", "err", err)
 		return []FacePhoto{}
 	}
 	var photos []FacePhoto
-	_ = json.Unmarshal([]byte(plain), &photos)
+	if err := json.Unmarshal([]byte(plain), &photos); err != nil {
+		slog.Warn("解析会话照片失败", "err", err)
+	}
 	if photos == nil {
 		photos = []FacePhoto{}
 	}
@@ -316,8 +351,10 @@ func (s *Service) decryptPhotos(tenantID uuid.UUID, enc *string) []FacePhoto {
 }
 
 func (s *Service) resetSession(ctx context.Context, id uuid.UUID, status string) {
-	_ = s.DB.WithContext(ctx).Model(&EmbedSession{}).
-		Where("id = ?", id).Update("status", status).Error
+	if err := s.DB.WithContext(ctx).Model(&EmbedSession{}).
+		Where("id = ?", id).Update("status", status).Error; err != nil {
+		slog.Error("重置人脸会话状态失败", "err", err, "status", status, "session_id", id.String())
+	}
 }
 
 func (s *Service) recordHistory(ctx context.Context, session *EmbedSession, passed bool,
@@ -329,7 +366,9 @@ func (s *Service) recordHistory(ctx context.Context, session *EmbedSession, pass
 	}
 	score := round4(livenessScore)
 	var photosEnc *string
-	if encoded, err := s.Crypto.Encrypt(session.TenantID, jsonString(mustJSON(photos))); err == nil {
+	if encoded, err := s.Crypto.Encrypt(session.TenantID, jsonString(mustJSON(photos))); err != nil {
+		slog.Error("加密认证历史照片失败", "err", err, "user_id", session.UserID)
+	} else {
 		photosEnc = &encoded
 	}
 	completed := time.Now().UTC()
@@ -339,7 +378,9 @@ func (s *Service) recordHistory(ctx context.Context, session *EmbedSession, pass
 		LivenessScore: &score, FaceDistance: faceDistance, PhotoCount: len(photos),
 		PhotosEnc: photosEnc, CreatedAt: now, CompletedAt: &completed,
 	}
-	_ = s.DB.WithContext(ctx).Create(&history).Error
+	if err := s.DB.WithContext(ctx).Create(&history).Error; err != nil {
+		slog.Error("写入认证历史失败", "err", err, "user_id", session.UserID)
+	}
 }
 
 func historyStatus(passed bool) string {
@@ -365,6 +406,7 @@ func (s *Service) deliverApprovedWebhook(ctx context.Context, session *EmbedSess
 		LeaseExpiresAt: &lease, CreatedAt: now,
 	}
 	if err := s.DB.WithContext(ctx).Create(&event).Error; err != nil {
+		slog.Error("创建人脸回调事件失败", "err", err, "event_type", eventType)
 		return WebhookDeliveryResult{FailureCode: "IDENTITY_CALLBACK_FAILED"}
 	}
 	result := s.Webhook.SendApproved(ctx, *session.CallbackHost, session.UserID, photos, enrollmentPhase)
@@ -383,6 +425,7 @@ func (s *Service) deliverFailedWebhook(ctx context.Context, session *EmbedSessio
 		LeaseExpiresAt: &lease, CreatedAt: now,
 	}
 	if err := s.DB.WithContext(ctx).Create(&event).Error; err != nil {
+		slog.Error("创建人脸失败回调事件失败", "err", err)
 		return
 	}
 	var last *WebhookDeliveryResult
@@ -402,7 +445,7 @@ func (s *Service) deliverFailedWebhook(ctx context.Context, session *EmbedSessio
 	s.completeEvent(ctx, &event, *last, failureCode)
 }
 
-func (s *Service) completeEvent(_ context.Context, event *CallbackEvent, result WebhookDeliveryResult, failureCode *string) {
+func (s *Service) completeEvent(ctx context.Context, event *CallbackEvent, result WebhookDeliveryResult, failureCode *string) {
 	status := "failed"
 	if result.Accepted {
 		status = "delivered"
@@ -412,11 +455,13 @@ func (s *Service) completeEvent(_ context.Context, event *CallbackEvent, result 
 		httpStatus = nil
 	}
 	completed := time.Now().UTC()
-	_ = s.DB.Model(&CallbackEvent{}).Where("event_id = ?", event.EventID).
+	if err := s.DB.WithContext(ctx).Model(&CallbackEvent{}).Where("event_id = ?", event.EventID).
 		Updates(map[string]any{
 			"status": status, "last_http_status": httpStatus,
 			"failure_code": failureCode, "completed_at": completed,
-		}).Error
+		}).Error; err != nil {
+		slog.Error("更新人脸回调事件状态失败", "err", err, "event_id", event.EventID.String())
+	}
 }
 
 // buildCapturedPhotos 复刻 BuildCapturedPhotos：reference 自拍 + turn 三相帧。
@@ -516,9 +561,11 @@ func legacySnapshotsFromMetadata(metadata *LivenessMetadata) []LegacySnapshotFra
 			}
 			image, err := base64.StdEncoding.DecodeString(raw)
 			if err != nil {
+				slog.Warn("抓拍帧 base64 解析失败", "err", err, "phase", frame.Phase)
 				break
 			}
 			if _, ok := DetectStoredImageMime(image); !ok {
+				slog.Warn("抓拍帧图片格式非法", "phase", frame.Phase)
 				break
 			}
 			frames = append(frames, LegacySnapshotFrame{
@@ -576,7 +623,10 @@ func strPtr(value string) *string { return &value }
 func jsonString(data []byte) string { return string(data) }
 
 func mustJSON(value any) []byte {
-	encoded, _ := json.Marshal(value)
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		slog.Error("JSON 序列化失败", "err", err)
+	}
 	return encoded
 }
 

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -58,6 +59,7 @@ func (s *Service) VerifyDocument(ctx context.Context, caller *AuthenticatedCalle
 
 	extracted, engineErr := s.Engine.ExtractDocument(ctx, engineType, procFront, procFrontType, procBack, procBackType)
 	if engineErr != nil {
+		slog.Error("证件核验失败", "err", engineErr, "document_type", documentType, "user_id", userID)
 		return nil, NewError("FACE_DEMO_UNAVAILABLE")
 	}
 	normalizedDocNumber, apiErr := s.validateExtraction(documentType, extracted, true)
@@ -120,6 +122,7 @@ func (s *Service) checkFingerprint(ctx context.Context, normalizedDocNumber stri
 	if existing, findErr := s.Profiles.FindByFingerprint(ctx, fingerprint); findErr == nil && existing != nil {
 		return NewError("IDENTITY_DOCUMENT_ALREADY_RECORDED")
 	} else if findErr != nil && !isDBNotFound(findErr) {
+		slog.Error("按证件号指纹查重失败", "err", findErr)
 		return NewError("IDENTITY_UNAVAILABLE")
 	}
 	return nil
@@ -132,6 +135,7 @@ func (s *Service) checkUserBinding(ctx context.Context, tenantID uuid.UUID, user
 	case findErr == nil && row.PassportDigest != nil:
 		return NewError("IDENTITY_EXISTS")
 	case findErr != nil && !isDBNotFound(findErr):
+		slog.Error("查询用户档案绑定失败", "err", findErr, "user_id", userID)
 		return NewError("IDENTITY_UNAVAILABLE")
 	}
 	return nil
@@ -145,21 +149,26 @@ func (s *Service) issueVerification(ctx context.Context, tenantID uuid.UUID, use
 		Embedding: extracted.FaceEmbedding}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
+		slog.Error("序列化核验票据内容失败", "err", err, "user_id", userID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	sealed, err := s.Crypto.Encrypt(tenantID, string(encoded))
 	if err != nil {
+		slog.Error("加密核验票据失败", "err", err, "user_id", userID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
-	_ = s.DB.WithContext(ctx).
+	if delErr := s.DB.WithContext(ctx).
 		Where("tenant_id = ? AND user_id = ? AND expires_at < ?", tenantID, userID, now).
-		Delete(&IdentityVerification{}).Error
+		Delete(&IdentityVerification{}).Error; delErr != nil {
+		slog.Warn("清理过期核验票据失败", "err", delErr, "user_id", userID)
+	}
 	record := IdentityVerification{
 		ID: uuid.New(), TenantID: tenantID, UserID: userID, DocumentType: documentType,
 		FrontDigest: sha256Hex(front), BackDigest: sha256Hex(back),
 		FieldsCiphertext: sealed, ExpiresAt: now.Add(verificationTTL), CreatedAt: now,
 	}
 	if err := s.DB.WithContext(ctx).Create(&record).Error; err != nil {
+		slog.Error("写入核验票据失败", "err", err, "user_id", userID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	return &record, nil
@@ -174,10 +183,13 @@ func (s *Service) loadVerification(ctx context.Context, tenantID uuid.UUID, veri
 		if isDBNotFound(err) {
 			return nil, nil, NewError("IDENTITY_VERIFICATION_INVALID")
 		}
+		slog.Error("查询核验票据失败", "err", err, "user_id", userID)
 		return nil, nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	if !now.Before(record.ExpiresAt) {
-		_ = s.DB.WithContext(ctx).Delete(&IdentityVerification{}, "id = ?", record.ID).Error
+		if delErr := s.DB.WithContext(ctx).Delete(&IdentityVerification{}, "id = ?", record.ID).Error; delErr != nil {
+			slog.Warn("删除过期核验票据失败", "err", delErr)
+		}
 		return nil, nil, NewError("IDENTITY_VERIFICATION_EXPIRED")
 	}
 	if !verificationMatches(&record, tenantID, userID, documentType, front, back, now) {
@@ -185,10 +197,12 @@ func (s *Service) loadVerification(ctx context.Context, tenantID uuid.UUID, veri
 	}
 	plaintext, err := s.Crypto.Decrypt(tenantID, record.FieldsCiphertext)
 	if err != nil {
+		slog.Error("解密核验票据失败", "err", err, "user_id", userID)
 		return nil, nil, NewError("IDENTITY_VERIFICATION_INVALID")
 	}
 	var payload verificationPayload
-	if json.Unmarshal([]byte(plaintext), &payload) != nil {
+	if unmarshalErr := json.Unmarshal([]byte(plaintext), &payload); unmarshalErr != nil {
+		slog.Error("解析核验票据内容失败", "err", unmarshalErr, "user_id", userID)
 		return nil, nil, NewError("IDENTITY_VERIFICATION_INVALID")
 	}
 	return &DocumentExtractionOutcome{
@@ -212,7 +226,9 @@ func (s *Service) consumeVerification(ctx context.Context, record *IdentityVerif
 	if record == nil {
 		return
 	}
-	_ = s.DB.WithContext(ctx).Delete(&IdentityVerification{}, "id = ?", record.ID).Error
+	if err := s.DB.WithContext(ctx).Delete(&IdentityVerification{}, "id = ?", record.ID).Error; err != nil {
+		slog.Warn("删除已使用核验票据失败", "err", err)
+	}
 }
 
 func sha256Hex(data []byte) string {

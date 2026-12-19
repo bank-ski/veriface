@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -20,7 +21,11 @@ import (
 // 图片解不开、编码失败或压完没有变小时保留上传原图：压缩只是体积优化，不能阻断请求。
 func archivePhoto(data []byte, contentType string) ([]byte, string) {
 	archived, err := face.ArchiveJPEG(data)
-	if err != nil || len(archived) >= len(data) {
+	if err != nil {
+		slog.Warn("证件图归档处理失败，保留原图", "err", err)
+		return data, contentType
+	}
+	if len(archived) >= len(data) {
 		return data, contentType
 	}
 	return archived, "image/jpeg"
@@ -114,10 +119,12 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		if err == nil {
 			snapshotJSON, decErr := s.Crypto.Decrypt(caller.TenantID, existing.ResponseSnapshotEnc)
 			if decErr != nil {
+				slog.Error("解密幂等操作快照失败", "err", decErr, "operation_id", *operationID)
 				return nil, NewError("IDENTITY_UNAVAILABLE")
 			}
 			var snapshot map[string]any
-			if json.Unmarshal([]byte(snapshotJSON), &snapshot) != nil {
+			if unmarshalErr := json.Unmarshal([]byte(snapshotJSON), &snapshot); unmarshalErr != nil {
+				slog.Error("解析幂等操作快照失败", "err", unmarshalErr, "operation_id", *operationID)
 				return nil, NewError("IDENTITY_UNAVAILABLE")
 			}
 			if got, _ := snapshot["user_id"].(string); got != userID {
@@ -129,6 +136,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			return snapshot, nil
 		}
 		if !isDBNotFound(err) {
+			slog.Error("查询幂等操作快照失败", "err", err, "operation_id", *operationID)
 			return nil, NewError("IDENTITY_UNAVAILABLE")
 		}
 	}
@@ -164,6 +172,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 	} else {
 		outcome, engineErr := s.Engine.ExtractDocument(ctx, engineType, storedFront, storedFrontType, storedBack, storedBackType)
 		if engineErr != nil {
+			slog.Error("证件提取失败", "err", engineErr, "document_type", documentType, "user_id", userID)
 			return nil, NewError("FACE_DEMO_UNAVAILABLE")
 		}
 		extracted = outcome
@@ -194,7 +203,11 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			Type: "document_back", MimeType: storedBackType, Timestamp: now.UnixMilli(), Base64: base64Std(storedBack),
 		})
 	}
-	photosEnc, _ := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(archivePhotos)))
+	photosEnc, photosEncErr := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(archivePhotos)))
+	if photosEncErr != nil {
+		slog.Error("加密证件归档照片失败", "err", photosEncErr, "user_id", userID)
+		return nil, NewError("IDENTITY_UNAVAILABLE")
+	}
 	history := IdentityHistory{
 		RecordID: uuid.New(), TenantID: caller.TenantID, UserID: userID,
 		Operation: "document", DocumentType: &documentType, Status: "passed",
@@ -218,6 +231,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			case findErr == nil:
 				snapshot, decErr := decryptOperationSnapshot(s.Crypto, caller.TenantID, &existing)
 				if decErr != nil {
+					slog.Error("解密幂等操作快照失败", "err", decErr, "operation_id", *operationID)
 					txAPIErr = NewError("IDENTITY_UNAVAILABLE")
 					return errRollback
 				}
@@ -231,6 +245,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 				response = snapshot
 				return nil
 			case !isDBNotFound(findErr):
+				slog.Error("查询幂等操作快照失败", "err", findErr, "operation_id", *operationID)
 				txAPIErr = NewError("IDENTITY_UNAVAILABLE")
 				return errRollback
 			}
@@ -240,6 +255,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 				txAPIErr = NewError("IDENTITY_DOCUMENT_ALREADY_RECORDED")
 				return errRollback
 			} else if findErr != nil && !isDBNotFound(findErr) {
+				slog.Error("按证件号指纹查重失败", "err", findErr)
 				txAPIErr = NewError("IDENTITY_UNAVAILABLE")
 				return errRollback
 			}
@@ -250,6 +266,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			txAPIErr = NewError("IDENTITY_EXISTS")
 			return errRollback
 		case findErr != nil && !isDBNotFound(findErr):
+			slog.Error("查询身份档案失败", "err", findErr, "user_id", userID)
 			txAPIErr = NewError("IDENTITY_UNAVAILABLE")
 			return errRollback
 		}
@@ -261,6 +278,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			row, findErr = profiles.Ensure(ctx, caller.TenantID, userID, preferredID)
 			if findErr != nil {
 				// 并发同用户/同 operation 可能由另一事务先创建；回滚后统一回读并归类。
+				slog.Warn("创建身份档案失败，回滚后回读确认", "err", findErr, "user_id", userID)
 				return errRollback
 			}
 		}
@@ -270,12 +288,15 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			return errRollback
 		}
 		if err := tx.WithContext(ctx).Create(&history).Error; err != nil {
+			slog.Error("写入证件认证历史失败", "err", err, "user_id", userID)
 			txAPIErr = NewError("IDENTITY_UNAVAILABLE")
 			return errRollback
 		}
 		if verification != nil {
 			// 票据删除失败不影响档案事务；过期清理会兜底。
-			_ = tx.WithContext(ctx).Delete(&IdentityVerification{}, "id = ?", verification.ID).Error
+			if delErr := tx.WithContext(ctx).Delete(&IdentityVerification{}, "id = ?", verification.ID).Error; delErr != nil {
+				slog.Warn("清理已使用核验票据失败", "err", delErr)
+			}
 		}
 		var responseFields *DocumentFields
 		if includeFields {
@@ -288,6 +309,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			snapshotWithFields["profile_revision"] = legacyRevision(row)
 			snapshotEnc, encErr := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(snapshotWithFields)))
 			if encErr != nil {
+				slog.Error("加密幂等操作快照失败", "err", encErr, "operation_id", *operationID)
 				txAPIErr = NewError("IDENTITY_UNAVAILABLE")
 				return errRollback
 			}
@@ -297,6 +319,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 			}
 			if err := tx.WithContext(ctx).Create(&operation).Error; err != nil {
 				// operation 唯一冲突通常来自同 operation 并发首建；回滚后读取已提交快照。
+				slog.Warn("写入幂等操作快照失败，回滚后回读确认", "err", err, "operation_id", *operationID)
 				return errRollback
 			}
 		}
@@ -321,13 +344,20 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 						}
 						return snapshot, nil
 					}
+				} else {
+					slog.Error("解密幂等操作快照失败", "err", decErr, "operation_id", *operationID)
 				}
+			} else if !isDBNotFound(findErr) {
+				slog.Error("查询幂等操作快照失败", "err", findErr, "operation_id", *operationID)
 			}
 		}
 		// 同用户不同 operation 并发时，另一个事务可能已绑定档案。
 		if row, findErr := s.Profiles.Find(ctx, caller.TenantID, userID); findErr == nil && row.PassportDigest != nil {
 			return nil, NewError("IDENTITY_EXISTS")
+		} else if findErr != nil && !isDBNotFound(findErr) {
+			slog.Error("回读身份档案失败", "err", findErr, "user_id", userID)
 		}
+		slog.Error("保存证件档案事务失败", "err", err, "user_id", userID, "document_type", documentType)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	return response, nil
@@ -378,6 +408,7 @@ func (s *Service) PreviewDocument(ctx context.Context, documentType string,
 	back, backContentType = archivePhoto(back, backContentType)
 	out, err := s.Engine.ExtractPreview(ctx, engineType, front, frontContentType, back, backContentType)
 	if err != nil {
+		slog.Error("证件预识别失败", "err", err, "document_type", documentType)
 		return nil, NewError("FACE_DEMO_UNAVAILABLE")
 	}
 	if out.IsExpired {
@@ -402,10 +433,14 @@ func emptyPreview() map[string]any {
 func (s *Service) GetProfile(ctx context.Context, tenantID uuid.UUID, userID string) (map[string]any, *APIError) {
 	row, err := s.Profiles.Find(ctx, tenantID, userID)
 	if err != nil {
+		if !isDBNotFound(err) {
+			slog.Error("查询身份档案失败", "err", err, "user_id", userID)
+		}
 		return nil, NewError("IDENTITY_NOT_FOUND")
 	}
 	photos, photoErr := s.Profiles.OpenPhotos(row)
 	if photoErr != nil {
+		slog.Error("解密身份档案照片失败", "err", photoErr, "user_id", userID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	return legacyProfileResponse(row, nil, photos), nil
@@ -415,10 +450,14 @@ func (s *Service) GetProfile(ctx context.Context, tenantID uuid.UUID, userID str
 func (s *Service) GetPhotos(ctx context.Context, tenantID uuid.UUID, userID string) (map[string]any, *APIError) {
 	row, err := s.Profiles.Find(ctx, tenantID, userID)
 	if err != nil {
+		if !isDBNotFound(err) {
+			slog.Error("查询身份档案失败", "err", err, "user_id", userID)
+		}
 		return nil, NewError("IDENTITY_NOT_FOUND")
 	}
 	photos, photoErr := s.Profiles.OpenPhotos(row)
 	if photoErr != nil {
+		slog.Error("解密身份档案照片失败", "err", photoErr, "user_id", userID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	authenticatedAt := any(nil)
@@ -449,6 +488,7 @@ func (s *Service) GetHistoryList(ctx context.Context, tenantID uuid.UUID, userID
 	}
 	var rows []IdentityHistory
 	if err := query.Order("seq_id DESC").Limit(21).Find(&rows).Error; err != nil {
+		slog.Error("查询认证历史列表失败", "err", err, "user_id", userID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	hasMore := len(rows) > 20
@@ -477,6 +517,9 @@ func (s *Service) GetHistoryDetail(ctx context.Context, tenantID uuid.UUID, user
 		Where("tenant_id = ? AND user_id = ? AND record_id = ?", tenantID, userID, parsedID).
 		Take(&row).Error
 	if dbErr != nil {
+		if !isDBNotFound(dbErr) {
+			slog.Error("查询认证历史详情失败", "err", dbErr, "user_id", userID)
+		}
 		return nil, NewError("IDENTITY_HISTORY_NOT_FOUND")
 	}
 	photos := s.decryptPhotos(tenantID, row.PhotosEnc)
@@ -504,6 +547,9 @@ func (s *Service) GetSessionCallbackStatus(ctx context.Context, tenantID uuid.UU
 		Where("tenant_id = ? AND embed_session_id = ?", tenantID, parsedID).
 		Order("created_at DESC").Take(&event).Error
 	if dbErr != nil {
+		if !isDBNotFound(dbErr) {
+			slog.Error("查询会话回调状态失败", "err", dbErr)
+		}
 		return nil, NewError("IDENTITY_CALLBACK_NOT_FOUND")
 	}
 	now := time.Now().UTC()
@@ -539,6 +585,9 @@ func (s *Service) GetSessionResult(ctx context.Context, tenantID uuid.UUID, sess
 	if err := s.DB.WithContext(ctx).
 		Where("tenant_id = ? AND id = ?", tenantID, parsedID).
 		Take(&session).Error; err != nil {
+		if !isDBNotFound(err) {
+			slog.Error("查询人脸会话结果失败", "err", err)
+		}
 		return nil, NewError("FACE_EMBED_EXPIRED")
 	}
 	if !session.ExpiresAt.After(time.Now().UTC()) {
@@ -549,6 +598,7 @@ func (s *Service) GetSessionResult(ctx context.Context, tenantID uuid.UUID, sess
 		if isDBNotFound(findErr) {
 			return nil, NewError("IDENTITY_NOT_FOUND")
 		}
+		slog.Error("查询会话对应档案失败", "err", findErr)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	if row.ID != session.ProfileID || row.ExternalUserID != session.UserID ||
@@ -558,6 +608,7 @@ func (s *Service) GetSessionResult(ctx context.Context, tenantID uuid.UUID, sess
 	var result map[string]any
 	if session.ResultJSON != nil {
 		if err := json.Unmarshal([]byte(*session.ResultJSON), &result); err != nil {
+			slog.Error("解析会话结果失败", "err", err)
 			return nil, NewError("IDENTITY_UNAVAILABLE")
 		}
 	}
@@ -601,16 +652,19 @@ func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 	case findErr == nil && mode == "verify" && row.AuthenticatedAt == nil:
 		return nil, "", NewError("IDENTITY_NOT_AUTHENTICATED")
 	case findErr != nil && !isDBNotFound(findErr):
+		slog.Error("查询人脸会话用户档案失败", "err", findErr, "user_id", userID)
 		return nil, "", NewError("IDENTITY_UNAVAILABLE")
 	case isDBNotFound(findErr):
 		row, findErr = s.Profiles.Ensure(ctx, tenantID, userID, nil)
 		if findErr != nil {
+			slog.Error("创建人脸会话用户档案失败", "err", findErr, "user_id", userID)
 			return nil, "", NewError("IDENTITY_UNAVAILABLE")
 		}
 	}
 
 	rawToken, tokenErr := randomTokenHex(32)
 	if tokenErr != nil {
+		slog.Error("生成人脸会话令牌失败", "err", tokenErr)
 		return nil, "", NewError("INTERNAL_ERROR")
 	}
 	session := EmbedSession{
@@ -620,6 +674,7 @@ func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 		Status: "active", ExpiresAt: now.Add(s.Config.EmbedSessionTTLClamped()), CreatedAt: now,
 	}
 	if createErr := s.DB.WithContext(ctx).Create(&session).Error; createErr != nil {
+		slog.Error("创建人脸会话失败", "err", createErr, "user_id", userID)
 		return nil, "", NewError("IDENTITY_UNAVAILABLE")
 	}
 

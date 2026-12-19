@@ -255,7 +255,11 @@ func (e *CoreEngine) mergeBackFields(ctx context.Context, documentType string, b
 		return
 	}
 	backRead, err := e.readFields(ctx, documentType, back)
-	if err != nil || backRead.truncated {
+	if err != nil {
+		slog.Warn("证件背面补字段识别失败", "err", err, "document_type", documentType)
+		return
+	}
+	if backRead.truncated {
 		return
 	}
 	if read.fullName == "" {

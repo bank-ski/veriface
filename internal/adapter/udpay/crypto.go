@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"unicode"
@@ -29,7 +30,9 @@ type Crypto struct {
 func NewCrypto(key string) *Crypto {
 	if strings.TrimSpace(key) == "" {
 		random := make([]byte, 32)
-		_, _ = rand.Read(random)
+		if _, err := rand.Read(random); err != nil {
+			slog.Error("生成随机加密主密钥失败，加密数据将不可跨进程恢复", "err", err)
+		}
 		return &Crypto{master: random}
 	}
 	sum := sha256.Sum256([]byte(key))

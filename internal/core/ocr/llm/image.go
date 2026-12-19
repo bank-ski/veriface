@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	_ "image/png"
+	"log/slog"
 	"math"
 
 	xdraw "golang.org/x/image/draw"
@@ -25,6 +26,7 @@ func prepareImage(raw []byte, maxSide int) []byte {
 	}
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
+		slog.Warn("OCR 图片预处理解码失败，使用原图", "err", err)
 		return raw
 	}
 	b := src.Bounds()
@@ -51,6 +53,7 @@ func prepareImage(raw []byte, maxSide int) []byte {
 	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, b, xdraw.Over, nil)
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 100}); err != nil {
+		slog.Warn("OCR 图片预处理编码失败，使用原图", "err", err)
 		return raw
 	}
 	return buf.Bytes()

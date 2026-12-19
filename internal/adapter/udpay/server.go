@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -150,8 +151,10 @@ func (s *Server) Handler() http.Handler {
 		if s.Config.RateLimitEnabled && !isHealthPath(r.URL.Path) && !limiter.allow(peer) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusTooManyRequests)
-			_ = json.NewEncoder(w).Encode(errorBody(requestID, "RATE_LIMIT_EXCEEDED",
-				errorCatalog["RATE_LIMIT_EXCEEDED"].Message))
+			if err := json.NewEncoder(w).Encode(errorBody(requestID, "RATE_LIMIT_EXCEEDED",
+				errorCatalog["RATE_LIMIT_EXCEEDED"].Message)); err != nil {
+				slog.Warn("写限流响应失败", "err", err)
+			}
 			return
 		}
 		// 静态托管（/identity/face 采集页构建产物）优先于业务路由与 JSON 404 兜底。
@@ -230,6 +233,10 @@ func (s *Server) withError(next func(http.ResponseWriter, *http.Request) *APIErr
 			if carrier, ok := w.(requestIDCarrier); ok {
 				requestID = carrier.requestID()
 			}
+			if apiErr.Status >= http.StatusInternalServerError {
+				slog.Error("适配层接口处理异常", "method", r.Method, "path", r.URL.Path,
+					"status", apiErr.Status, "code", apiErr.Code, "request_id", requestID)
+			}
 			writeError(w, requestID, apiErr)
 		}
 	}
@@ -282,7 +289,9 @@ func bodyString(body map[string]any, key string) string {
 func writeJSONStatus(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		slog.Warn("写响应失败", "err", err, "status", status)
+	}
 }
 
 // serveStatic 提供静态文件与 SPA 目录回退；未命中返回 false 走 JSON 404。

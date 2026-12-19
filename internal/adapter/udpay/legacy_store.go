@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -101,7 +102,10 @@ func (s *LegacyProfiles) Ensure(ctx context.Context, developerID uuid.UUID, user
 		// 并发建档：回读已存在行。
 		if again, findErr := s.Find(ctx, developerID, userID); findErr == nil {
 			return again, nil
+		} else if !isDBNotFound(findErr) {
+			slog.Error("创建身份档案后回读失败", "err", findErr, "user_id", userID)
 		}
+		slog.Error("创建身份档案失败", "err", createErr, "user_id", userID)
 		return nil, createErr
 	}
 	return &created, nil
@@ -121,12 +125,14 @@ type LegacyDocumentBinding struct {
 func (s *LegacyProfiles) BindDocument(ctx context.Context, row *LegacyIdentityRow, binding LegacyDocumentBinding) (*LegacyIdentityRow, *APIError) {
 	frontEnc, err := SealIDSWValue(s.SealKey, IDSWScope(row.DeveloperID, row.ID, "passport"), binding.Front)
 	if err != nil {
+		slog.Error("加密证件正面存档图失败", "err", err, "user_id", row.ExternalUserID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	var backEnc *string
 	if len(binding.Back) > 0 {
 		sealed, sealErr := SealIDSWValue(s.SealKey, IDSWScope(row.DeveloperID, row.ID, "document-back"), binding.Back)
 		if sealErr != nil {
+			slog.Error("加密证件背面存档图失败", "err", sealErr, "user_id", row.ExternalUserID)
 			return nil, NewError("IDENTITY_UNAVAILABLE")
 		}
 		backEnc = &sealed
@@ -137,10 +143,12 @@ func (s *LegacyProfiles) BindDocument(ctx context.Context, row *LegacyIdentityRo
 		"cpf": binding.Fields.CPF,
 	})
 	if err != nil {
+		slog.Error("序列化证件字段失败", "err", err, "user_id", row.ExternalUserID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	fieldsEnc, err := SealIDSWValue(s.SealKey, IDSWScope(row.DeveloperID, row.ID, "fields"), fieldsJSON)
 	if err != nil {
+		slog.Error("加密证件字段失败", "err", err, "user_id", row.ExternalUserID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 
@@ -164,6 +172,7 @@ func (s *LegacyProfiles) BindDocument(ctx context.Context, row *LegacyIdentityRo
 		if isFingerprintConflict(result.Error) {
 			return nil, NewError("IDENTITY_DOCUMENT_ALREADY_RECORDED")
 		}
+		slog.Error("写回证件绑定失败", "err", result.Error, "user_id", row.ExternalUserID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	if result.RowsAffected == 0 {
@@ -196,6 +205,7 @@ func (s *LegacyProfiles) Certify(ctx context.Context, row *LegacyIdentityRow,
 	}
 	faceEnc, err := SealIDSWValue(s.SealKey, IDSWScope(row.DeveloperID, row.ID, "face"), faceImage)
 	if err != nil {
+		slog.Error("加密认证人脸参考照失败", "err", err, "user_id", row.ExternalUserID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	payload := map[string]any{
@@ -208,10 +218,12 @@ func (s *LegacyProfiles) Certify(ctx context.Context, row *LegacyIdentityRow,
 	}
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
+		slog.Error("序列化认证抓拍载荷失败", "err", err, "user_id", row.ExternalUserID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	snapshotsEnc, err := SealIDSWValue(s.SealKey, IDSWScope(row.DeveloperID, row.ID, "snapshots"), payloadJSON)
 	if err != nil {
+		slog.Error("加密认证抓拍载荷失败", "err", err, "user_id", row.ExternalUserID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	now := time.Now().UTC()
@@ -226,6 +238,7 @@ func (s *LegacyProfiles) Certify(ctx context.Context, row *LegacyIdentityRow,
 			"lifecycle_revision":             revision,
 		})
 	if result.Error != nil {
+		slog.Error("写入认证人脸与抓拍失败", "err", result.Error, "user_id", row.ExternalUserID)
 		return nil, NewError("IDENTITY_UNAVAILABLE")
 	}
 	if result.RowsAffected == 0 {
@@ -248,6 +261,7 @@ func (s *LegacyProfiles) UnlinkDocument(ctx context.Context, developerID uuid.UU
 			"document_number_fingerprint": nil, "lifecycle_revision": uuid.NewString(),
 		})
 	if result.Error != nil {
+		slog.Error("解除证件绑定失败", "err", result.Error, "user_id", userID)
 		return NewError("IDENTITY_UNAVAILABLE")
 	}
 	if result.RowsAffected == 0 {
@@ -265,6 +279,7 @@ func (s *LegacyProfiles) UnlinkFace(ctx context.Context, developerID uuid.UUID, 
 			"authenticated_at": nil, "lifecycle_revision": uuid.NewString(),
 		})
 	if result.Error != nil {
+		slog.Error("解除人脸绑定失败", "err", result.Error, "user_id", userID)
 		return NewError("IDENTITY_UNAVAILABLE")
 	}
 	if result.RowsAffected == 0 {
@@ -288,6 +303,7 @@ func (s *LegacyProfiles) Delete(ctx context.Context, developerID uuid.UUID, user
 			Where("id = ? AND authenticated_at IS NULL AND lifecycle_revision = ?", *expectedProfileID, revision).
 			Delete(&LegacyIdentityRow{})
 		if result.Error != nil {
+			slog.Error("按档案 ID 删除身份档案失败", "err", result.Error, "user_id", userID)
 			return NewError("IDENTITY_UNAVAILABLE")
 		}
 		if result.RowsAffected == 0 {
@@ -295,6 +311,7 @@ func (s *LegacyProfiles) Delete(ctx context.Context, developerID uuid.UUID, user
 			if countErr := s.DB.WithContext(ctx).Model(&LegacyIdentityRow{}).
 				Where("developer_id = ? AND external_user_id = ?", developerID, userID).
 				Count(&count).Error; countErr != nil {
+				slog.Error("回读身份档案删除结果失败", "err", countErr, "user_id", userID)
 				return NewError("IDENTITY_UNAVAILABLE")
 			}
 			if count > 0 {
@@ -304,6 +321,7 @@ func (s *LegacyProfiles) Delete(ctx context.Context, developerID uuid.UUID, user
 		return nil
 	}
 	if err := query.Delete(&LegacyIdentityRow{}).Error; err != nil {
+		slog.Error("删除身份档案失败", "err", err, "user_id", userID)
 		return NewError("IDENTITY_UNAVAILABLE")
 	}
 	return nil

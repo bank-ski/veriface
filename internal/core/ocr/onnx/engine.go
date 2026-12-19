@@ -3,6 +3,7 @@ package onnx
 import (
 	"fmt"
 	"image"
+	"log/slog"
 	"strings"
 
 	"veriface/internal/core/ocr/onnx/brazil"
@@ -100,6 +101,8 @@ func (e *Engine) Recognize(front, back []byte, schemaFields []string) (Result, e
 		if err := e.readSides(retrySides, declared, recipe); err == nil {
 			rFields, rDoc := extractFields(retrySides, declared, recipe)
 			fields, docType, text = mergeRetry(fields, docType, text, rFields, rDoc, fullText(retrySides))
+		} else {
+			slog.Warn("证件增强重试识别失败，保留首次识别结果", "err", err)
 		}
 	}
 	return Result{

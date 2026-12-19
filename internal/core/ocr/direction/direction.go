@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/jpeg"
+	"log/slog"
 
 	"veriface/internal/core/ocr/onnx/pipeline"
 )
@@ -105,6 +106,7 @@ func (n *Normalizer) classifySide(s *orientSide, prior *int) {
 	}
 	final, res, err := pipeline.Orient(s.img, n.runnerOrNil(), prior)
 	if err != nil {
+		slog.Warn("文档方向判定失败，按原方向继续", "err", err)
 		s.res = pipeline.OrientationResult{DecidedBy: "uncertain", Uncertain: true}
 		return
 	}
@@ -136,6 +138,7 @@ func (n *Normalizer) encodeSide(s *orientSide) Normalized {
 	}
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, s.final, &jpeg.Options{Quality: 90}); err != nil {
+		slog.Warn("方向归一图片编码失败，保留原图", "err", err)
 		return Normalized{Bytes: s.raw, Info: Info{
 			DecidedBy: "encode-error",
 			Uncertain: true,

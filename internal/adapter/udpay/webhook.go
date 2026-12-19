@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"time"
@@ -96,15 +98,18 @@ func (w *WebhookClient) SendFailed(ctx context.Context, callbackHost, userID, ev
 
 func (w *WebhookClient) sendCore(ctx context.Context, callbackHost, path string, payload any) WebhookDeliveryResult {
 	if w.Config.FaceWebhookKey == "" {
+		slog.Error("人脸回调 API Key 未配置，无法投递回调", "path", path)
 		return WebhookDeliveryResult{FailureCode: "IDENTITY_CALLBACK_NOT_CONFIGURED"}
 	}
 	callbackHost = RewriteLoopbackCallbackHost(callbackHost, w.Config.InContainer)
 	validated, apiErr := ValidateCallbackHost(ctx, callbackHost, w.Config.FaceWebhookHost)
 	if apiErr != nil {
+		slog.Warn("人脸回调地址校验失败", "path", path, "code", apiErr.Code)
 		return WebhookDeliveryResult{FailureCode: "IDENTITY_CALLBACK_HOST_INVALID"}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
+		slog.Error("序列化人脸回调载荷失败", "err", err, "path", path)
 		return WebhookDeliveryResult{FailureCode: "IDENTITY_CALLBACK_FAILED"}
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, w.Config.CallbackTimeoutClamped())
@@ -112,6 +117,7 @@ func (w *WebhookClient) sendCore(ctx context.Context, callbackHost, path string,
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost,
 		validated.BaseURL.String()+path, bytes.NewReader(body))
 	if err != nil {
+		slog.Error("构造人脸回调请求失败", "err", err, "path", path)
 		return WebhookDeliveryResult{FailureCode: "IDENTITY_CALLBACK_FAILED"}
 	}
 	request.Header.Set("Content-Type", "application/json")
@@ -120,10 +126,12 @@ func (w *WebhookClient) sendCore(ctx context.Context, callbackHost, path string,
 
 	response, err := w.client().Do(request)
 	if err != nil {
+		slog.Warn("投递人脸回调失败", "err", err, "path", path)
 		return WebhookDeliveryResult{FailureCode: "IDENTITY_CALLBACK_FAILED"}
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		slog.Warn("人脸回调返回非成功状态", "status", response.StatusCode, "path", path)
 		return WebhookDeliveryResult{HTTPStatus: response.StatusCode, FailureCode: "IDENTITY_CALLBACK_FAILED"}
 	}
 	const maxResponseBytes = 64 * 1024
@@ -133,10 +141,14 @@ func (w *WebhookClient) sendCore(ctx context.Context, callbackHost, path string,
 		read, readErr := response.Body.Read(raw[total:])
 		total += read
 		if readErr != nil {
+			if readErr != io.EOF {
+				slog.Warn("读取人脸回调响应失败", "err", readErr, "path", path)
+			}
 			break
 		}
 	}
 	if total > maxResponseBytes {
+		slog.Warn("人脸回调响应超出大小上限", "path", path)
 		return WebhookDeliveryResult{HTTPStatus: response.StatusCode, FailureCode: "IDENTITY_CALLBACK_FAILED"}
 	}
 	var ack struct {
@@ -145,7 +157,12 @@ func (w *WebhookClient) sendCore(ctx context.Context, callbackHost, path string,
 			ReviewAfterEnrollment bool `json:"review_after_enrollment"`
 		} `json:"data"`
 	}
-	if json.Unmarshal(raw[:total], &ack) != nil || ack.Code != 200 {
+	if unmarshalErr := json.Unmarshal(raw[:total], &ack); unmarshalErr != nil {
+		slog.Warn("人脸回调响应解析失败", "err", unmarshalErr, "path", path)
+		return WebhookDeliveryResult{HTTPStatus: response.StatusCode, FailureCode: "IDENTITY_CALLBACK_FAILED"}
+	}
+	if ack.Code != 200 {
+		slog.Warn("人脸回调确认码非成功", "code", ack.Code, "path", path)
 		return WebhookDeliveryResult{HTTPStatus: response.StatusCode, FailureCode: "IDENTITY_CALLBACK_FAILED"}
 	}
 	return WebhookDeliveryResult{Accepted: true, HTTPStatus: response.StatusCode,

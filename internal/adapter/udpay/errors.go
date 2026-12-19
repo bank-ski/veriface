@@ -2,6 +2,7 @@ package udpay
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 )
 
@@ -78,5 +79,7 @@ func errorBody(requestID, code, message string) map[string]any {
 func writeError(w http.ResponseWriter, requestID string, err *APIError) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(err.Status)
-	_ = json.NewEncoder(w).Encode(errorBody(requestID, err.Code, err.Message))
+	if encodeErr := json.NewEncoder(w).Encode(errorBody(requestID, err.Code, err.Message)); encodeErr != nil {
+		slog.Warn("写错误响应失败", "err", encodeErr, "code", err.Code)
+	}
 }
