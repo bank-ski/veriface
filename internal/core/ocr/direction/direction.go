@@ -24,8 +24,7 @@ type Info struct {
 type Normalized struct {
 	Bytes []byte
 	Info  Info
-	// Image 是与 Bytes 对应的解码像素（已按判定角旋转），供大模型调用前的
-	// 图像级防伪检测复用，避免重复解码。
+	// Image 是与 Bytes 对应的解码像素（已按判定角旋转），供调用方复用，避免重复解码。
 	Image *image.NRGBA
 }
 

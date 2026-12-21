@@ -22,10 +22,8 @@ import (
 	"veriface/internal/adapter/udpay"
 	"veriface/internal/core/face"
 	"veriface/internal/core/ocr/direction"
-	"veriface/internal/core/ocr/fraud"
 	"veriface/internal/core/ocr/llm"
 	ocrengine "veriface/internal/core/ocr/onnx"
-	"veriface/internal/core/ocr/precheck"
 )
 
 // 构建时由 -ldflags -X 注入；/health/live 与启动日志会带上，便于确认线上版本。
@@ -100,7 +98,6 @@ func main() {
 			Webhook:  &udpay.WebhookClient{Config: cfg},
 			Config:   cfg,
 			Profiles: udpay.NewLegacyProfiles(db, cfg.EncryptionKey, cfg.EncryptionKeyPrevious, cfg.APIKeySecret),
-			Guard:    &precheck.Guard{Fraud: fraud.Default()},
 		},
 		StaticRoot: cfg.StaticDir,
 		Version:    buildVersion,

@@ -197,25 +197,3 @@ func TestSameSourceValidHomography(t *testing.T) {
 		t.Fatal("collinear homography should be rejected")
 	}
 }
-
-func TestSameSourceReportIntegration(t *testing.T) {
-	img := syntheticDoc(3, 320, 240)
-	raw := encodePNGBytes(t, img)
-	base := NewInspector(nil).Inspect(raw, img, nil, nil)
-	if checkByKey(base.Checks, CheckKeySameSource).Key != "" {
-		t.Fatal("Inspect 单图契约不应包含 same_source")
-	}
-	rep := NewInspector(nil).InspectWithReference(raw, img, nil, nil, raw)
-	c := checkByKey(rep.Checks, CheckKeySameSource)
-	if c.Status != StatusWarn || rep.RiskScore <= base.RiskScore {
-		t.Fatalf("exact same-source check = %+v risk=%v", c, rep.RiskScore)
-	}
-	empty := NewInspector(nil).InspectWithReference(raw, img, nil, nil, nil)
-	if checkByKey(empty.Checks, CheckKeySameSource).Status != StatusNotEvaluated {
-		t.Fatalf("empty reference should be not_evaluated: %+v", checkByKey(empty.Checks, CheckKeySameSource))
-	}
-	bad := InspectSameSource([]byte{1, 2, 3}, raw)
-	if bad.Status != StatusNotEvaluated {
-		t.Fatalf("decode failure should be not_evaluated: %+v", bad)
-	}
-}

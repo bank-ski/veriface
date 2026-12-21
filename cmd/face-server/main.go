@@ -20,10 +20,8 @@ import (
 
 	"veriface/internal/core/face"
 	"veriface/internal/core/ocr/direction"
-	"veriface/internal/core/ocr/fraud"
 	"veriface/internal/core/ocr/llm"
 	ocrengine "veriface/internal/core/ocr/onnx"
-	"veriface/internal/core/ocr/precheck"
 )
 
 const maxImageBytes = 12 << 20
@@ -35,7 +33,7 @@ type server struct {
 	liveRatio         float64
 	modelVersion      string
 	ocr               *llm.Client
-	guard             *precheck.Guard
+	orient            *direction.Normalizer
 }
 
 func main() {
@@ -66,7 +64,6 @@ func main() {
 		orient = direction.New(runner)
 		defer runner.Close()
 	}
-	guard := &precheck.Guard{Fraud: fraud.Default(), Orient: orient}
 
 	s := &server{
 		engine:            engine,
@@ -75,7 +72,7 @@ func main() {
 		liveRatio:         *liveRatio,
 		modelVersion:      engine.ModelVersion(),
 		ocr:               llm.New(llm.Config{BaseURL: *ocrURL, Model: *ocrModel, Timeout: 3 * time.Minute}),
-		guard:             guard,
+		orient:            orient,
 	}
 
 	mux := http.NewServeMux()
@@ -393,25 +390,22 @@ type ocrResponse struct {
 	ElapsedMs int64          `json:"elapsed_ms"`
 	Truncated bool           `json:"truncated,omitempty"`
 	Rotation  int            `json:"rotation_degrees,omitempty"`
-	Fraud     *fraud.Report  `json:"fraud,omitempty"`
 }
 
-// errFraudRejected 表示前置防伪检测未通过，OCR 在调用大模型前被中断。
-var errFraudRejected = errors.New("防伪检测未通过")
-
-// recognizeOriented 通过前置门禁完成 doc-ori 方向归一与图像级防伪检查：
-// 未通过立即中断并返回 errFraudRejected；通过后才送大模型识别。
-func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt string) (llm.Result, int, *fraud.Report, error) {
-	verdict := s.guard.CheckOriented(raw)
-	if verdict.Normalized.Info.DecidedBy == "decode-error" {
-		log.Printf("ocr orientation normalize failed: invalid image; using original image")
+// recognizeOriented 先做 doc-ori 方向归一（未注入归一器时保持原图），再送大模型识别。
+func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt string) (llm.Result, int, error) {
+	var norm direction.Normalized
+	if s.orient != nil {
+		var normErr error
+		norm, normErr = s.orient.Normalize(raw)
+		if normErr != nil {
+			log.Printf("ocr orientation normalize failed: %v; using original image", normErr)
+		}
+	} else {
+		norm = direction.Normalized{Bytes: raw}
 	}
-	report := verdict.Report
-	if verdict.Rejected() {
-		return llm.Result{}, verdict.Normalized.Info.Angle, &report, errFraudRejected
-	}
-	result, err := s.ocr.Chat(ctx, [][]byte{verdict.Normalized.Bytes}, prompt, 4096)
-	return result, verdict.Normalized.Info.Angle, &report, err
+	result, err := s.ocr.Chat(ctx, [][]byte{norm.Bytes}, prompt, 4096)
+	return result, norm.Info.Angle, err
 }
 
 func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
@@ -439,21 +433,8 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 		writeFaceError(w, err)
 		return
 	}
-	result, rotation, fraudReport, err := s.recognizeOriented(r.Context(), raw, prompt)
+	result, rotation, err := s.recognizeOriented(r.Context(), raw, prompt)
 	if err != nil {
-		if errors.Is(err, errFraudRejected) {
-			message := "防伪检测未通过"
-			if fraudReport != nil {
-				if reason := fraudReport.Reason(); reason != "" {
-					message = reason
-				}
-			}
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
-				"error": &face.Error{Code: "FRAUD_REJECTED", Message: message},
-				"fraud": fraudReport,
-			})
-			return
-		}
 		code := "OCR_ERROR"
 		if strings.Contains(err.Error(), "unavailable") {
 			code = "OCR_UNAVAILABLE"
@@ -470,7 +451,6 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 		ElapsedMs: result.Elapsed.Milliseconds(),
 		Truncated: result.Truncated(),
 		Rotation:  rotation,
-		Fraud:     fraudReport,
 	}
 	if isKIE {
 		if fields := llm.ParseJSONObject(out.Text); fields != nil {

@@ -12,7 +12,7 @@
 | 角色 | 说明 |
 | --- | --- |
 | 调用方 | 浏览器工作台（`web/index.html`）、`face-server`、`ocr-server`、`cmd/demo`、`udpay CoreEngine` |
-| 核心库 | `internal/core/ocr/llm`：提示词管理、单/多图 Chat 与 ChatJSON、JSON 解析、CPF/RG 校验；`internal/core/ocr/direction`：方向归一；`internal/core/ocr/precheck`：前置门禁 |
+| 核心库 | `internal/core/ocr/llm`：提示词管理、单/多图 Chat 与 ChatJSON、JSON 解析、CPF/RG 校验；`internal/core/ocr/direction`：方向归一；`internal/core/ocr/fraud`：双图同源检测 |
 | OCR 后端 | `llama-server`（`:18499`），加载 `MiniCPM-OCR-1_0-Q4_K_M.gguf` + `mmproj-model-f16-4x.gguf` |
 
 前置：`llama-server` 健康（`GET /health` 返回 200）且已加载主权重与 `mmproj`。
@@ -50,15 +50,14 @@
 ```mermaid
 flowchart TD
     A["图片 + 调用入口"] --> B{"入口类型"}
-    B -->|face-server /ocr| C["doc-ori 方向归一 → 图像级防伪检测"]
-    C -->|warn/fail 阻断| CR["422 FRAUD_REJECTED + fraud 报告"]
-    C -->|通过| C2["PromptFor(mode, fields)"]
+    B -->|face-server /ocr| C["doc-ori 方向归一"]
+    C --> C2["PromptFor(mode, fields)"]
     C2 --> D["Chat（max_tokens=4096）"]
     D --> G["解析 JSON + RecoverCNHCPF + CPF/RG 校验"]
-    G --> H["返回 text / fields / cpf_valid / rotation_degrees / fraud"]
+    G --> H["返回 text / fields / cpf_valid / rotation_degrees"]
 
-    B -->|udpay Service| FRA["前置图像级防伪检测（原始上传图，归档前）"]
-    FRA -->|warn/fail 阻断| ORR["422 IDENTITY_DOCUMENT_FRAUD（不调用大模型）"]
+    B -->|udpay Service| FRA["正反面同源校验（原始上传图，归档前）"]
+    FRA -->|exact/review 命中| ORR["422 IDENTITY_DOCUMENT_DUPLICATE_SIDES（不调用引擎/大模型）"]
     FRA -->|通过| ORI["CoreEngine：doc-ori 方向归一（双面同向先验）"]
     ORI --> I{"OCR_PROMPT_MODE"}
     I -->|generic| J["fields = name, cpf"]
@@ -91,21 +90,15 @@ sequenceDiagram
     C->>F: multipart image + mode (+ fields)
     F->>O: Orient.Normalize（doc-ori 判向 + 旋转）
     O-->>F: 归一图 + rotation_degrees
-    F->>O: Fraud.Inspect(raw, normalized.Image)（大模型调用前）
-    O-->>F: fraud 报告
-    alt 防伪未通过（任一 warn/fail）
-        F-->>C: 422 FRAUD_REJECTED + fraud 报告（不调用大模型）
-    else 通过
-        F->>O: PromptFor(mode, fields)
-        O-->>F: prompt + isKIE
-        F->>O: Chat([normalized], prompt, 4096)
-        O->>L: POST /v1/chat/completions（data URI + text）
-        L-->>O: choices[0].message.content
-        opt isKIE 且 JSON 可解析
-            F->>O: ParseJSONObject / RecoverCNHCPF / NormalizeCPF / ValidateCPF / ValidateRG
-        end
+    F->>O: PromptFor(mode, fields)
+    O-->>F: prompt + isKIE
+    F->>O: Chat([normalized], prompt, 4096)
+    O->>L: POST /v1/chat/completions（data URI + text）
+    L-->>O: choices[0].message.content
+    opt isKIE 且 JSON 可解析
+        F->>O: ParseJSONObject / RecoverCNHCPF / NormalizeCPF / ValidateCPF / ValidateRG
     end
-    F-->>C: {mode, prompt, text, fields?, cpf_valid?, model, elapsed_ms, truncated?, rotation_degrees?, fraud}
+    F-->>C: {mode, prompt, text, fields?, cpf_valid?, model, elapsed_ms, truncated?, rotation_degrees?}
 ```
 
 ### udpay Service + CoreEngine（默认 multi + generic）
@@ -118,9 +111,9 @@ sequenceDiagram
     participant O as internal/core/ocr/llm
     participant L as llama-server
 
-    U->>U: precheck.Guard.CheckRaw(front)（原始上传图，归档重编码前）
-    alt 防伪未通过（任一 warn/fail）
-        U-->>U: 422 IDENTITY_DOCUMENT_FRAUD（不调用大模型）
+    U->>U: 正反面同源校验（原始上传图，归档重编码前）
+    alt exact/review 命中
+        U-->>U: 422 IDENTITY_DOCUMENT_DUPLICATE_SIDES（不调用引擎/大模型）
     else 通过
         U->>E: ExtractDocument / ExtractPreview(归档图 front/back)
         E->>O: direction.Normalizer.NormalizePair（doc-ori，跨面同向先验）
@@ -137,7 +130,7 @@ sequenceDiagram
 ## 请求约定
 
 - 方向归一：大模型识别前由专用文档方向分类模型 doc-ori（`PP-LCNet_x1_0_doc_ori`，置信 ≥0.60）判向并旋转（正向不重编码）；低置信或模型缺失时按 0° 原图继续，不做 90°/270° 试读打分；
-- 前置防伪：调用大模型之前经 `precheck.Guard` 做图像级防伪门禁（`fraud.Inspector.Check`：文件信号/图像篡改/纹理/翻拍；无检测框时 `layout_text_region`/`layout_font_height` 为 `not_evaluated`，不做 `field_consistency`/`same_source`）；`face-server /ocr` 用 `Guard.CheckOriented(raw)`（doc-ori 方向归一后的像素图），`udpay` 在 Service 层用 `Guard.CheckRaw(front)`（原始上传正面图，`archivePhoto` 重编码前，避免重编码干扰文件/纹理信号）。`Verdict.Rejected()`（任一 `warn`/`fail`）立即中断，不调用大模型：`face-server /ocr` 返回 422 `FRAUD_REJECTED` 并附 `fraud` 报告；`udpay` 返回 422 `IDENTITY_DOCUMENT_FRAUD`（预识别不再降级为空字段）；通过后 `face-server` 200 响应带 `fraud` 报告；
+- 同源检测：`udpay` 在同一请求带正反面时，归档重编码前用 `fraud.CompareSameSource` 比较原始上传的 `front`/`back`（纯 Go SIFT + RANSAC + 重合率/细节块）；命中 `exact`/`review` 立即返回 422 `IDENTITY_DOCUMENT_DUPLICATE_SIDES`，不调用引擎/大模型；`weak`/`none` 放行；`br_cnh` 同源时忽略背面；单图入口（`face-server /ocr`、护照）不做同源比对；
 - 图片预处理：长边超过 1280 的图片在 `llm.Client` 内等比缩小并重编码为 JPEG（质量 100）；实测 2304×1728 双图请求 token 5613→4123、耗时约 8.2s→5.9s（约 -28%），Gold 集 32/37 不变；1024 长边会掉字段（29/37），不再下调；
 - ONNX 协议面：`/v1/chat/completions` 优先读 `response_format.json_schema` 字段集；未带 schema 时从提示词首段 KIE 字段清单（官方英文 `Extract the "a", "b". Format ...` 或中文 `提取字段："a", "b"。`，仅看前几个非空行）解析字段并返回同 schema 的 JSON；纯文本提示词仍返回全文，因此 `face-server /ocr` 的版式/`custom` 模式在 ONNX 后端也能得到 `fields`。
 - 图片载荷：`data:<mime>;base64,...`，多图按顺序排列，提示词置于图片之后；
@@ -228,11 +221,10 @@ ORT_LIB_PATH=/path/to/onnxruntime \
 | 方向归一（doc-ori 判向、旋转与跨面先验） | `internal/core/ocr/direction/`、`internal/core/ocr/onnx/pipeline/orient.go`、`internal/core/ocr/onnx/engine.go` |
 | 倾斜估计、摆正与增强重试 | `internal/core/ocr/onnx/pipeline/skew.go`、`internal/core/ocr/onnx/pipeline/enhance.go`、`internal/core/ocr/onnx/engine.go` |
 | 巴西弱版式字段兜底 | `internal/core/ocr/onnx/brazil/brazil.go`、`cnh.go`、`identity.go` |
-| OCR 前置门禁（防伪 + 可选方向归一） | `internal/core/ocr/precheck/`、`internal/core/ocr/fraud/fraud.go` |
+| 同源检测（双图比对） | `internal/core/ocr/fraud/samesource.go`、`internal/adapter/udpay/service.go`、`docs/功能/09-防伪检测.md` |
 | 版式文本检测 | `internal/core/ocr/layout.go` |
 | 真实版式分层回归评测 | `cmd/layout-eval/main.go` |
-| `face-server` `/ocr` 处理与归一/前置防伪 | `cmd/face-server/main.go`（`handleOCR`、`recognizeOriented`） |
-| 图像级防伪检测 | `internal/core/ocr/fraud/`、`docs/功能/09-防伪检测.md` |
+| `face-server` `/ocr` 处理与归一 | `cmd/face-server/main.go`（`handleOCR`、`recognizeOriented`） |
 | `udpay` OCR 编排与默认值 | `internal/adapter/udpay/engine_core.go`、`internal/adapter/udpay/config.go`、`cmd/udpay/main.go` |
 | 工作台重复熔断 | `web/index.html`（`detectRepetition`、`trimRepetition`） |
 
@@ -241,6 +233,6 @@ ORT_LIB_PATH=/path/to/onnxruntime \
 - `generic` 固定请求 `name`/`cpf`，不抽取有效期与其他版式字段；护照姓名可由 ONNX 从 TD3 机读区回填，但护照号/有效期仍需切换 `OCR_PROMPT_MODE=layout`；非巴西 `national_id`/`cn_resident_id` 在 schema 含 `document_number`/`expiry_date` 时走 ONNX 通用配方（MRZ/标签），适配器不做按类型路由；
 - `multi` 模式固定合并正反面，单次输入 token 更多，CPU 推理耗时高；
 - 方向归一依赖 `doc_ori.onnx`（`-ocr-models` / `OCR_MODEL_DIR`，默认 `models/ppocr`）：模型缺失或解码失败时按 0° 原图继续；ONNX 引擎在 doc-ori 低置信时用检测框长边角摆正文本行后再判 0°/180°，大角度倾斜下与原 fail-closed 相比更稳；大模型链路仍按置信 <0.60 失败关闭；
-- 前置防伪任一检查项 `warn`/`fail` 即视为未通过并阻断 OCR（不调用大模型）；`udpay` 防伪在归档重编码前对原始上传图执行，文件/纹理信号不受归档 JPEG 影响；
+- 同一请求内正反面同源命中 `exact`/`review` 即 422 `IDENTITY_DOCUMENT_DUPLICATE_SIDES` 并中断（不调用引擎/大模型）；单图入口不做同源比对；同源检测在归档重编码前对原始上传图执行；
 - 提示词对齐：五个任务指令与官方 Recognition guide 一致；通用 KIE 使用官方英文模板，证件事务字段规则按请求字段动态追加（未命中字段的提示词与官方模板逐字一致）；巴西版式提示词为项目扩展，调整后用 layout-eval 与真实分层样本回归；`face-server /ocr` 的文本/表格等模式按官方单区域指令处理整图，整页解析官方推荐先做布局裁剪；
 - 1.3B 模型在低质量、反光或分布外版式上仍可能发生相邻字段错填；ONNX 引擎对反光饱和区（像素被截断）与严重高斯模糊（σ≥4）无法恢复被遮挡/丢失的文字，只能保留其余字段。

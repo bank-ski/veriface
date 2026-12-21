@@ -2,6 +2,11 @@ package fraud
 
 import "math"
 
+// Rejected 判断同源结果是否命中拒绝档：exact（相同文件）或 review（强同源候选）。
+func (r SameSourceResult) Rejected() bool {
+	return r.Risk == "exact" || r.Risk == "review"
+}
+
 // SameSourceResult 保存双图同源检测结果。
 type SameSourceResult struct {
 	Risk              string  `json:"risk"` // exact / review / weak / none

@@ -757,35 +757,3 @@ func sameSourceErode(mask []byte, w, h, r int) []byte {
 	}
 	return out
 }
-
-// 同源检测检查项标识。
-const (
-	CheckKeySameSource = "same_source"
-	LabelSameSource    = "同源复用/翻拍检测"
-)
-
-// SameSourceCheck 将同源检测结果转换为防伪检查项。
-func SameSourceCheck(r SameSourceResult) Check {
-	detail := fmt.Sprintf(
-		"risk=%s; reason=%s; matches=%d; inliers=%d; inlierRatio=%.2f; coverage=%.2f/%.2f; ssim=%.2f; detailBlocks=%d; detailArea=%.2f; detailImage=%.2f; gridCells=%d",
-		r.Risk, r.Reason, r.Matches, r.Inliers, r.InlierRatio, r.CoverageA, r.CoverageB,
-		r.SSIM, r.DetailBlocks, r.DetailAreaRatio, r.DetailImageRatio, r.DetailGridCells)
-	switch r.Risk {
-	case "exact", "review":
-		return Check{Key: CheckKeySameSource, Label: LabelSameSource, Status: StatusWarn, Detail: detail, Score: 1}
-	case "weak":
-		return Check{Key: CheckKeySameSource, Label: LabelSameSource, Status: StatusInfo, Detail: detail, Score: 0.5}
-	default:
-		return Check{Key: CheckKeySameSource, Label: LabelSameSource, Status: StatusPass, Detail: detail}
-	}
-}
-
-// InspectSameSource 比较两张图片并返回防伪检查项。
-func InspectSameSource(a, b []byte) Check {
-	r, err := CompareSameSource(a, b, DefaultSameSourceOptions())
-	if err != nil {
-		return Check{Key: CheckKeySameSource, Label: LabelSameSource, Status: StatusNotEvaluated,
-			Detail: "同源检测失败: " + err.Error()}
-	}
-	return SameSourceCheck(r)
-}

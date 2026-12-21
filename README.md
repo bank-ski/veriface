@@ -121,7 +121,7 @@ ONNX 引擎预处理与鲁棒性：doc-ori 高置信时直接判向，低置信�
 
 | 端点 | 参数 | 说明 |
 | --- | --- | --- |
-| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再做图像级防伪检测（未通过返回 422 `FRAUD_REJECTED` 并中断，不调用 OCR），通过后代理 `OCR_BASE_URL` 上游（大模型或 ONNX 协议服务；结构化模式带 `response_format=json_schema`），返回 `text`/`fields`/`cpf_valid`/`rotation_degrees`/`fraud` |
+| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再代理 `OCR_BASE_URL` 上游（大模型或 ONNX 协议服务；结构化模式带 `response_format=json_schema`），返回 `text`/`fields`/`cpf_valid`/`rotation_degrees` |
 | `POST /action` | `image`、`action`（`straight`/`turn_left`/`turn_right`/`mouth_open`）、`baseline` | 阈值：正对 `\|yaw\| ≤ 0.15`、左转 `yaw ≤ -0.20`、右转 `yaw ≥ 0.20`、张嘴 `mouth ≥ baseline × 1.08` |
 | `POST /compare` | `a`、`b`、`threshold`（默认 `0.30`） | 两图 SFace 余弦相似度；体验页动作一致性校验传 `0.25` |
 | `POST /verify` | `document`、`probe`（N 张）、`threshold`（默认 `0.35`） | 1:1 人脸比对；无人脸返回 `422 NO_FACE` |
@@ -205,8 +205,7 @@ internal/
     llm/           大模型版 OCR（Client / 提示词 / 解析校验）
     onnx/          ONNX 版 OCR（engine / pipeline / brazil / generic / scheme）
     direction/     doc-ori 方向归一
-    fraud/         防伪检测
-    precheck/      OCR 前置门禁
+    fraud/         同源检测（同一请求多图比对）
   agent/ocragent/  ADK LLMAgent 封装
   adapter/udpay/   UDPay 自包含适配层（Engine 端口 + CoreEngine）
 third_party/       ONNX Runtime Go 绑定（purego,无 CGO;OrtApi 契约测试守护 ABI 序号）

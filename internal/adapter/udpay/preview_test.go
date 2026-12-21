@@ -10,9 +10,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-
-	"veriface/internal/core/ocr/fraud"
-	"veriface/internal/core/ocr/precheck"
 )
 
 // stubEngine 只实现 PreviewDocument 用到的端口，其余返回零值。
@@ -211,7 +208,7 @@ func TestCallbackPhotosExcludeReference(t *testing.T) {
 	}
 }
 
-// countingEngine 记录引擎调用次数，用于验证防伪拦截发生在调用大模型之前。
+// countingEngine 记录引擎调用次数，用于验证同源拦截发生在调用引擎之前。
 type countingEngine struct {
 	preview          *DocumentPreviewOutcome
 	extracted        *DocumentExtractionOutcome
@@ -245,42 +242,6 @@ func (e *countingEngine) AnalyzeLiveCapture(context.Context, []byte, string, *Li
 
 func (e *countingEngine) ExtractFaceEmbedding(context.Context, []byte) ([]float32, error) {
 	return []float32{0.1}, nil
-}
-
-func TestFraudGuardBlocksBeforeEngine(t *testing.T) {
-	blocked := orientationTestPNG(t, 128, 96)
-	passing := passingJPEG(t, 1)
-	engine := &countingEngine{preview: &DocumentPreviewOutcome{FullName: "X"}}
-	service := &Service{Engine: engine, Guard: &precheck.Guard{Fraud: fraud.Default()}}
-
-	if _, apiErr := service.PreviewDocument(context.Background(), "passport", blocked, "image/png", nil, ""); apiErr == nil ||
-		apiErr.Code != "IDENTITY_DOCUMENT_FRAUD" || apiErr.Status != http.StatusUnprocessableEntity {
-		t.Fatalf("preview 防伪未通过应返回 422: %v", apiErr)
-	}
-	if engine.previewCalls != 0 {
-		t.Fatalf("防伪未通过不应调用引擎/大模型，调用 %d 次", engine.previewCalls)
-	}
-
-	body, apiErr := service.PreviewDocument(context.Background(), "passport", passing, "image/jpeg", nil, "")
-	if apiErr != nil || body["full_name"] != "X" {
-		t.Fatalf("正常合成证件应通过防伪: %v %v", body, apiErr)
-	}
-	if engine.previewCalls != 1 {
-		t.Fatalf("防伪通过后应调用引擎一次，实际 %d", engine.previewCalls)
-	}
-
-	// 核验与建档入口同样在调用引擎前阻断。
-	if _, apiErr := service.VerifyDocument(context.Background(), &AuthenticatedCaller{}, "user-1", "passport", blocked, "image/png", nil, ""); apiErr == nil ||
-		apiErr.Code != "IDENTITY_DOCUMENT_FRAUD" {
-		t.Fatalf("verify 防伪未通过应返回 422: %v", apiErr)
-	}
-	if _, apiErr := service.SaveDocument(context.Background(), &AuthenticatedCaller{}, "user-1", "passport",
-		blocked, "image/png", nil, "", nil, nil, "", ""); apiErr == nil || apiErr.Code != "IDENTITY_DOCUMENT_FRAUD" {
-		t.Fatalf("save 防伪未通过应返回 422: %v", apiErr)
-	}
-	if engine.documentCalls != 0 {
-		t.Fatalf("防伪未通过不应调用文档提取，调用 %d 次", engine.documentCalls)
-	}
 }
 
 func TestResolveDocumentTypeAliases(t *testing.T) {
