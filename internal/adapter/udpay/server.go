@@ -358,7 +358,7 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) *APIErr
 		return apiErr
 	}
 	documentType := strings.TrimSpace(formValue(form, "document_type"))
-	_, businessType, ok := resolveDocumentType(documentType)
+	businessType, ok := resolveDocumentType(documentType)
 	if !ok {
 		return NewError("IDENTITY_INVALID")
 	}
@@ -421,7 +421,7 @@ func (s *Server) handleDocumentsPreview(w http.ResponseWriter, r *http.Request) 
 		return apiErr
 	}
 	documentType := strings.TrimSpace(formValue(form, "document_type"))
-	if _, _, ok := resolveDocumentType(documentType); !ok {
+	if _, ok := resolveDocumentType(documentType); !ok {
 		return NewError("IDENTITY_INVALID")
 	}
 	front, frontType, apiErr := readImage(files["front"])
@@ -436,7 +436,7 @@ func (s *Server) handleDocumentsPreview(w http.ResponseWriter, r *http.Request) 
 			return apiErr
 		}
 	}
-	// issuing_country 仍可能出现在请求里（CPay 2428 契约），但 MiniCPM-OCR
+	// issuing_country 仍可能出现在请求里（CPay 2428 契约），但大模型
 	// 直接读图，不需要国家上下文，适配器忽略该字段。
 	response, apiErr := s.Service.PreviewDocument(r.Context(), documentType, front, frontType, back, backType)
 	if apiErr != nil {
@@ -461,7 +461,7 @@ func (s *Server) handleDocumentsVerify(w http.ResponseWriter, r *http.Request) *
 		return apiErr
 	}
 	documentType := strings.TrimSpace(formValue(form, "document_type"))
-	if _, _, ok := resolveDocumentType(documentType); !ok {
+	if _, ok := resolveDocumentType(documentType); !ok {
 		return NewError("IDENTITY_INVALID")
 	}
 	front, frontType, apiErr := readImage(files["front"])

@@ -2,7 +2,7 @@
 
 本地化身份核验与文档识别服务，包含：
 
-- **MiniCPM-OCR-1.0（llama.cpp）**：基于 `Q4_K_M` GGUF 的大模型证件识别，供 `face-server` OCR 代理、批量 CLI（`cmd/demo`）与 `udpay` 引擎使用；
+- **大模型证件识别**：经 OpenAI 兼容接口（Eino）对接本地 `MiniCPM-OCR-1.0`（llama.cpp，`Q4_K_M` GGUF）或云端模型服务（DeepSeek、OpenRouter），供 `face-server` OCR 代理、批量 CLI（`cmd/demo`）与 `udpay` 引擎使用；
 - **ONNX 人脸与活体**：基于 ONNX Runtime（purego 绑定，无 CGO）运行 YuNet、Sface（128 维）与 MiniFASNetV2，提供独立 HTTP 服务与体验页（`cmd/face-server`、`web/face/`）；
 - **UDPay 身份适配层**：提供 16 个 `/api/v2/identities/*` 端点、进程内 `CoreEngine`、PostgreSQL 持久化与同步 webhook 回调（`cmd/udpay`、`internal/adapter/udpay`）；人脸采集页源码位于 `web/identity-face/`，生产由 `veriface-frontend` 托管于 `/identity/face`。
 
@@ -60,20 +60,36 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 | 公式 | `Formula Recognition:` |
 | 印章 | `Seal Recognition:` |
 | 图表转表 | `Chart to Table:` |
-| 字段抽取（`internal/core/ocr/llm`） | 官方英文 KIE 模板 `internal/core/ocr/llm/prompts/generic_kie.txt`（`Extract the ... If an item is not in the image, use "###".`）；命中证件事务字段时按字段追加规则 |
+| 字段抽取（本地 MiniCPM-OCR） | 官方英文 KIE 模板 `internal/core/ocr/llm/prompts/minicpm/generic_kie.txt`（`Extract the ... If an item is not in the image, use "###".`）；命中证件事务字段时按字段追加规则 |
+| 字段抽取（云端模型） | `internal/core/ocr/llm/prompts/cloud/generic_kie.txt`：只输出 JSON 对象、键集固定、按原文照抄、不臆造，并附输出示例；同样按字段追加规则 |
 | 字段抽取（Web / KIE 示例） | `Extract the "field1", "field2". Format the output as a JSON object with keys: "field1", "field2". If an item is not in the image, use "###".` |
 
-- 提示词常量、中文别名、KIE 模板、巴西版式提示词与 CPF/RG 校验统一维护在 `internal/core/ocr/llm`；
-- 巴西版式独立文件：`prompts/br_cin_2022.txt`、`br_rg_sp_1983.txt`、`br_rg_2018.txt`、`br_rg_legacy.txt`、`br_cnh_2025.txt`、`br_cnh_legacy.txt`（均以官方英文 KIE 句式为前缀，后接中文版式与字段规则（保留葡语标签））；别名 `br_cin`→`br_cin_2022`、`br_rg`→`br_rg_sp_1983`、`br_cnh`→`br_cnh_2025`；`br_rg_legacy`/`br_cnh_legacy` 可按族级或州/子型别名（如 `br_rg_legacy_MG`、`br_cnh_legacy_denatran`）指定；`br_rg_2018` 需显式指定；
+- 提示词常量、中文别名、证件类型别名、字段预设、KIE 模板与 CPF/RG 校验统一维护在 `internal/core/ocr/llm`；
+- 证件类型别名（`br_cin_2022`、`br_rg_2018`、`br_rg_legacy_<UF>`、`br_cnh_2025`、`br_cnh_legacy*` 等）归并到基础证件类型（`br_cin`/`br_rg`/`br_cnh`）后抽取其预设字段；
 - 提示词经 `go:embed` 编入二进制，修改 `.txt` 需重新构建；性能对比须给 `llama-server` 传 `--no-cache-prompt`；
 - 重复输出防护：服务端 `--repeat-penalty 1.1 --repeat-last-n 256`；Web 工作台检测末尾同内容行连续 ≥5 次或 60/120/240 字符块连续重复 ≥3 次时自动中止并截断；
-- 速度优化：`llm.Client` 发送前会把长边超过 1280 的图片等比缩小为 JPEG（质量 100）；实测大图双面请求耗时约降 28%，Gold 集准确率不变。
+- 速度优化：模型请求前把长边超过 1280 的图片等比缩小为 JPEG（质量 100）；实测大图双面请求耗时约降 28%，Gold 集准确率不变。
 
-### udpay OCR 模式
+### 模型服务档位
+
+`udpay` 经 `internal/core/ocr/llm/einodriver`（Eino 的 OpenAI 兼容 ChatModel）调用模型服务，供应商差异收敛在档位中：
+
+| `OCR_PROVIDER` | 默认地址 / 模型 | 结构化输出 | 提示词模板族 |
+| --- | --- | --- | --- |
+| `local`（默认） | `http://127.0.0.1:18499/v1` / `minicpm-ocr` | `json_schema` | `minicpm` |
+| `deepseek` | `https://api.deepseek.com/v1` / `deepseek-flash` | `json_object`，关闭思考 | `cloud` |
+| `openrouter` | `https://openrouter.ai/api/v1` / `qwen/qwen3.7-flash` | `json_object`，关闭思考 | `cloud` |
+
+- `OCR_BASE_URL`、`OCR_MODEL`、`OCR_TIMEOUT_SECONDS` 覆盖档位默认值；`deepseek`、`openrouter` 档位必须配置 `OCR_API_KEY`；未内置的 `OCR_PROVIDER` 启动失败；
+- `face-server` 与 `cmd/demo` 固定使用 `local` 档位；
+- `deepseek`、`openrouter` 档位会把证件图片发送给第三方模型服务，使用前须经合规评估。
+
+### udpay OCR 图片模式
 
 - `OCR_IMAGE_MODE`：`multi`（默认，正反面先各用 doc-ori 判向再单次请求）/ `single`（正面优先 + doc-ori 判向 + `br_cin`/`br_rg` 缺字段补背面）；方向模型由 `OCR_MODEL_DIR`（默认 `models/ppocr`）下的 `doc_ori.onnx` 提供，缺失或低置信时按原图继续；
-- `OCR_PROMPT_MODE`：`generic`（默认，固定抽取 `name`/`cpf`，`document_number=cpf`）/ `layout`（完整版式字段）；
-- 未知模式值启动失败。
+- 识别字段固定为证件预设（如 CIN：`name`、`cpf`、`birth_date`、`sex`、`nationality`、`naturalidade`、`valid_until`）；
+- `document_number`：巴西证件取校验位有效的 CPF，护照取 `passport_number`，其它证件取 `document_number`；
+- 有效期已过的证件：建档与核验返回 422 `IDENTITY_DOCUMENT_EXPIRED`（护照 `IDENTITY_PASSPORT_EXPIRED`），预识别降级为空字段。
 
 ## 2. 批量 OCR CLI（ADK）
 
@@ -94,7 +110,7 @@ go build -o bin/ocr-demo ./cmd/demo
 
 | 端点 | 参数 | 说明 |
 | --- | --- | --- |
-| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再代理 `OCR_BASE_URL` 上游（大模型；结构化模式带 `response_format=json_schema`），返回 `text`/`fields`/`cpf_valid`/`rotation_degrees` |
+| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再经 `local` 档位调用 `-ocr-url` 指定的模型服务；返回 `text`/`fields`/`cpf_valid`/`rotation_degrees` |
 | `POST /action` | `image`、`action`（`straight`/`turn_left`/`turn_right`/`mouth_open`）、`baseline` | 阈值：正对 `\|yaw\| ≤ 0.15`、左转 `yaw ≤ -0.20`、右转 `yaw ≥ 0.20`、张嘴 `mouth ≥ baseline × 1.08` |
 | `POST /compare` | `a`、`b`、`threshold`（默认 `0.30`） | 两图 SFace 余弦相似度；体验页动作一致性校验传 `0.25` |
 | `POST /verify` | `document`、`probe`（N 张）、`threshold`（默认 `0.35`） | 1:1 人脸比对；无人脸返回 `422 NO_FACE` |
@@ -105,7 +121,7 @@ go build -o bin/ocr-demo ./cmd/demo
 - 16 个 `/api/v2/identities/*` 业务端点 + 6 个健康探针路径；
 - 静态鉴权：`X-API-Key` 校验 `DEFAULT_API_KEY`，加密作用域固定使用 `DEFAULT_TENANT_ID`；
 - 持久化：全部表位于外部 PostgreSQL `public` schema；原地读写 `public.identity_profiles`（IDSW 信封，不存人脸向量），适配层 5 张表由 AutoMigrate / 迁移 Job 维护；
-- 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/llm` + `internal/core/ocr/direction`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；另接受巴西版式别名（`br_rg_2018`、`br_rg_legacy[_UF]`、`br_cnh_2025`、`br_cnh_legacy*`、`br_cin_2022`），业务类型与归档归一为基础类型。
+- 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/llm` + `internal/core/ocr/direction`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；另接受巴西版式别名（`br_rg_2018`、`br_rg_legacy[_UF]`、`br_cnh_2025`、`br_cnh_legacy*`、`br_cin_2022`），别名归并到基础类型后用于识别、校验与归档。
 
 ```bash
 cp deploy/udpay.env.example deploy/udpay.env   # 填写 DATABASE_URL 与密钥
@@ -172,8 +188,9 @@ cmd/
   demo/            ADK 批量 OCR CLI
 internal/
   core/face/       ONNX 人脸核心（YuNet / SFace / MiniFASNetV2）
-  core/ocr/        OCR 核心共享版式工具（DetectLayout）
-    llm/           大模型版 OCR（Client / 提示词 / 解析校验）
+  core/ocr/        OCR 核心（大模型识别、方向归一、同源检测）
+    llm/           大模型 OCR 核心（ChatModel 端口 / 提示词模板族 / 证件类型别名 / 解析校验）
+      einodriver/  Eino 驱动与供应商档位（local / deepseek / openrouter）
     onnx/          doc-ori 模型装载与 pipeline 图像工具
     direction/     doc-ori 方向归一
     fraud/         同源检测（库与离线评测，主链路未接入）

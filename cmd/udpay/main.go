@@ -22,7 +22,7 @@ import (
 	"veriface/internal/adapter/udpay"
 	"veriface/internal/core/face"
 	"veriface/internal/core/ocr/direction"
-	"veriface/internal/core/ocr/llm"
+	"veriface/internal/core/ocr/llm/einodriver"
 	ocrengine "veriface/internal/core/ocr/onnx"
 )
 
@@ -106,8 +106,7 @@ func main() {
 	slog.Info("UDPay 适配层已启动", "addr", cfg.ListenAddr, "engine", "core(onnx+ocr)",
 		"frontend", cfg.FrontendURL, "auth", "static", "profile_store", "identity_profiles",
 		"addr_source", cfg.AddrSource,
-		"ocr_image_mode", cfg.OCRImageMode,
-		"ocr_prompt_mode", cfg.OCRPromptMode,
+		"ocr_provider", cfg.OCRProvider, "ocr_image_mode", cfg.OCRImageMode,
 		"cors_source", cfg.CORSOriginsSource, "rate_limit_source", cfg.RateLimitSource,
 		"webhook_host_source", cfg.WebhookHostSource, "container_runtime", cfg.InContainer,
 		"version", buildVersion, "revision", buildRevision)
@@ -149,8 +148,12 @@ func validateSecrets(cfg udpay.Config) error {
 	if cfg.OCRImageModeInvalid != "" {
 		return fmt.Errorf("OCR_IMAGE_MODE 仅支持 multi/single，当前为 %q", cfg.OCRImageModeInvalid)
 	}
-	if cfg.OCRPromptModeInvalid != "" {
-		return fmt.Errorf("OCR_PROMPT_MODE 仅支持 layout/generic，当前为 %q", cfg.OCRPromptModeInvalid)
+	profile, err := einodriver.Lookup(cfg.OCRProvider)
+	if err != nil {
+		return err
+	}
+	if profile.RequiresKey && strings.TrimSpace(cfg.OCRAPIKey) == "" {
+		return fmt.Errorf("OCR_PROVIDER=%s 需要配置 OCR_API_KEY", profile.Name)
 	}
 	if len(strings.TrimSpace(cfg.EncryptionKey)) < 32 {
 		return fmt.Errorf("ENCRYPTION_KEY 必须至少 32 字符")
@@ -219,9 +222,13 @@ func serve(addr string, handler http.Handler) error {
 	return nil
 }
 
-// buildEngine 只装配项目内的 CoreEngine：ONNX 人脸 + MiniCPM-OCR；
+// buildEngine 只装配项目内的 CoreEngine：ONNX 人脸 + 大模型 OCR；
 // doc-ori 方向分类模型用于 OCR 前置方向归一，缺失时告警并降级为不旋转。
 func buildEngine(cfg udpay.Config) (udpay.Engine, func(), error) {
+	profile, err := einodriver.Lookup(cfg.OCRProvider)
+	if err != nil {
+		return nil, nil, err
+	}
 	faceEngine, err := face.New(face.DefaultConfig(cfg.FaceModelDir))
 	if err != nil {
 		return nil, nil, err
@@ -235,10 +242,18 @@ func buildEngine(cfg udpay.Config) (udpay.Engine, func(), error) {
 		orient = direction.New(runner)
 		closers = append(closers, runner.Close)
 	}
-	// 模型别名固定为 MiniCPM OCR 服务启动时的 --alias（core/ocr 默认 minicpm-ocr）。
-	ocrClient := llm.New(llm.Config{BaseURL: cfg.OCRBaseURL, Timeout: 5 * time.Minute})
+	ocrClient, err := einodriver.New(context.Background(), einodriver.Config{
+		Profile: profile, BaseURL: cfg.OCRBaseURL, Model: cfg.OCRModel,
+		APIKey: cfg.OCRAPIKey, Timeout: cfg.OCRTimeout,
+	})
+	if err != nil {
+		for _, closeFn := range closers {
+			closeFn()
+		}
+		return nil, nil, err
+	}
 	engine := &udpay.CoreEngine{Face: faceEngine, OCR: ocrClient, Orient: orient,
-		ImageMode: cfg.OCRImageMode, PromptMode: cfg.OCRPromptMode}
+		ImageMode: cfg.OCRImageMode, PromptFamily: profile.PromptFamily}
 	return engine, func() {
 		for _, closeFn := range closers {
 			closeFn()

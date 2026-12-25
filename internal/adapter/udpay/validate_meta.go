@@ -38,18 +38,18 @@ var allowedDocumentTypes = map[string]bool{
 
 var backOptionalDocumentTypes = map[string]bool{"passport": true, "br_cnh": true}
 
-// resolveDocumentType 解析请求的 document_type：返回给引擎的版式类型（保留版本，
-// 供提示词/字段预设使用）与业务基础类型（用于校验、归档与票据）。除原有 6 类外，
-// 额外接受巴西版式版本/族级别名（如 br_rg_2018、br_rg_legacy_MG、br_cnh_legacy*）。
-func resolveDocumentType(raw string) (engineType, businessType string, ok bool) {
+// resolveDocumentType 解析请求的 document_type：返回用于校验、归档与引擎的证件
+// 类型。除原有 6 类外，额外接受巴西版式版本/族级别名（如 br_rg_2018、
+// br_rg_legacy_MG、br_cnh_legacy*），别名归并到基础证件类型。
+func resolveDocumentType(raw string) (string, bool) {
 	key := strings.ToLower(strings.TrimSpace(raw))
 	if allowedDocumentTypes[key] {
-		return key, key, true
+		return key, true
 	}
-	if version, base, ok := llm.LayoutVersion(key); ok {
-		return version, base, true
+	if base, ok := llm.ResolveDocumentBase(key); ok {
+		return base, true
 	}
-	return "", "", false
+	return "", false
 }
 
 // MaxImageBytes 复刻 C# 10MB 上传上限。

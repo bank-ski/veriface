@@ -25,7 +25,7 @@ func largePNG(t *testing.T, w, h int) []byte {
 
 func TestPrepareImageShrinksLargeToMaxSide(t *testing.T) {
 	raw := largePNG(t, 2304, 1728)
-	out := prepareImage(raw, DefaultImageMaxSide)
+	out := PrepareImage(raw, DefaultImageMaxSide)
 	if bytes.Equal(out, raw) {
 		t.Fatal("large image should be resized")
 	}
@@ -43,7 +43,7 @@ func TestPrepareImageShrinksLargeToMaxSide(t *testing.T) {
 
 func TestPrepareImageKeepsSmallUnchanged(t *testing.T) {
 	raw := largePNG(t, 640, 480)
-	out := prepareImage(raw, DefaultImageMaxSide)
+	out := PrepareImage(raw, DefaultImageMaxSide)
 	if !bytes.Equal(out, raw) {
 		t.Fatal("未超限图片不应重编码")
 	}
@@ -51,7 +51,7 @@ func TestPrepareImageKeepsSmallUnchanged(t *testing.T) {
 
 func TestPrepareImageKeepsInvalidUnchanged(t *testing.T) {
 	raw := []byte("not an image")
-	out := prepareImage(raw, DefaultImageMaxSide)
+	out := PrepareImage(raw, DefaultImageMaxSide)
 	if !bytes.Equal(out, raw) {
 		t.Fatal("非法图片应原样返回")
 	}
@@ -59,7 +59,7 @@ func TestPrepareImageKeepsInvalidUnchanged(t *testing.T) {
 
 func TestPrepareImagePortrait(t *testing.T) {
 	raw := largePNG(t, 1728, 2304)
-	out := prepareImage(raw, DefaultImageMaxSide)
+	out := PrepareImage(raw, DefaultImageMaxSide)
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(out))
 	if err != nil {
 		t.Fatal(err)

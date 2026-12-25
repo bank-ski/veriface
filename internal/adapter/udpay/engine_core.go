@@ -13,20 +13,20 @@ import (
 	"veriface/internal/core/ocr/llm"
 )
 
-// CoreEngine 在进程内实现身份提取端口：MiniCPM-OCR 读取证件字段，
+// CoreEngine 在进程内实现身份提取端口：大模型 OCR 读取证件字段，
 // 本地 ONNX 引擎负责人脸与活体；udpay 相关语义（证件类型、字段映射、过期）都留在本层。
 type CoreEngine struct {
 	Face *face.Engine
-	OCR  *llm.Client
+	OCR  llm.ChatModel
 	// Orient 用专用文档方向分类模型（doc-ori）做 OCR 前置方向归一；
 	// 为空或模型缺失时不旋转（fail closed）。
 	Orient *direction.Normalizer
 
 	// ImageMode 控制 OCR 图片组织：multi（默认）正反面一次请求，single 保持
-	// 正面优先、缺字段再补背面。PromptMode 控制提示词：generic（默认）仅用
-	// 字段清单，layout 使用版式提示词。
-	ImageMode  string
-	PromptMode string
+	// 正面优先、缺字段再补背面。PromptFamily 是提示词模板族，
+	// 空值按本地 MiniCPM-OCR 模板处理。
+	ImageMode    string
+	PromptFamily string
 
 	LivenessThreshold float64
 	LiveRatio         float64
@@ -39,40 +39,25 @@ func (e *CoreEngine) imageMode() string {
 	return e.ImageMode
 }
 
-func (e *CoreEngine) promptMode() string {
-	if e.PromptMode == "" {
-		return "generic"
+// promptFamily 返回提示词模板族。
+func (e *CoreEngine) promptFamily() string {
+	if strings.TrimSpace(e.PromptFamily) == "" {
+		return llm.PromptFamilyMiniCPM
 	}
-	return e.PromptMode
+	return e.PromptFamily
 }
 
-// genericKIEFields 通用模式只请求姓名与 CPF；版式模式使用完整预设字段。
-var genericKIEFields = []string{"name", "cpf"}
-
-// genericMode 表示通用模式只请求 name/cpf。
-func (e *CoreEngine) genericMode() bool {
-	return strings.EqualFold(strings.TrimSpace(e.promptMode()), "generic")
-}
-
-// fieldsFor 按提示词模式选择字段集；generic 固定 name/cpf。
+// fieldsFor 按证件类型返回预设字段副本。
 func (e *CoreEngine) fieldsFor(documentType string) []string {
-	if e.genericMode() {
-		return append([]string(nil), genericKIEFields...)
-	}
 	return llm.DocumentPreset(documentType)
 }
 
-// promptFor 选择单图/多图提示词；generic 模式跳过版式提示词。
-func (e *CoreEngine) promptFor(documentType string, fields []string, multi bool) string {
+// promptFor 选择单图/多图提示词：多图先说明图片角色，后接通用 KIE 指令。
+func (e *CoreEngine) promptFor(fields []string, multi bool) string {
 	if multi {
-		return llm.MultiImagePrompt(documentType, fields, 2, e.promptMode())
+		return llm.MultiImagePrompt(fields, 2, e.promptFamily())
 	}
-	if !strings.EqualFold(strings.TrimSpace(e.promptMode()), "generic") {
-		if layout, ok := llm.LayoutPrompt(documentType); ok {
-			return layout
-		}
-	}
-	return llm.KIEPrompt(fields)
+	return llm.KIEPrompt(fields, e.promptFamily())
 }
 
 // coreKIEMaxTokens 只覆盖证件字段 JSON 的输出长度（通常 <300 tokens），
@@ -88,39 +73,38 @@ type coreExtraction struct {
 	truncated bool // finish_reason=length：JSON 可能不完整，按不可读处理
 }
 
-// readFields 以 MiniCPM-OCR 原生的 KIE 提示词交互：一张图 + 官方字段抽取指令，
+// readFields 识别一张证件图：通用 KIE 指令 + 证件预设字段，
 // 不分国家/版式路由（模型直接读图）。字段集统一由 internal/core/ocr 维护。
 func (e *CoreEngine) readFields(ctx context.Context, documentType string, front []byte) (*coreExtraction, error) {
 	fields := e.fieldsFor(documentType)
-	prompt := e.promptFor(documentType, fields, false)
-	// 请求时用 response_format(json_schema) 约束输出：键集固定、必须是合法 JSON，
-	// 缺失项仍按提示词要求填 "###"。
+	prompt := e.promptFor(fields, false)
+	// 请求时按供应商档位约束输出结构，缺失项按提示词要求填 "###"。
 	result, err := e.OCR.ChatJSON(ctx, [][]byte{front}, prompt, coreKIEMaxTokens, fields)
 	if err != nil {
 		return nil, err
 	}
-	read := parseExtraction(result.Text, result.Truncated(), documentType)
-	if e.genericMode() {
-		// 通用模式只认姓名/CPF；证件号统一取 CPF，忽略模型额外输出。
-		read.docNumber = read.cpf
-	}
-	return read, nil
+	logOCRResult(result)
+	return parseExtraction(result.Text, result.Truncated(), documentType), nil
 }
 
 // readFieldsMulti 把正反面放进同一次请求，由模型跨图取字段；多图模式不做
 // 旋转重试，也不单独补背面。
 func (e *CoreEngine) readFieldsMulti(ctx context.Context, documentType string, front, back []byte) (*coreExtraction, error) {
 	fields := e.fieldsFor(documentType)
-	prompt := e.promptFor(documentType, fields, true)
+	prompt := e.promptFor(fields, true)
 	result, err := e.OCR.ChatJSON(ctx, [][]byte{front, back}, prompt, coreKIEMaxTokens, fields)
 	if err != nil {
 		return nil, err
 	}
-	read := parseExtraction(result.Text, result.Truncated(), documentType)
-	if e.genericMode() {
-		read.docNumber = read.cpf
-	}
-	return read, nil
+	logOCRResult(result)
+	return parseExtraction(result.Text, result.Truncated(), documentType), nil
+}
+
+// logOCRResult 记录一次模型调用的耗时与 token 用量，不包含识别字段。
+func logOCRResult(result llm.Result) {
+	slog.Info("大模型识别完成", "elapsed_ms", result.Elapsed.Milliseconds(),
+		"prompt_tokens", result.PromptTokens, "completion_tokens", result.CompletionTokens,
+		"finish_reason", result.FinishReason)
 }
 
 // parseExtraction 解析模型输出。输出被截断时丢弃整段 JSON——半截 JSON 即使
@@ -136,27 +120,21 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 	}
 	out.fullName = coreField(parsed, "name", "full_name")
 	baseType := llm.DocumentBase(documentType)
-	switch baseType {
-	case "passport":
-		out.docNumber = coreField(parsed, "passport_number")
-	case "br_cin":
-		out.docNumber = validCPFValue(coreField(parsed, "cpf"))
-	case "br_rg":
-		out.docNumber = coreField(parsed, "rg_number")
-	case "br_cnh":
-		out.docNumber = coreField(parsed, "register_number")
-	default:
-		out.docNumber = coreField(parsed, "document_number")
-	}
-	if out.docNumber == "" {
-		out.docNumber = coreField(parsed, "cpf", "rg_number", "register_number", "passport_number", "document_number")
-	}
 	out.cpf = coreCPF(parsed)
 	if baseType == "br_cnh" && out.cpf == "" {
 		// 旋转 CNH 可能把 CPF 放进 register_number；只接受 CPF 形状且校验通过的值。
 		if cpf, _ := llm.RecoverCNHCPF(coreField(parsed, "cpf"), coreField(parsed, "register_number")); llm.ValidateCPF(cpf) {
 			out.cpf = cpf
 		}
+	}
+	switch baseType {
+	case "passport":
+		out.docNumber = coreField(parsed, "passport_number")
+	case "br_cin", "br_rg", "br_cnh":
+		// 巴西证件号统一取校验位有效的 CPF。
+		out.docNumber = out.cpf
+	default:
+		out.docNumber = coreField(parsed, "document_number")
 	}
 	out.isExpired = coreExpired(coreField(parsed, "valid_until", "expiry_date", "expiry"))
 	return out
@@ -240,10 +218,10 @@ func (e *CoreEngine) ExtractPreview(ctx context.Context, documentType string,
 		CPF: read.cpf, IsExpired: read.isExpired}, nil
 }
 
-// mergeBackFields 用背面 KIE 补齐正面缺失的字段。部分版式（老 RG/CIN）的号码与
-// 印刷 CPF 只印在背面，且 'CPF' 标签常被 OCR 磨坏；MiniCPM 直接读图可恢复。
+// mergeBackFields 用背面识别补齐正面缺失的字段。部分版式（老 RG/CIN）的号码与
+// 印刷 CPF 只印在背面，且 'CPF' 标签常被 OCR 磨坏；模型直接读图可恢复。
 // 正面字段齐全时不多打一次模型调用；模型可能互换两个号码的键名，
-// CPF 一律以校验位消歧（br_cin 的证件号即 CPF，同规则兜底）。
+// CPF 一律以校验位消歧。
 func (e *CoreEngine) mergeBackFields(ctx context.Context, documentType string, back []byte, read *coreExtraction) {
 	if len(back) == 0 {
 		return

@@ -3,95 +3,31 @@ package llm
 import (
 	"embed"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
-// layoutPrompts 保存每个版式版本的提示词文件；字段清单需与 PresetFields 保持一致
-// （prompts_test.go 校验）。1983 SP 纸版、2018 纸版与 CIN 2022 仍在流通且印刷标签不同，
-// 因此按版本拆文件。
+// kiePromptFiles 按模板族保存通用 KIE 模板；{{fields}} 会替换为带引号的字段列表。
 //
-//go:embed prompts/*.txt
-var layoutPrompts embed.FS
+//go:embed prompts/minicpm/*.txt prompts/cloud/*.txt
+var kiePromptFiles embed.FS
 
-// genericKIEPromptFile 是通用字段抽取模板；{{fields}} 会替换为带引号的字段列表。
-const genericKIEPromptFile = "prompts/generic_kie.txt"
+const (
+	minicpmKIEPromptFile = "prompts/minicpm/generic_kie.txt"
+	cloudKIEPromptFile   = "prompts/cloud/generic_kie.txt"
+)
 
-var genericKIEPrompt = mustReadPrompt(genericKIEPromptFile)
+var (
+	minicpmKIEPrompt = mustReadPrompt(minicpmKIEPromptFile)
+	cloudKIEPrompt   = mustReadPrompt(cloudKIEPromptFile)
+)
 
 func mustReadPrompt(path string) string {
-	raw, err := layoutPrompts.ReadFile(path)
+	raw, err := kiePromptFiles.ReadFile(path)
 	if err != nil {
 		panic(fmt.Sprintf("embedded prompt %s: %v", path, err))
 	}
 	return strings.TrimSpace(string(raw))
-}
-
-// layoutPromptFiles 映射版式版本到嵌入的提示词文件。
-var layoutPromptFiles = map[string]string{
-	"br_cin_2022":   "prompts/br_cin_2022.txt",
-	"br_rg_sp_1983": "prompts/br_rg_sp_1983.txt",
-	"br_rg_2018":    "prompts/br_rg_2018.txt",
-	"br_rg_legacy":  "prompts/br_rg_legacy.txt",
-	"br_cnh_2025":   "prompts/br_cnh_2025.txt",
-	"br_cnh_legacy": "prompts/br_cnh_legacy.txt",
-}
-
-// layoutAliases 保持既有 API 模式可用，同时为每个版本提供独立提示词文件；
-// br_rg 映射到 1983 SP 纸版，2018 调用方需显式传 br_rg_2018。
-var layoutAliases = map[string]string{
-	"br_cin":                       "br_cin_2022",
-	"br_rg":                        "br_rg_sp_1983",
-	"br_cnh":                       "br_cnh_2025",
-	"br_cnh_legacy_denatran":       "br_cnh_legacy",
-	"br_cnh_legacy_denatran_infra": "br_cnh_legacy",
-	"br_rg_legacy_state":           "br_rg_legacy",
-}
-
-// layoutBase 映射版式版本或别名到共享预设字段集。
-var layoutBase = map[string]string{
-	"br_cin":        "br_cin",
-	"br_cin_2022":   "br_cin",
-	"br_rg":         "br_rg",
-	"br_rg_sp_1983": "br_rg",
-	"br_rg_2018":    "br_rg",
-	"br_rg_legacy":  "br_rg",
-	"br_cnh":        "br_cnh",
-	"br_cnh_2025":   "br_cnh",
-	"br_cnh_legacy": "br_cnh",
-}
-
-// layoutKey 将别名或版本解析为提示词文件 key。
-func layoutKey(documentType string) (string, bool) {
-	key := strings.ToLower(strings.TrimSpace(documentType))
-	if alias, ok := layoutAliases[key]; ok {
-		key = alias
-	}
-	if strings.HasPrefix(key, "br_rg_legacy_") {
-		key = "br_rg_legacy"
-	}
-	if strings.HasPrefix(key, "br_cnh_legacy_") {
-		key = "br_cnh_legacy"
-	}
-	_, ok := layoutPromptFiles[key]
-	return key, ok
-}
-
-// LayoutPrompt 返回文档版本或别名对应的嵌入提示词；第二个返回值表示是否存在
-// 版式文件，不存在时调用方回退 KIEPrompt。
-func LayoutPrompt(documentType string) (string, bool) {
-	key, ok := layoutKey(documentType)
-	if !ok {
-		return "", false
-	}
-	raw, err := layoutPrompts.ReadFile(layoutPromptFiles[key])
-	if err != nil {
-		return "", false
-	}
-	prompt := strings.TrimSpace(string(raw))
-	if prompt == "" {
-		return "", false
-	}
-	return prompt, true
 }
 
 // modePrompts 是 MiniCPM-OCR 官方任务提示词。
@@ -103,63 +39,21 @@ var modePrompts = map[string]string{
 	"chart":   "Chart to Table:",
 }
 
-// PresetFields 是 OCR UI/API 共享的证件预设字段。
-var PresetFields = map[string][]string{
-	"br_rg":  {"name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date"},
-	"br_cin": {"name", "cpf", "birth_date", "sex", "nationality", "naturalidade", "valid_until"},
-	"br_cnh": {"name", "cpf", "birth_date", "doc_identity", "register_number", "valid_until", "category", "filiation"},
-}
-
-// documentPresets 是各业务证件类型的 KIE 字段集，作为 face-server 与
-// udpay CoreEngine 的唯一来源；适配器只做字段取值映射，不再各自维护提示词。
-var documentPresets = map[string][]string{
-	"passport":       {"full_name", "passport_number", "expiry_date"},
-	"br_cin":         PresetFields["br_cin"],
-	"br_rg":          PresetFields["br_rg"],
-	"br_cnh":         PresetFields["br_cnh"],
-	"national_id":    {"name", "document_number", "expiry_date"},
-	"cn_resident_id": {"name", "document_number", "expiry_date"},
-}
-
-// DocumentPreset 返回证件类型或版式版本的 KIE 字段副本。MiniCPM-OCR 是视觉模型，
-// 直接读图，因此不像旧 ONNX 管线那样按国家/版式路由。
-func DocumentPreset(documentType string) []string {
-	key := strings.ToLower(strings.TrimSpace(documentType))
-	if base, ok := layoutBase[key]; ok {
-		key = base
-	}
-	if strings.HasPrefix(key, "br_rg_legacy_") {
-		key = "br_rg"
-	}
-	if strings.HasPrefix(key, "br_cnh_legacy_") {
-		key = "br_cnh"
-	}
-	fields, ok := documentPresets[key]
-	if !ok {
-		fields = []string{"name", "document_number", "expiry_date"}
-	}
-	return append([]string(nil), fields...)
-}
-
-// PromptFor 将 UI/API 模式映射到训练提示词；第二个返回值表示是否为结构化 KIE 抽取。
-func PromptFor(mode, custom string) (string, bool) {
+// PromptFor 将 UI/API 模式映射到提示词；第二个返回值表示是否为结构化 KIE 抽取。
+// 护照与巴西版式别名使用其预设字段，证件预设走通用 KIE 模板，其余按官方任务指令。
+func PromptFor(mode, custom, family string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", "text":
 		return modePrompts["text"], false
 	case "custom":
 		if fields := SplitFields(custom); len(fields) > 0 {
-			return KIEPrompt(fields), true
+			return KIEPrompt(fields, family), true
 		}
 		return modePrompts["text"], false
 	}
 	mode = strings.ToLower(strings.TrimSpace(mode))
-	if _, ok := layoutKey(mode); ok {
-		if prompt, ok := LayoutPrompt(mode); ok {
-			return prompt, true
-		}
-	}
 	if fields, ok := PresetFields[mode]; ok {
-		return KIEPrompt(fields), true
+		return KIEPrompt(fields, family), true
 	}
 	if prompt, ok := modePrompts[mode]; ok {
 		return prompt, false
@@ -211,7 +105,7 @@ func CanonicalPrompt(text string) string {
 	return trimmed
 }
 
-// kieFieldRules 是证件事务字段的补充规则，仅当请求字段命中时才追加到官方
+// kieFieldRules 是证件事务字段的补充规则，仅当请求字段命中时才追加到通用
 // KIE 模板之后，避免污染无关字段的自定义抽取。
 var kieFieldRules = map[string]string{
 	"name":            "仅证件持有人本人全名；排除父母/抚养人（Filiação、Nome do Pai、Nome da Mãe）、社会姓名、签发人。",
@@ -233,41 +127,50 @@ var kieFieldRules = map[string]string{
 	"issue_date":      "签发日期；与出生日期、有效期区分。",
 }
 
-// KIEPrompt 按官方 KIE 模板生成指令（prompts/generic_kie.txt 的 {{fields}}
-// 替换为带引号的字段列表），并对命中的证件事务字段追加补充规则。
-func KIEPrompt(fields []string) string {
+// kieTemplate 按模板族返回通用 KIE 模板；未识别的模板族按 MiniCPM 处理。
+func kieTemplate(family string) string {
+	if strings.EqualFold(strings.TrimSpace(family), PromptFamilyCloud) {
+		return cloudKIEPrompt
+	}
+	return minicpmKIEPrompt
+}
+
+// kieExample 按字段生成输出示例，固定键集与取值形式。
+func kieExample(fields []string) string {
+	parts := make([]string, len(fields))
+	for i, field := range fields {
+		parts[i] = strconv.Quote(field) + `: "<value or ###>"`
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+// KIEPrompt 按模板族的通用 KIE 模板生成指令（{{fields}} 替换为带引号的字段
+// 列表），对命中的证件事务字段追加补充规则；云端模板族另附输出示例。
+func KIEPrompt(fields []string, family string) string {
 	quoted := make([]string, len(fields))
 	rules := make([]string, 0, len(fields))
 	for i, field := range fields {
 		quoted[i] = `"` + field + `"`
-		key := strings.ToLower(strings.TrimSpace(field))
-		if rule, ok := kieFieldRules[key]; ok && rule != "" {
+		if rule, ok := kieFieldRules[strings.ToLower(strings.TrimSpace(field))]; ok && rule != "" {
 			rules = append(rules, "- "+field+"："+rule)
 		}
 	}
-	base := strings.ReplaceAll(genericKIEPrompt, "{{fields}}", strings.Join(quoted, ", "))
+	base := strings.ReplaceAll(kieTemplate(family), "{{fields}}", strings.Join(quoted, ", "))
+	if strings.EqualFold(strings.TrimSpace(family), PromptFamilyCloud) {
+		base += "\n\nExample output: " + kieExample(fields)
+	}
 	if len(rules) == 0 {
 		return base
 	}
 	return base + "\n\n字段规则：\n" + strings.Join(rules, "\n")
 }
 
-// MultiImagePrompt 在多图请求前补充图片角色说明；promptMode=generic 时
-// 跳过版式提示词，仅使用字段清单。
-func MultiImagePrompt(documentType string, fields []string, imageCount int, promptMode string) string {
-	base := ""
-	if !strings.EqualFold(strings.TrimSpace(promptMode), "generic") {
-		if layout, ok := LayoutPrompt(documentType); ok {
-			base = layout
-		}
-	}
-	if base == "" {
-		base = KIEPrompt(fields)
-	}
+// MultiImagePrompt 在多图请求前补充图片角色说明，后接通用 KIE 指令。
+func MultiImagePrompt(fields []string, imageCount int, family string) string {
 	if imageCount <= 0 {
 		imageCount = 1
 	}
-	return multiImageRoles(imageCount) + "\n\n" + base
+	return multiImageRoles(imageCount) + "\n\n" + KIEPrompt(fields, family)
 }
 
 // multiImageRoles 生成多图角色说明：2 张固定为正面/背面，多张按顺序编号。
@@ -288,30 +191,6 @@ func multiImageRoles(imageCount int) string {
 	}
 	return fmt.Sprintf("%d images are provided: %s. Prefer image 1; use later images only for fields missing or unreadable in image 1; do not overwrite values found in image 1.",
 		imageCount, strings.Join(labels, ", "))
-}
-
-// LayoutVersion 返回文档类型/别名对应的版式提示词版本与基础证件类型
-// （br_cin / br_rg / br_cnh）；不属于巴西版式时 ok=false。
-func LayoutVersion(documentType string) (version, base string, ok bool) {
-	key, ok := layoutKey(documentType)
-	if !ok {
-		return "", "", false
-	}
-	base, ok = layoutBase[key]
-	if !ok {
-		return "", "", false
-	}
-	return key, base, true
-}
-
-// DocumentBase 把巴西版式版本/别名归并到基础证件类型；其它类型原样返回
-// （小写去空白）。
-func DocumentBase(documentType string) string {
-	key := strings.ToLower(strings.TrimSpace(documentType))
-	if _, base, ok := LayoutVersion(key); ok {
-		return base
-	}
-	return key
 }
 
 // SplitFields 拆分逗号/分号分隔的字段列表。

@@ -4,9 +4,9 @@
 
 你是本仓库的 Go 后端 / 边缘 AI 工程师，负责维护：
 
-- MiniCPM-OCR 本地推理与 OCR 核心库；
+- 大模型 OCR 核心库与模型服务对接（本地 MiniCPM-OCR、云端供应商）；
 - ONNX 人脸比对、活体、动作挑战；
-- ONNX OCR 协议服务与 UDPay 业务适配层。
+- UDPay 业务适配层。
 
 修改代码前先读 `docs/架构全景图.md` 与相关 `docs/流程/`，不要凭猜测改业务语义。
 
@@ -25,8 +25,8 @@ cmd/face-server   人脸/活体/动作/比对/OCR HTTP API（purego 调 ORT）
 cmd/udpay         UDPay 适配层入口（purego + Postgres）
 cmd/demo          批量 OCR CLI
 internal/core/face     ONNX 人脸核心
-internal/core/ocr      共享版式文本工具（DetectLayout）
-internal/core/ocr/llm  大模型版 OCR（OpenAI Client / 提示词 / 字段解析校验）
+internal/core/ocr/llm  大模型 OCR 核心（ChatModel 端口 / 提示词模板族 / 证件类型别名 / 字段解析校验）
+internal/core/ocr/llm/einodriver  Eino 驱动与供应商档位（local / deepseek / openrouter）
 internal/core/ocr/onnx doc-ori 模型装载与 pipeline 图像工具
 internal/agent/ocragent ADK LLMAgent 封装
 internal/adapter/udpay    UDPay 适配层（Engine 端口 + CoreEngine）
@@ -61,7 +61,7 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 ## 架构规则
 
 - 核心库（`internal/core/face`、`internal/core/ocr/...`）不得引入 HTTP、鉴权、协议格式；
-- 官方提示词、中文别名、文档预设只在 `internal/core/ocr/llm` 维护；
+- 官方提示词、中文别名、证件类型别名、文档预设只在 `internal/core/ocr/llm` 维护；模型服务对接统一经 `llm.ChatModel` 端口，供应商差异只在 `internal/core/ocr/llm/einodriver` 的档位中维护；
 - API 层只做解析/校验/序列化；
 - 新业务接入新建自包含 adapter，通过端口注入核心；**不要为适配器在 face-server 加专用端点**；
 - 适配器（如 `internal/adapter/udpay`）是外部系统防腐层，保持自包含单包，不套 DDD 四层；
@@ -81,7 +81,7 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 ## 测试与验证
 
 - 改核心库：至少跑 `go test ./internal/core/ocr/...`（新增用例覆盖提示词/解析）；
-- 改 OCR 模式/提示词：跑 `go test ./internal/core/ocr/... ./internal/adapter/udpay`；性能对比必须让 llama-server 带 `--no-cache-prompt`；`OCR_IMAGE_MODE`/`OCR_PROMPT_MODE` 未知值应启动失败；
+- 改 OCR 模式/提示词/供应商档位：跑 `go test ./internal/core/ocr/... ./internal/adapter/udpay`；性能对比必须让 llama-server 带 `--no-cache-prompt`；`OCR_IMAGE_MODE`/`OCR_PROVIDER` 未知值、云端档位缺 `OCR_API_KEY` 应启动失败；
 - 改适配层：跑 `go test ./internal/adapter/udpay`，涉及状态/存档时跑集成测试；
 - 改 HTTP：用真实 curl 验证 `/verify`、`/liveness`、`/action`、`/ocr`；
 - 改体验页：用浏览器实测采集流程，不接受只改代码不验证；

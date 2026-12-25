@@ -29,11 +29,10 @@ type verificationPayload struct {
 func (s *Service) VerifyDocument(ctx context.Context, caller *AuthenticatedCaller,
 	userID, documentType string, front []byte, frontContentType string,
 	back []byte, backContentType string) (map[string]any, *APIError) {
-	engineType, businessType, ok := resolveDocumentType(documentType)
+	documentType, ok := resolveDocumentType(documentType)
 	if !ok {
 		return nil, NewError("IDENTITY_INVALID")
 	}
-	documentType = businessType
 	if documentType == "passport" && len(back) > 0 {
 		return nil, NewError("IDENTITY_INVALID")
 	}
@@ -52,7 +51,7 @@ func (s *Service) VerifyDocument(ctx context.Context, caller *AuthenticatedCalle
 	procFront, procFrontType := archivePhoto(front, frontContentType)
 	procBack, procBackType := archivePhoto(back, backContentType)
 
-	extracted, engineErr := s.Engine.ExtractDocument(ctx, engineType, procFront, procFrontType, procBack, procBackType)
+	extracted, engineErr := s.Engine.ExtractDocument(ctx, documentType, procFront, procFrontType, procBack, procBackType)
 	if engineErr != nil {
 		slog.Error("证件核验失败", "err", engineErr, "document_type", documentType, "user_id", userID)
 		return nil, NewError("FACE_DEMO_UNAVAILABLE")

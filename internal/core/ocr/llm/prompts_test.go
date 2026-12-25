@@ -18,10 +18,12 @@ func TestPromptFor(t *testing.T) {
 		{"custom", "name, cpf", "", true},
 		{"custom", "", "Text Recognition:", false},
 		{"br_cin", "", "", true},
+		// 版式别名不再对应独立提示词，按文本识别处理。
+		{"br_cin_2022", "", "Text Recognition:", false},
 		{"unknown", "", "Text Recognition:", false},
 	}
 	for _, tc := range cases {
-		got, isKIE := PromptFor(tc.mode, tc.custom)
+		got, isKIE := PromptFor(tc.mode, tc.custom, PromptFamilyMiniCPM)
 		if isKIE != tc.wantKIE {
 			t.Fatalf("PromptFor(%q,%q) isKIE=%v want %v", tc.mode, tc.custom, isKIE, tc.wantKIE)
 		}
@@ -87,16 +89,20 @@ func TestDocumentPreset(t *testing.T) {
 }
 
 func TestKIEPrompt(t *testing.T) {
-	if !strings.Contains(genericKIEPrompt, "{{fields}}") {
-		t.Fatalf("generic template missing placeholder: %s", genericKIEPrompt)
+	if !strings.Contains(minicpmKIEPrompt, "{{fields}}") || !strings.Contains(cloudKIEPrompt, "{{fields}}") {
+		t.Fatalf("KIE template missing placeholder: %q / %q", minicpmKIEPrompt, cloudKIEPrompt)
 	}
 	// 未命中证件事务字段时必须与官方 KIE 模板完全一致。
 	official := `Extract the "store_name", "amount". Format the output as a JSON object with keys: "store_name", "amount". If an item is not in the image, use "###".`
-	if got := KIEPrompt([]string{"store_name", "amount"}); got != official {
+	if got := KIEPrompt([]string{"store_name", "amount"}, PromptFamilyMiniCPM); got != official {
 		t.Fatalf("KIEPrompt should match official template:\n got=%q\nwant=%q", got, official)
 	}
+	// 未识别的模板族按 MiniCPM 处理。
+	if got := KIEPrompt([]string{"store_name", "amount"}, ""); got != official {
+		t.Fatalf("empty family should match official template: %q", got)
+	}
 
-	got := KIEPrompt([]string{"name", "cpf"})
+	got := KIEPrompt([]string{"name", "cpf"}, PromptFamilyMiniCPM)
 	prefix := `Extract the "name", "cpf". Format the output as a JSON object with keys: "name", "cpf". If an item is not in the image, use "###".`
 	if !strings.HasPrefix(got, prefix) {
 		t.Fatalf("KIEPrompt missing official sentence: %s", got)
@@ -111,7 +117,7 @@ func TestKIEPrompt(t *testing.T) {
 	}
 
 	// 规则按字段动态追加：护照字段不带 name/cpf 规则，只带命中的字段规则。
-	passport := KIEPrompt([]string{"full_name", "passport_number", "expiry_date"})
+	passport := KIEPrompt([]string{"full_name", "passport_number", "expiry_date"}, PromptFamilyMiniCPM)
 	if !strings.HasPrefix(passport, `Extract the "full_name", "passport_number", "expiry_date". Format the output as a JSON object with keys: "full_name", "passport_number", "expiry_date". If an item is not in the image, use "###".`) {
 		t.Fatalf("passport KIE prompt missing official sentence: %s", passport)
 	}
@@ -127,28 +133,46 @@ func TestKIEPrompt(t *testing.T) {
 	}
 }
 
-func TestMultiImagePrompt(t *testing.T) {
-	layout, ok := LayoutPrompt("br_cin")
-	if !ok {
-		t.Fatal("LayoutPrompt(br_cin) missing")
+func TestKIEPromptCloudFamily(t *testing.T) {
+	fields := []string{"name", "cpf"}
+	got := KIEPrompt(fields, PromptFamilyCloud)
+	// 云端模板族：模板正文、输出示例与字段规则齐全，且不残留占位符。
+	if !strings.Contains(got, `"name", "cpf"`) || strings.Contains(got, "{{fields}}") {
+		t.Fatalf("cloud template fields not substituted: %s", got)
 	}
-	got := MultiImagePrompt("br_cin", []string{"name", "cpf"}, 2, "layout")
-	for _, want := range []string{"image 1 = front side", "image 2 = back side"} {
+	if want := `Example output: {"name": "<value or ###>", "cpf": "<value or ###>"}`; !strings.Contains(got, want) {
+		t.Fatalf("cloud prompt missing example %q: %s", want, got)
+	}
+	for _, want := range []string{"字段规则：", "- name：", "- cpf："} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("cloud prompt missing %q: %s", want, got)
+		}
+	}
+	// JSON 字样是 json_object 模式对提示词的要求。
+	if !strings.Contains(strings.ToUpper(got), "JSON") {
+		t.Fatalf("cloud prompt must mention JSON: %s", got)
+	}
+	// 未命中事务字段时不追加规则段。
+	if plain := KIEPrompt([]string{"store_name"}, PromptFamilyCloud); strings.Contains(plain, "字段规则：") {
+		t.Fatalf("cloud prompt should not append rules for non-identity fields: %s", plain)
+	}
+}
+
+func TestMultiImagePrompt(t *testing.T) {
+	got := MultiImagePrompt([]string{"name", "cpf"}, 2, PromptFamilyMiniCPM)
+	for _, want := range []string{"image 1 = front side", "image 2 = back side", "Extract the ", "- cpf："} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("MultiImagePrompt missing %q: %s", want, got)
 		}
 	}
-	if !strings.HasSuffix(got, layout) || !strings.Contains(got, "Extract the ") {
-		t.Fatalf("layout multi prompt should contain official KIE sentence and layout body: %s", got)
+	if !strings.HasPrefix(got, "2 images are provided") {
+		t.Fatalf("multi prompt missing role sentence: %s", got)
 	}
-	generic := MultiImagePrompt("br_cin", []string{"name", "cpf"}, 2, "generic")
-	if !strings.Contains(generic, "image 1 = front side") || strings.Contains(generic, "CIN") || strings.Contains(generic, "版式：") {
-		t.Fatalf("generic multi prompt should be official KIE without layout text: %s", generic)
+	cloud := MultiImagePrompt([]string{"name", "cpf"}, 2, PromptFamilyCloud)
+	if !strings.HasPrefix(cloud, "2 images are provided") || !strings.Contains(cloud, "Example output:") {
+		t.Fatalf("cloud multi prompt should combine roles and cloud KIE prompt: %s", cloud)
 	}
-	if !strings.HasPrefix(generic, "2 images are provided") {
-		t.Fatalf("generic multi prompt missing role sentence: %s", generic)
-	}
-	three := MultiImagePrompt("n/a", []string{"store_name"}, 3, "generic")
+	three := MultiImagePrompt([]string{"store_name"}, 3, PromptFamilyMiniCPM)
 	for _, want := range []string{"3 images are provided", "image 3"} {
 		if !strings.Contains(three, want) {
 			t.Fatalf("3-image prompt missing %q: %s", want, three)
@@ -157,113 +181,48 @@ func TestMultiImagePrompt(t *testing.T) {
 	if strings.Contains(three, "image 4") {
 		t.Fatalf("3-image prompt should not mention image 4: %s", three)
 	}
-	if one := MultiImagePrompt("n/a", []string{"store_name"}, 0, "generic"); !strings.HasPrefix(one, "1 images are provided: image 1 = front side.") {
+	if one := MultiImagePrompt([]string{"store_name"}, 0, PromptFamilyMiniCPM); !strings.HasPrefix(one, "1 images are provided: image 1 = front side.") {
 		t.Fatalf("non-positive imageCount should normalize to 1: %s", one)
 	}
 }
 
-func TestLayoutVersionAndDocumentBase(t *testing.T) {
-	cases := map[string][2]string{
-		"br_cin":                       {"br_cin_2022", "br_cin"},
-		"br_rg":                        {"br_rg_sp_1983", "br_rg"},
-		"br_rg_sp_1983":                {"br_rg_sp_1983", "br_rg"},
-		"br_rg_2018":                   {"br_rg_2018", "br_rg"},
-		"br_rg_legacy":                 {"br_rg_legacy", "br_rg"},
-		"br_rg_legacy_MG":              {"br_rg_legacy", "br_rg"},
-		"br_cnh":                       {"br_cnh_2025", "br_cnh"},
-		"br_cnh_legacy_denatran_infra": {"br_cnh_legacy", "br_cnh"},
+func TestResolveDocumentBaseAndDocumentBase(t *testing.T) {
+	// 版式版本与族级别名全部归并到基础证件类型。
+	cases := map[string]string{
+		"br_cin":                       "br_cin",
+		"br_cin_2022":                  "br_cin",
+		"br_rg":                        "br_rg",
+		"br_rg_sp_1983":                "br_rg",
+		"br_rg_2018":                   "br_rg",
+		"br_rg_legacy":                 "br_rg",
+		"br_rg_legacy_MG":              "br_rg",
+		"br_rg_legacy_state":           "br_rg",
+		"br_cnh":                       "br_cnh",
+		"br_cnh_2025":                  "br_cnh",
+		"br_cnh_legacy":                "br_cnh",
+		"br_cnh_legacy_denatran":       "br_cnh",
+		"br_cnh_legacy_denatran_infra": "br_cnh",
 	}
 	for input, want := range cases {
-		version, base, ok := LayoutVersion(input)
-		if !ok || version != want[0] || base != want[1] {
-			t.Fatalf("LayoutVersion(%q) = %q,%q,%v want %v", input, version, base, ok, want)
+		base, ok := ResolveDocumentBase(input)
+		if !ok || base != want {
+			t.Fatalf("ResolveDocumentBase(%q) = %q,%v want %q", input, base, ok, want)
 		}
-		if got := DocumentBase(input); got != want[1] {
-			t.Fatalf("DocumentBase(%q) = %q want %q", input, got, want[1])
+		if got := DocumentBase(input); got != want {
+			t.Fatalf("DocumentBase(%q) = %q want %q", input, got, want)
 		}
 	}
-	if _, _, ok := LayoutVersion("passport"); ok {
-		t.Fatal("passport should not have layout version")
+	// 非巴西证件只做大小写与空白归一。
+	for _, documentType := range []string{"passport", "national_id", "cn_resident_id"} {
+		if _, ok := ResolveDocumentBase(documentType); ok {
+			t.Fatalf("%s should not resolve to a Brazilian base type", documentType)
+		}
+		if got := DocumentBase(documentType); got != documentType {
+			t.Fatalf("DocumentBase(%s) = %q", documentType, got)
+		}
 	}
-	if got := DocumentBase(" passport "); got != "passport" {
+	if got := DocumentBase(" PASSPORT "); got != "passport" {
 		t.Fatalf("DocumentBase(passport) = %q", got)
-	}
-}
-
-func TestLayoutPrompt(t *testing.T) {
-	// 每个版式一个独立文件；字段集复用基础预设。
-	versions := map[string]string{
-		"br_cin_2022":   "br_cin",
-		"br_rg_sp_1983": "br_rg",
-		"br_rg_2018":    "br_rg",
-		"br_rg_legacy":  "br_rg",
-		"br_cnh_2025":   "br_cnh",
-		"br_cnh_legacy": "br_cnh",
-	}
-	for version, base := range versions {
-		prompt, ok := LayoutPrompt(version)
-		if !ok {
-			t.Fatalf("LayoutPrompt(%q) missing", version)
-		}
-		quotedFields := make([]string, 0, len(PresetFields[base]))
-		for _, field := range PresetFields[base] {
-			quotedFields = append(quotedFields, `"`+field+`"`)
-		}
-		list := strings.Join(quotedFields, ", ")
-		wantPrefix := "Extract the " + list + ". Format the output as a JSON object with keys: " + list + `. If an item is not in the image, use "###".`
-		if !strings.HasPrefix(prompt, wantPrefix) {
-			t.Fatalf("%s layout prompt should start with official KIE sentence:\n got=%q\nwant prefix=%q", version, prompt, wantPrefix)
-		}
-		if !strings.Contains(prompt, "版式：") {
-			t.Fatalf("%s layout prompt missing 版式规则: %s", version, prompt)
-		}
-	}
-	// 旧 API 模式继续工作，并映射到明确版本。
-	for alias, version := range map[string]string{
-		"br_cin": "br_cin_2022",
-		"br_rg":  "br_rg_sp_1983",
-		"br_cnh": "br_cnh_2025",
-	} {
-		want, _ := LayoutPrompt(version)
-		got, ok := LayoutPrompt(alias)
-		if !ok || got != want {
-			t.Fatalf("LayoutPrompt(%q) must equal %q", alias, version)
-		}
-	}
-	// 族级别名与州/子型后缀归并到族级 prompt。
-	for alias, version := range map[string]string{
-		"br_rg_legacy_state":           "br_rg_legacy",
-		"br_rg_legacy_MG":              "br_rg_legacy",
-		"br_cnh_legacy_denatran":       "br_cnh_legacy",
-		"br_cnh_legacy_denatran_infra": "br_cnh_legacy",
-	} {
-		want, _ := LayoutPrompt(version)
-		got, ok := LayoutPrompt(alias)
-		if !ok || got != want {
-			t.Fatalf("LayoutPrompt(%q) must equal %q", alias, version)
-		}
-	}
-	// 没有版式文件的预设继续走通用 KIE 模板。
-	for _, documentType := range []string{"passport", "national_id", "cn_resident_id", "../prompts/br_cin_2022"} {
-		if _, ok := LayoutPrompt(documentType); ok {
-			t.Fatalf("LayoutPrompt(%q) should not exist", documentType)
-		}
-	}
-}
-
-func TestPromptForPresetUsesLayout(t *testing.T) {
-	for _, documentType := range []string{
-		"br_cin", "br_rg", "br_cnh",
-		"br_cin_2022", "br_rg_sp_1983", "br_rg_2018", "br_rg_legacy", "br_cnh_2025", "br_cnh_legacy",
-	} {
-		want, ok := LayoutPrompt(documentType)
-		if !ok {
-			t.Fatalf("LayoutPrompt(%q) missing", documentType)
-		}
-		got, isKIE := PromptFor(documentType, "")
-		if !isKIE || got != want {
-			t.Fatalf("PromptFor(%q) must use layout prompt", documentType)
-		}
 	}
 }
 

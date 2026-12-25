@@ -21,6 +21,7 @@ import (
 	"veriface/internal/core/face"
 	"veriface/internal/core/ocr/direction"
 	"veriface/internal/core/ocr/llm"
+	"veriface/internal/core/ocr/llm/einodriver"
 	ocrengine "veriface/internal/core/ocr/onnx"
 )
 
@@ -32,8 +33,10 @@ type server struct {
 	livenessThreshold float64
 	liveRatio         float64
 	modelVersion      string
-	ocr               *llm.Client
-	orient            *direction.Normalizer
+	ocr               llm.ChatModel
+	// ocrFamily 是 OCR 提示词模板族。
+	ocrFamily string
+	orient    *direction.Normalizer
 }
 
 func main() {
@@ -65,13 +68,25 @@ func main() {
 		defer runner.Close()
 	}
 
+	profile, err := einodriver.Lookup("local")
+	if err != nil {
+		log.Fatalf("load ocr profile: %v", err)
+	}
+	ocrClient, err := einodriver.New(context.Background(), einodriver.Config{
+		Profile: profile, BaseURL: *ocrURL, Model: *ocrModel, Timeout: 3 * time.Minute,
+	})
+	if err != nil {
+		log.Fatalf("create ocr client: %v", err)
+	}
+
 	s := &server{
 		engine:            engine,
 		matchThreshold:    *matchThreshold,
 		livenessThreshold: *livenessThreshold,
 		liveRatio:         *liveRatio,
 		modelVersion:      engine.ModelVersion(),
-		ocr:               llm.New(llm.Config{BaseURL: *ocrURL, Model: *ocrModel, Timeout: 3 * time.Minute}),
+		ocr:               ocrClient,
+		ocrFamily:         profile.PromptFamily,
 		orient:            orient,
 	}
 
@@ -426,7 +441,7 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "text"
 	}
-	prompt, isKIE := llm.PromptFor(mode, r.FormValue("fields"))
+	prompt, isKIE := llm.PromptFor(mode, r.FormValue("fields"), s.ocrFamily)
 
 	raw, err := readUpload(images[0])
 	if err != nil {
@@ -457,7 +472,7 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 			cpf, _ := fields["cpf"].(string)
 			// 旋转 CNH 上 4d CPF 与 5 Nº REGISTRO 常被对调；把 CPF 形状的
 			// register_number 收回到 cpf，避免“图上有 CPF、结果却缺 CPF”。
-			if mode == "br_cnh" || mode == "br_cnh_2025" || mode == "br_cnh_legacy" || mode == "br_cnh_legacy_denatran" || mode == "br_cnh_legacy_denatran_infra" {
+			if mode == "br_cnh" {
 				if reg, ok := fields["register_number"].(string); ok {
 					cpf, reg = llm.RecoverCNHCPF(cpf, reg)
 					fields["register_number"] = reg

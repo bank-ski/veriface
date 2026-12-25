@@ -1,9 +1,10 @@
 // Package udpay 是 UDPay 身份认证适配层（复刻 C# FaceService.Adapter.Udpay，设计稿 0006）：
 // 13 个 /api/v2/identities/* 端点 + face-kyc 双向回调，独立部署、独立 udpay schema；
-// 引擎固定使用项目内的 CoreEngine（进程内 ONNX 人脸 + MiniCPM-OCR）。
+// 引擎固定使用项目内的 CoreEngine（进程内 ONNX 人脸 + 大模型 OCR）。
 package udpay
 
 import (
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -13,14 +14,22 @@ import (
 // Config 是适配层配置（全部来自环境变量，不写入任何凭据字面量）。
 type Config struct {
 	// DefaultAPIKey 是唯一鉴权凭据；DefaultTenantID 是档案加密作用域使用的固定租户 UUID。
-	DefaultAPIKey         string
-	DefaultTenantID       string
-	FaceWebhookKey        string // IDENTITY_FACE_WEBHOOK_API_KEY
-	EncryptionKey         string // ENCRYPTION_KEY
-	FrontendURL           string // FRONTEND_URL
-	FaceModelDir          string // FACE_MODEL_DIR，默认 models/face
-	OCRModelDir           string // OCR_MODEL_DIR，默认 models/ppocr（doc_ori.onnx 方向分类）
-	OCRBaseURL            string // OCR_BASE_URL，默认 http://127.0.0.1:18499/v1
+	DefaultAPIKey   string
+	DefaultTenantID string
+	FaceWebhookKey  string // IDENTITY_FACE_WEBHOOK_API_KEY
+	EncryptionKey   string // ENCRYPTION_KEY
+	FrontendURL     string // FRONTEND_URL
+	FaceModelDir    string // FACE_MODEL_DIR，默认 models/face
+	OCRModelDir     string // OCR_MODEL_DIR，默认 models/ppocr（doc_ori.onnx 方向分类）
+	// OCRProvider 选择模型服务档位（OCR_PROVIDER），空值按 local；档位是否内置由启动校验确认。
+	OCRProvider string
+	// OCRBaseURL / OCRModel / OCRTimeout 覆盖档位默认值（OCR_BASE_URL / OCR_MODEL /
+	// OCR_TIMEOUT_SECONDS），空值或 0 沿用档位。
+	OCRBaseURL string
+	OCRModel   string
+	OCRTimeout time.Duration
+	// OCRAPIKey 是模型服务密钥（OCR_API_KEY）；不要求密钥的档位可为空。
+	OCRAPIKey             string
 	DatabaseURL           string // DATABASE_URL
 	APIKeySecret          string // API_KEY_SECRET：证件号指纹口径
 	EncryptionKeyPrevious string // ENCRYPTION_KEY_PREVIOUS：idswyft 旧主密钥（读取回退）
@@ -47,14 +56,10 @@ type Config struct {
 	// 容器内的 http 回环回调会改写为 host.docker.internal 以到达宿主。
 	InContainer bool
 
-	// OCRImageMode / OCRPromptMode：OCR 图片组织与提示词模式。
-	// OCR_IMAGE_MODE 默认 multi（正反面一次请求），可设 single；
-	// OCR_PROMPT_MODE 默认 generic（仅 name/cpf），可设 layout 使用完整版式字段。
-	OCRImageMode  string
-	OCRPromptMode string
+	// OCRImageMode 控制 OCR 图片组织：multi（默认）正反面一次请求，可设 single。
+	OCRImageMode string
 	// 非空表示配置了未支持的值，启动时拒绝。
-	OCRImageModeInvalid  string
-	OCRPromptModeInvalid string
+	OCRImageModeInvalid string
 
 	// 以下为启动日志展示的生效来源（只有变量名，不含值）。
 	AddrSource        string
@@ -106,7 +111,11 @@ func LoadConfig() Config {
 		FrontendURL:                envStr("FRONTEND_URL", "http://localhost:8080"),
 		FaceModelDir:               envStr("FACE_MODEL_DIR", "models/face"),
 		OCRModelDir:                envStr("OCR_MODEL_DIR", "models/ppocr"),
-		OCRBaseURL:                 envStr("OCR_BASE_URL", "http://127.0.0.1:18499/v1"),
+		OCRProvider:                strings.ToLower(strings.TrimSpace(envStr("OCR_PROVIDER", "local"))),
+		OCRBaseURL:                 strings.TrimSpace(os.Getenv("OCR_BASE_URL")),
+		OCRModel:                   strings.TrimSpace(os.Getenv("OCR_MODEL")),
+		OCRTimeout:                 time.Duration(envInt("OCR_TIMEOUT_SECONDS", 0)) * time.Second,
+		OCRAPIKey:                  os.Getenv("OCR_API_KEY"),
 		DatabaseURL:                os.Getenv("DATABASE_URL"),
 		APIKeySecret:               os.Getenv("API_KEY_SECRET"),
 		EncryptionKeyPrevious:      os.Getenv("ENCRYPTION_KEY_PREVIOUS"),
@@ -136,13 +145,8 @@ func LoadConfig() Config {
 		cfg.OCRImageMode = "multi"
 		cfg.OCRImageModeInvalid = imageModeRaw
 	}
-	promptModeRaw := strings.ToLower(strings.TrimSpace(envStr("OCR_PROMPT_MODE", "generic")))
-	switch promptModeRaw {
-	case "layout", "generic":
-		cfg.OCRPromptMode = promptModeRaw
-	default:
-		cfg.OCRPromptMode = "generic"
-		cfg.OCRPromptModeInvalid = promptModeRaw
+	if deprecated := strings.TrimSpace(os.Getenv("OCR_PROMPT_MODE")); deprecated != "" {
+		slog.Warn("OCR_PROMPT_MODE 已废弃，识别字段固定为证件预设，请移除该变量", "value", deprecated)
 	}
 
 	if cfg.FaceWebhookHost != "" {

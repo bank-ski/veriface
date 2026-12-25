@@ -104,10 +104,7 @@ func main() {
 		}
 
 		if *mode == "kie" || *mode == "both" {
-			prompt := llm.KIEPrompt(fieldsForDocType(docType))
-			if layout, ok := llm.LayoutPrompt(docType); ok {
-				prompt = layout
-			}
+			prompt := llm.KIEPrompt(fieldsForDocType(docType), llm.PromptFamilyMiniCPM)
 			r := client.RecognizeFile(ctx, path, prompt)
 			r.File = rel
 			outcome.KIE = &r

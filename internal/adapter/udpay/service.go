@@ -75,12 +75,11 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 	userID, documentType string, front []byte, frontContentType string,
 	back []byte, backContentType string, verificationID, operationID *uuid.UUID, rawOperationID,
 	includeFieldsHeader string) (map[string]any, *APIError) {
-	engineType, businessType, ok := resolveDocumentType(documentType)
+	submittedType := documentType
+	documentType, ok := resolveDocumentType(documentType)
 	if !ok {
 		return nil, NewError("IDENTITY_INVALID")
 	}
-	submittedType := documentType
-	documentType = businessType
 	includeFields := strings.TrimSpace(includeFieldsHeader) != ""
 	if includeFields {
 		if operationID == nil || strings.TrimSpace(rawOperationID) == "" {
@@ -150,7 +149,7 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		}
 		extracted, verification = loaded, record
 	} else {
-		outcome, engineErr := s.Engine.ExtractDocument(ctx, engineType, storedFront, storedFrontType, storedBack, storedBackType)
+		outcome, engineErr := s.Engine.ExtractDocument(ctx, documentType, storedFront, storedFrontType, storedBack, storedBackType)
 		if engineErr != nil {
 			slog.Error("证件提取失败", "err", engineErr, "document_type", documentType, "user_id", userID)
 			return nil, NewError("FACE_DEMO_UNAVAILABLE")
@@ -360,11 +359,10 @@ func decryptOperationSnapshot(crypto *Crypto, tenantID uuid.UUID, operation *Ide
 // 过期或不可读降级为空字段，由用户手填；请求本身非法同样返回非 2xx。
 func (s *Service) PreviewDocument(ctx context.Context, documentType string,
 	front []byte, frontContentType string, back []byte, backContentType string) (map[string]any, *APIError) {
-	engineType, businessType, ok := resolveDocumentType(documentType)
+	documentType, ok := resolveDocumentType(documentType)
 	if !ok {
 		return nil, NewError("IDENTITY_INVALID")
 	}
-	documentType = businessType
 	if documentType == "passport" && len(back) > 0 {
 		return nil, NewError("IDENTITY_INVALID")
 	}
@@ -381,7 +379,7 @@ func (s *Service) PreviewDocument(ctx context.Context, documentType string,
 	// 预识别与提交核验用的是同一份归档规格的图，保证回填字段与提交时的校验结果一致。
 	front, frontContentType = archivePhoto(front, frontContentType)
 	back, backContentType = archivePhoto(back, backContentType)
-	out, err := s.Engine.ExtractPreview(ctx, engineType, front, frontContentType, back, backContentType)
+	out, err := s.Engine.ExtractPreview(ctx, documentType, front, frontContentType, back, backContentType)
 	if err != nil {
 		slog.Error("证件预识别失败", "err", err, "document_type", documentType)
 		return nil, NewError("FACE_DEMO_UNAVAILABLE")

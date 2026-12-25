@@ -1,53 +1,65 @@
 package udpay
 
 import (
+	"strings"
 	"testing"
 
 	"veriface/internal/core/ocr/llm"
 )
 
-func TestCoreEngineFieldsFor(t *testing.T) {
-	engine := &CoreEngine{PromptMode: "generic"}
-	generic := engine.fieldsFor("br_cin")
-	if len(generic) != 2 || generic[0] != "name" || generic[1] != "cpf" {
-		t.Fatalf("generic fields = %v", generic)
-	}
-	generic[0] = "mutated"
-	if engine.fieldsFor("br_cin")[0] != "name" {
-		t.Fatal("fieldsFor 必须返回副本")
-	}
-
-	// generic 的业务口径固定 name/cpf、document_number=cpf；护照也不例外。
-	passport := engine.fieldsFor("passport")
-	if len(passport) != 2 || passport[0] != "name" || passport[1] != "cpf" {
-		t.Fatalf("generic passport fields = %v，业务口径固定 name/cpf", passport)
-	}
-
-	engine.PromptMode = "layout"
-	layout := engine.fieldsFor("br_cin")
+func TestCoreEngineFieldsForUsesDocumentPreset(t *testing.T) {
+	engine := &CoreEngine{}
+	cin := engine.fieldsFor("br_cin")
 	want := map[string]bool{"name": false, "cpf": false, "birth_date": false, "valid_until": false}
-	for _, field := range layout {
+	for _, field := range cin {
 		if _, ok := want[field]; ok {
 			want[field] = true
 		}
 	}
 	for field, found := range want {
 		if !found {
-			t.Fatalf("layout fields missing %q: %v", field, layout)
+			t.Fatalf("br_cin fields missing %q: %v", field, cin)
+		}
+	}
+	cin[0] = "mutated"
+	if engine.fieldsFor("br_cin")[0] != "name" {
+		t.Fatal("fieldsFor 必须返回副本")
+	}
+
+	// 护照按预设抽取 full_name/passport_number/expiry_date。
+	passport := engine.fieldsFor("passport")
+	if len(passport) != 3 || passport[0] != "full_name" || passport[1] != "passport_number" {
+		t.Fatalf("passport fields = %v", passport)
+	}
+
+	// 版式别名归并到基础证件类型的预设。
+	for _, alias := range []string{"br_rg_2018", "br_rg_legacy_MG", "br_cnh_legacy_denatran", "br_cin_2022"} {
+		base := llm.DocumentBase(alias)
+		if got, wantFields := engine.fieldsFor(alias), engine.fieldsFor(base); strings.Join(got, ",") != strings.Join(wantFields, ",") {
+			t.Fatalf("fieldsFor(%q) = %v, want preset of %q %v", alias, got, base, wantFields)
 		}
 	}
 }
 
-func TestPromptForLayoutAlias(t *testing.T) {
-	engine := &CoreEngine{PromptMode: "layout"}
-	for _, alias := range []string{"br_rg_2018", "br_rg_legacy_MG", "br_cnh_legacy_denatran"} {
-		version, _, ok := llm.LayoutVersion(alias)
-		if !ok {
-			t.Fatalf("LayoutVersion(%q) missing", alias)
-		}
-		want, _ := llm.LayoutPrompt(version)
-		if got := engine.promptFor(alias, llm.DocumentPreset(alias), false); got != want {
-			t.Fatalf("promptFor(%q) should use layout prompt %q", alias, version)
-		}
+func TestCoreEnginePromptFor(t *testing.T) {
+	fields := []string{"name", "cpf"}
+	// 模板族为空时按本地 MiniCPM 模板：官方 KIE 句，不带输出示例。
+	local := (&CoreEngine{}).promptFor(fields, false)
+	if !strings.HasPrefix(local, `Extract the "name", "cpf". Format the output as a JSON object with keys: "name", "cpf".`) {
+		t.Fatalf("local prompt = %q", local)
+	}
+	if strings.Contains(local, "Example output:") {
+		t.Fatalf("local prompt should not append example: %q", local)
+	}
+
+	cloud := (&CoreEngine{PromptFamily: llm.PromptFamilyCloud}).promptFor(fields, false)
+	if !strings.Contains(cloud, "Example output:") || !strings.Contains(cloud, "- cpf：") {
+		t.Fatalf("cloud prompt = %q", cloud)
+	}
+
+	multi := (&CoreEngine{}).promptFor(fields, true)
+	if !strings.HasPrefix(multi, "2 images are provided: image 1 = front side, image 2 = back side.") ||
+		!strings.HasSuffix(multi, local) {
+		t.Fatalf("multi prompt = %q", multi)
 	}
 }

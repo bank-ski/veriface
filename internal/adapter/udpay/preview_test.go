@@ -175,21 +175,42 @@ func TestParseExtraction(t *testing.T) {
 		t.Fatalf("无效 CPF 不应回传: %+v", bad)
 	}
 
-	// 护照 generic 字段：full_name/passport_number/expiry_date。
+	// 护照按预设字段：full_name/passport_number/expiry_date。
 	passport := parseExtraction(`{"full_name":"ANNA MARIA","passport_number":"L898902C3","expiry_date":"2012-04-15"}`,
 		false, "passport")
 	if passport.fullName != "ANNA MARIA" || passport.docNumber != "L898902C3" || !passport.isExpired {
 		t.Fatalf("unexpected passport extraction: %+v", passport)
 	}
 
-	// 巴西版式别名按基础证件类型映射号码字段。
-	rgAlias := parseExtraction(`{"name":"MARIA","rg_number":"12.345.678-9"}`, false, "br_rg_2018")
-	if rgAlias.docNumber != "12.345.678-9" {
-		t.Fatalf("br_rg_2018 应取 rg_number: %+v", rgAlias)
+	// 巴西证件号统一取校验位有效的 CPF：RG / CNH 不取各自的登记号。
+	rg := parseExtraction(`{"name":"MARIA","rg_number":"12.345.678-9","cpf":"529.982.247-25"}`, false, "br_rg_2018")
+	if rg.docNumber != "52998224725" || rg.cpf != "52998224725" {
+		t.Fatalf("br_rg_2018 证件号应取 CPF: %+v", rg)
 	}
-	cnhAlias := parseExtraction(`{"name":"MARIA","register_number":"12345678901"}`, false, "br_cnh_legacy_denatran")
-	if cnhAlias.docNumber != "12345678901" {
-		t.Fatalf("br_cnh_legacy_denatran 应取 register_number: %+v", cnhAlias)
+	cnh := parseExtraction(`{"name":"MARIA","register_number":"12345678901","cpf":"529.982.247-25"}`,
+		false, "br_cnh_legacy_denatran")
+	if cnh.docNumber != "52998224725" || cnh.cpf != "52998224725" {
+		t.Fatalf("br_cnh_legacy_denatran 证件号应取 CPF: %+v", cnh)
+	}
+	rgOnly := parseExtraction(`{"name":"MARIA","rg_number":"12.345.678-9"}`, false, "br_rg")
+	if rgOnly.docNumber != "" || rgOnly.cpf != "" {
+		t.Fatalf("无 CPF 时证件号应留空: %+v", rgOnly)
+	}
+	// 旋转 CNH 把 CPF 放进 register_number 时按形状与校验位恢复。
+	rotated := parseExtraction(`{"name":"MARIA","register_number":"529.982.247-25"}`, false, "br_cnh")
+	if rotated.cpf != "52998224725" || rotated.docNumber != "52998224725" {
+		t.Fatalf("旋转 CNH 应恢复 CPF: %+v", rotated)
+	}
+
+	// 非巴西证件取 document_number；有效期已过时标记过期。
+	other := parseExtraction(`{"name":"MARIA","document_number":"AB123456","expiry_date":"20/06/2020"}`,
+		false, "national_id")
+	if other.docNumber != "AB123456" || !other.isExpired {
+		t.Fatalf("unexpected national_id extraction: %+v", other)
+	}
+	expired := parseExtraction(`{"name":"MARIA","cpf":"529.982.247-25","valid_until":"20/06/2020"}`, false, "br_cin")
+	if !expired.isExpired || expired.docNumber != "52998224725" {
+		t.Fatalf("过期巴西证件应标记过期: %+v", expired)
 	}
 
 	// 非法 JSON 按不可读处理。
@@ -245,24 +266,24 @@ func (e *countingEngine) ExtractFaceEmbedding(context.Context, []byte) ([]float3
 }
 
 func TestResolveDocumentTypeAliases(t *testing.T) {
-	cases := map[string][2]string{
-		"passport":               {"passport", "passport"},
-		"br_rg":                  {"br_rg", "br_rg"},
-		"br_rg_2018":             {"br_rg_2018", "br_rg"},
-		"br_rg_legacy":           {"br_rg_legacy", "br_rg"},
-		"br_rg_legacy_MG":        {"br_rg_legacy", "br_rg"},
-		"br_cnh_2025":            {"br_cnh_2025", "br_cnh"},
-		"br_cnh_legacy":          {"br_cnh_legacy", "br_cnh"},
-		"br_cnh_legacy_denatran": {"br_cnh_legacy", "br_cnh"},
-		"br_cin_2022":            {"br_cin_2022", "br_cin"},
+	// 版式版本与族级别名归并到基础证件类型。
+	cases := map[string]string{
+		"passport":               "passport",
+		"br_rg":                  "br_rg",
+		"br_rg_2018":             "br_rg",
+		"br_rg_legacy":           "br_rg",
+		"br_rg_legacy_MG":        "br_rg",
+		"br_cnh_2025":            "br_cnh",
+		"br_cnh_legacy":          "br_cnh",
+		"br_cnh_legacy_denatran": "br_cnh",
+		"br_cin_2022":            "br_cin",
 	}
 	for raw, want := range cases {
-		engineType, businessType, ok := resolveDocumentType(raw)
-		if !ok || engineType != want[0] || businessType != want[1] {
-			t.Fatalf("resolveDocumentType(%q) = %q,%q,%v want %v", raw, engineType, businessType, ok, want)
+		if got, ok := resolveDocumentType(raw); !ok || got != want {
+			t.Fatalf("resolveDocumentType(%q) = %q,%v want %q", raw, got, ok, want)
 		}
 	}
-	if _, _, ok := resolveDocumentType("unknown"); ok {
+	if _, ok := resolveDocumentType("unknown"); ok {
 		t.Fatal("未知类型不应解析成功")
 	}
 }
@@ -276,8 +297,8 @@ func TestPreviewAndVerifyAcceptLayoutAliases(t *testing.T) {
 	if _, apiErr := service.PreviewDocument(context.Background(), "br_rg_2018", front, "image/png", back, "image/png"); apiErr != nil {
 		t.Fatalf("br_rg_2018 预识别失败: %v", apiErr)
 	}
-	if engine.lastPreviewType != "br_rg_2018" {
-		t.Fatalf("引擎应收到版式类型 br_rg_2018，实际 %q", engine.lastPreviewType)
+	if engine.lastPreviewType != "br_rg" {
+		t.Fatalf("引擎应收到基础类型 br_rg，实际 %q", engine.lastPreviewType)
 	}
 
 	// br_cnh_legacy 归并到 br_cnh，允许缺背面。
@@ -286,18 +307,18 @@ func TestPreviewAndVerifyAcceptLayoutAliases(t *testing.T) {
 	if _, apiErr := service.PreviewDocument(context.Background(), "br_cnh_legacy", front, "image/png", nil, ""); apiErr != nil {
 		t.Fatalf("br_cnh_legacy 缺背面应允许: %v", apiErr)
 	}
-	if engine.lastPreviewType != "br_cnh_legacy" {
-		t.Fatalf("引擎应收到版式类型 br_cnh_legacy，实际 %q", engine.lastPreviewType)
+	if engine.lastPreviewType != "br_cnh" {
+		t.Fatalf("引擎应收到基础类型 br_cnh，实际 %q", engine.lastPreviewType)
 	}
 
-	// 核验入口同样把版式别名传给引擎；字段不可读时在查库前返回。
+	// 核验入口同样把归并后的基础类型传给引擎；字段不可读时在查库前返回。
 	engine = &countingEngine{extracted: &DocumentExtractionOutcome{Success: false, ErrorCode: "IDENTITY_DOCUMENT_FIELDS_UNREADABLE"}}
 	service.Engine = engine
 	if _, apiErr := service.VerifyDocument(context.Background(), &AuthenticatedCaller{}, "user-1",
 		"br_cnh_legacy_denatran", front, "image/png", nil, ""); apiErr == nil || apiErr.Code != "IDENTITY_DOCUMENT_FIELDS_UNREADABLE" {
 		t.Fatalf("核验别名应调用引擎并返回字段错误: %v", apiErr)
 	}
-	if engine.lastDocumentType != "br_cnh_legacy" {
-		t.Fatalf("引擎应收到版式类型 br_cnh_legacy，实际 %q", engine.lastDocumentType)
+	if engine.lastDocumentType != "br_cnh" {
+		t.Fatalf("引擎应收到基础类型 br_cnh，实际 %q", engine.lastDocumentType)
 	}
 }

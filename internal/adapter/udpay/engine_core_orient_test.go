@@ -15,6 +15,7 @@ import (
 
 	"veriface/internal/core/ocr/direction"
 	"veriface/internal/core/ocr/llm"
+	"veriface/internal/core/ocr/llm/einodriver"
 )
 
 // docOriRunner 固定返回指定修正角的 doc-ori 模型输出（模型类别 = 图像当前
@@ -89,15 +90,28 @@ func captureOCRSizes(t *testing.T) (*httptest.Server, *[]image.Point) {
 	return server, &sizes
 }
 
+// localOCRDriver 返回指向给定地址的本地档位驱动，供桩 OCR 服务测试使用。
+func localOCRDriver(t *testing.T, baseURL string) llm.ChatModel {
+	t.Helper()
+	profile, err := einodriver.Lookup("local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver, err := einodriver.New(context.Background(), einodriver.Config{Profile: profile, BaseURL: baseURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return driver
+}
+
 func TestCoreEngineNormalizesOrientationBeforeOCR(t *testing.T) {
 	server, sizes := captureOCRSizes(t)
 	defer server.Close()
 
 	engine := &CoreEngine{
-		OCR:        llm.New(llm.Config{BaseURL: server.URL}),
-		Orient:     direction.New(docOriRunner{output: []float32{0, 0, 0, 1}}),
-		ImageMode:  "single",
-		PromptMode: "generic",
+		OCR:       localOCRDriver(t, server.URL),
+		Orient:    direction.New(docOriRunner{output: []float32{0, 0, 0, 1}}),
+		ImageMode: "single",
 	}
 	front := orientationTestPNG(t, 96, 48)
 	if _, err := engine.ExtractPreview(context.Background(), "br_cin", front, "image/png", nil, ""); err != nil {
@@ -124,9 +138,8 @@ func TestCoreEngineWithoutOrientationModelKeepsOriginal(t *testing.T) {
 	defer server.Close()
 
 	engine := &CoreEngine{
-		OCR:        llm.New(llm.Config{BaseURL: server.URL}),
-		ImageMode:  "single",
-		PromptMode: "generic",
+		OCR:       localOCRDriver(t, server.URL),
+		ImageMode: "single",
 	}
 	front := orientationTestPNG(t, 96, 48)
 	if _, err := engine.ExtractPreview(context.Background(), "br_cin", front, "image/png", nil, ""); err != nil {

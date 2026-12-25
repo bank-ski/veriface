@@ -18,9 +18,9 @@ import (
 // 不变；降到 1024 会掉字段，因此不继续下调。
 const DefaultImageMaxSide = 1280
 
-// prepareImage 把长边超过 maxSide 的图片等比缩小并重新编码为 JPEG；未超限
+// PrepareImage 把长边超过 maxSide 的图片等比缩小并重新编码为 JPEG；未超限
 // 或解码/编码失败时原样返回（不重编码）。
-func prepareImage(raw []byte, maxSide int) []byte {
+func PrepareImage(raw []byte, maxSide int) []byte {
 	if maxSide <= 0 || len(raw) == 0 {
 		return raw
 	}

@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"veriface/internal/core/ocr/llm"
 )
 
 // TestOCRImageModeCompare 用 testdata 中的 CIN/RG/CNH 样本对比单图与多图
@@ -25,10 +23,7 @@ func TestOCRImageModeCompare(t *testing.T) {
 	if baseURL == "" {
 		baseURL = "http://127.0.0.1:18499/v1"
 	}
-	promptMode := strings.TrimSpace(os.Getenv("OCR_PROMPT_MODE"))
-	if promptMode == "" {
-		promptMode = "generic"
-	}
+	ocr := localOCRDriver(t, baseURL)
 	filter := strings.TrimSpace(os.Getenv("UDPAY_OCR_BENCH_FILTER"))
 	root := filepath.Join("..", "..", "..", "testdata", "巴西证件")
 	types := []struct {
@@ -100,9 +95,8 @@ func TestOCRImageModeCompare(t *testing.T) {
 			}
 			for _, mode := range modes {
 				engine := &CoreEngine{
-					OCR:        llm.New(llm.Config{BaseURL: baseURL}),
-					ImageMode:  mode,
-					PromptMode: promptMode,
+					OCR:       ocr,
+					ImageMode: mode,
 				}
 				start := time.Now()
 				out, err := engine.ExtractPreview(context.Background(), tm.docType,
