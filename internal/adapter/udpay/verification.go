@@ -1,6 +1,7 @@
 package udpay
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,7 +40,7 @@ func (s *Service) VerifyDocument(ctx context.Context, caller *AuthenticatedCalle
 	if len(back) == 0 && !backOptionalDocumentTypes[documentType] {
 		return nil, NewError("IDENTITY_DOCUMENT_BACK_REQUIRED")
 	}
-	if sameSourceSides(front, back) {
+	if len(back) > 0 && bytes.Equal(front, back) {
 		if documentType != "br_cnh" {
 			return nil, NewError("IDENTITY_DOCUMENT_DUPLICATE_SIDES")
 		}

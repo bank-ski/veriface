@@ -12,7 +12,7 @@
 | 角色 | 说明 |
 | --- | --- |
 | 调用方 | 浏览器工作台（`web/index.html`）、`face-server`、`cmd/demo`、`udpay CoreEngine` |
-| 核心库 | `internal/core/ocr/llm`：提示词管理、单/多图 Chat 与 ChatJSON、JSON 解析、CPF/RG 校验；`internal/core/ocr/direction`：方向归一；`internal/core/ocr/fraud`：双图同源检测 |
+| 核心库 | `internal/core/ocr/llm`：提示词管理、单/多图 Chat 与 ChatJSON、JSON 解析、CPF/RG 校验；`internal/core/ocr/direction`：方向归一；`internal/core/ocr/fraud`：双图同源检测（库与离线评测，主链路未接入） |
 | OCR 后端 | `llama-server`（`:18499`），加载 `MiniCPM-OCR-1_0-Q4_K_M.gguf` + `mmproj-model-f16-4x.gguf` |
 
 前置：`llama-server` 健康（`GET /health` 返回 200）且已加载主权重与 `mmproj`。
@@ -55,9 +55,7 @@ flowchart TD
     D --> G["解析 JSON + RecoverCNHCPF + CPF/RG 校验"]
     G --> H["返回 text / fields / cpf_valid / rotation_degrees"]
 
-    B -->|udpay Service| FRA["正反面同源校验（原始上传图，归档前）"]
-    FRA -->|exact/review 命中| ORR["422 IDENTITY_DOCUMENT_DUPLICATE_SIDES（不调用引擎/大模型）"]
-    FRA -->|通过| ORI["CoreEngine：doc-ori 方向归一（双面同向先验）"]
+    B -->|udpay Service| ORI["CoreEngine：doc-ori 方向归一（双面同向先验）"]
     ORI --> I{"OCR_PROMPT_MODE"}
     I -->|generic| J["fields = name, cpf"]
     I -->|layout| K["fields = DocumentPreset(document_type)"]
@@ -110,26 +108,21 @@ sequenceDiagram
     participant O as internal/core/ocr/llm
     participant L as llama-server
 
-    U->>U: 正反面同源校验（原始上传图，归档重编码前）
-    alt exact/review 命中
-        U-->>U: 422 IDENTITY_DOCUMENT_DUPLICATE_SIDES（不调用引擎/大模型）
-    else 通过
-        U->>E: ExtractDocument / ExtractPreview(归档图 front/back)
-        E->>O: direction.Normalizer.NormalizePair（doc-ori，跨面同向先验）
-        O-->>E: 归一后的 front / back
-        E->>O: MultiImagePrompt / ChatJSON([front, back], 1024, fields)
-        O->>L: POST /v1/chat/completions（多 image_url + text + json_schema）
-        L-->>O: choices[0].message.content + finish_reason
-        O-->>E: Result
-        E->>E: parseExtraction（截断丢弃 + CPF 校验 + 字段映射）
-        E-->>U: FullName / DocumentNumber / CPF / IsExpired
-    end
+    U->>E: ExtractDocument / ExtractPreview(归档图 front/back)
+    E->>O: direction.Normalizer.NormalizePair（doc-ori，跨面同向先验）
+    O-->>E: 归一后的 front / back
+    E->>O: MultiImagePrompt / ChatJSON([front, back], 1024, fields)
+    O->>L: POST /v1/chat/completions（多 image_url + text + json_schema）
+    L-->>O: choices[0].message.content + finish_reason
+    O-->>E: Result
+    E->>E: parseExtraction（截断丢弃 + CPF 校验 + 字段映射）
+    E-->>U: FullName / DocumentNumber / CPF / IsExpired
 ```
 
 ## 请求约定
 
 - 方向归一：大模型识别前由专用文档方向分类模型 doc-ori（`PP-LCNet_x1_0_doc_ori`，置信 ≥0.60）判向并旋转（正向不重编码）；低置信或模型缺失时按 0° 原图继续，不做 90°/270° 试读打分；
-- 同源检测：`udpay` 在同一请求带正反面时，归档重编码前用 `fraud.CompareSameSource` 比较原始上传的 `front`/`back`（纯 Go SIFT + RANSAC + 重合率/细节块）；命中 `exact`/`review` 立即返回 422 `IDENTITY_DOCUMENT_DUPLICATE_SIDES`，不调用引擎/大模型；`weak`/`none` 放行；`br_cnh` 同源时忽略背面；单图入口（`face-server /ocr`、护照）不做同源比对；
+- 正反面校验：`udpay` 主链路不调用同源检测，仅对 `front`/`back` 字节完全相同做拦截（见 [04-UDPay身份适配（v1）](04-UDPay身份适配-v1.md)）；
 - 图片预处理：长边超过 1280 的图片在 `llm.Client` 内等比缩小并重编码为 JPEG（质量 100）；实测 2304×1728 双图请求 token 5613→4123、耗时约 8.2s→5.9s（约 -28%），Gold 集 32/37 不变；1024 长边会掉字段（29/37），不再下调；
 - 图片载荷：`data:<mime>;base64,...`，多图按顺序排列，提示词置于图片之后；
 - 生成参数：`temperature=0`；`udpay` 使用 `max_tokens=1024` + `response_format=json_schema`（全 string 字段、`required` 覆盖全部键、`additionalProperties=false`），`face-server` 默认 `4096`，`cmd/demo` 默认 `2048`；
@@ -156,7 +149,7 @@ sequenceDiagram
 | 提示词、别名、预设、多图指令 | `internal/core/ocr/llm/prompts.go`、`internal/core/ocr/llm/prompts/*.txt` |
 | OpenAI 兼容请求与 `json_schema` | `internal/core/ocr/llm/client.go` |
 | JSON 解析、CPF/RG 校验与 CNH CPF 恢复 | `internal/core/ocr/llm/fields.go` |
-| 同源检测（双图比对） | `internal/core/ocr/fraud/samesource.go`、`internal/adapter/udpay/service.go`、`docs/功能/09-防伪检测.md` |
+| 同源检测（双图比对，离线库） | `internal/core/ocr/fraud/samesource.go`、`docs/功能/09-防伪检测.md` |
 | 版式文本检测 | `internal/core/ocr/layout.go` |
 | `face-server` `/ocr` 处理与归一 | `cmd/face-server/main.go`（`handleOCR`、`recognizeOriented`） |
 | `udpay` OCR 编排与默认值 | `internal/adapter/udpay/engine_core.go`、`internal/adapter/udpay/config.go`、`cmd/udpay/main.go` |
@@ -167,6 +160,6 @@ sequenceDiagram
 - `generic` 固定请求 `name`/`cpf`，不抽取有效期与其他版式字段；护照号/有效期需切换 `OCR_PROMPT_MODE=layout`；
 - `multi` 模式固定合并正反面，单次输入 token 更多，CPU 推理耗时高；
 - 方向归一依赖 `doc_ori.onnx`（`-ocr-models` / `OCR_MODEL_DIR`，默认 `models/ppocr`）：模型缺失、解码失败或置信 <0.60 时按 0° 原图继续（fail closed）；
-- 同一请求内正反面同源命中 `exact`/`review` 即 422 `IDENTITY_DOCUMENT_DUPLICATE_SIDES` 并中断（不调用引擎/大模型）；单图入口不做同源比对；同源检测在归档重编码前对原始上传图执行；
+- 同源检测仅保留在 `internal/core/ocr/fraud` 供库与离线评测使用，`udpay` 主链路不做同源检测；
 - 提示词对齐：五个任务指令与官方 Recognition guide 一致；通用 KIE 使用官方英文模板，证件事务字段规则按请求字段动态追加（未命中字段的提示词与官方模板逐字一致）；巴西版式提示词为项目扩展，调整后须用真实分层样本回归；`face-server /ocr` 的文本/表格等模式按官方单区域指令处理整图，整页解析官方推荐先做布局裁剪；
 - 1.3B 模型在低质量、反光或分布外版式上仍可能发生相邻字段错填。

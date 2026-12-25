@@ -34,7 +34,7 @@ flowchart TD
     A["POST /documents<br/>X-API-Key + user_id + document_type + front(/back)"] --> B["静态鉴权 + 参数/图片校验"]
     B --> C{"带 X-Identity-Operation-ID 且命中快照?"}
     C -->|是| D["校验 user_id 并返回幂等快照"]
-    C -->|否| E{"正反面同源?"}
+    C -->|否| E{"正反面字节相同?"}
     E -->|是且非 br_cnh| F["422 IDENTITY_DOCUMENT_DUPLICATE_SIDES"]
     E -->|否 或 br_cnh 忽略 back| G{"带 X-Identity-Verification-ID?"}
     G -->|是| H["校验并加载 10 分钟票据（免推理）"]
@@ -51,7 +51,7 @@ flowchart TD
 
 校验规则：
 
-- 正反面同源：`front`/`back` 字节相同或经 `fraud.CompareSameSource` 判为 `exact`/`review`（同一底图 PS/裁剪/缩放/重压缩），非 `br_cnh` 返回 `422 IDENTITY_DOCUMENT_DUPLICATE_SIDES`，`br_cnh` 忽略背面；`weak`/`none` 放行；检测异常记日志按不同源继续；
+- 正反面字节相同：`front`/`back` 字节完全相同时，非 `br_cnh` 返回 `422 IDENTITY_DOCUMENT_DUPLICATE_SIDES`，`br_cnh` 忽略背面；主链路不做同源检测，字节不同的同源变体（PS/裁剪/缩放）正常进入识别流程；
 - 支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；`passport` 与 `br_cnh` 允许仅传正面，其余类型缺背面返回 `400 IDENTITY_DOCUMENT_BACK_REQUIRED`；
 - 人像强校验：无人像返回 `422 IDENTITY_DOCUMENT_NO_FACE`（护照返回 `IDENTITY_PASSPORT_INVALID`）；
 - 号码规则：`passport` 与 `national_id` 允许未识别到证件号（跳过查重，指纹写 `NULL`）；其余类型缺失/非法返回 `422 IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID`；
@@ -67,22 +67,21 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["POST /documents/preview<br/>X-API-Key + document_type + front(/back)"] --> B["鉴权 + 类型/正反面校验"]
-    B --> C{"正反面同源?"}
-    C -->|字节相同且非 br_cnh| D["200 返回空字段"]
-    C -->|同源命中且非 br_cnh| D2["422 IDENTITY_DOCUMENT_DUPLICATE_SIDES"]
+    B --> C{"正反面字节相同?"}
+    C -->|是且非 br_cnh| D["200 返回空字段"]
     C -->|否 或 br_cnh 忽略 back| E["CoreEngine.ExtractPreview（仅 OCR，不校验人像）"]
     E --> F{"过期或截断?"}
     F -->|是| D
     F -->|否| G["200 返回 {full_name, document_number, cpf}"]
 ```
 
-要点：不传 `user_id`，不写档案与历史；忽略请求中的 `issuing_country`；`cpf` 仅在巴西证件通过 mod-11 校验时非空；仅请求参数非法、正反面同源（PS/裁剪/缩放）或引擎不可用返回非 200。
+要点：不传 `user_id`，不写档案与历史；忽略请求中的 `issuing_country`；`cpf` 仅在巴西证件通过 mod-11 校验时非空；仅请求参数非法或引擎不可用返回非 200。
 
 ## 只读核验与票据复用
 
 ```mermaid
 flowchart TD
-    A["POST /documents/verify<br/>X-API-Key + user_id + document_type + front(/back)"] --> B["参数/正反面/同源校验"]
+    A["POST /documents/verify<br/>X-API-Key + user_id + document_type + front(/back)"] --> B["参数/正反面/字节相同校验"]
     B --> C["CoreEngine.ExtractDocument（OCR + 人像）"]
     C --> D["强校验人像 + 姓名 + 有效期 + 号码"]
     D -->|失败| E["422 打回"]
@@ -211,7 +210,7 @@ flowchart LR
 | 会话已完成 / 处理中 | `IDENTITY_SESSION_USED` / `FACE_EMBED_BUSY` | 409 |
 | 核验票据已过期 | `IDENTITY_VERIFICATION_EXPIRED` | 410 |
 | 档案并发变化或条件删除不匹配 | `IDENTITY_CHANGED` | 412 |
-| 正反面同图/同源（PS） | `IDENTITY_DOCUMENT_DUPLICATE_SIDES` | 422 |
+| 正反面字节相同 | `IDENTITY_DOCUMENT_DUPLICATE_SIDES` | 422 |
 | 证件无人像 / 护照无效 | `IDENTITY_DOCUMENT_NO_FACE` / `IDENTITY_PASSPORT_INVALID` | 422 |
 | 证件 / 护照已过期 | `IDENTITY_DOCUMENT_EXPIRED` / `IDENTITY_PASSPORT_EXPIRED` | 422 |
 | 号码缺失 / 非法 / 字段不可读 | `IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID` / `IDENTITY_DOCUMENT_FIELDS_UNREADABLE` | 422 |
@@ -228,7 +227,7 @@ flowchart LR
 | --- | --- |
 | 路由、限流与 CORS | `internal/adapter/udpay/server.go` |
 | 静态鉴权 | `internal/adapter/udpay/auth.go` |
-| 建档、预识别、会话与查询 | `internal/adapter/udpay/service.go`（含正反面同源校验 `sameSourceSides`） |
+| 建档、预识别、会话与查询 | `internal/adapter/udpay/service.go` |
 | 证件图归档规格（重编码与大图缩小） | `internal/core/face/archive.go` |
 | 只读核验与票据复用 | `internal/adapter/udpay/verification.go` |
 | 抓拍认证、回调投递与删除 | `internal/adapter/udpay/capture.go`、`webhook.go` |

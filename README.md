@@ -176,7 +176,7 @@ internal/
     llm/           大模型版 OCR（Client / 提示词 / 解析校验）
     onnx/          doc-ori 模型装载与 pipeline 图像工具
     direction/     doc-ori 方向归一
-    fraud/         同源检测（同一请求多图比对）
+    fraud/         同源检测（库与离线评测，主链路未接入）
   agent/ocragent/  ADK LLMAgent 封装
   adapter/udpay/   UDPay 自包含适配层（Engine 端口 + CoreEngine）
 third_party/       ONNX Runtime Go 绑定（purego,无 CGO;OrtApi 契约测试守护 ABI 序号）

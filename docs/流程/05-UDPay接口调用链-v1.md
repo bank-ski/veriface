@@ -25,9 +25,8 @@ flowchart TD
     A["业务后端"] --> B["udpay POST /api/v2/identities/documents/preview"]
     B --> C["X-API-Key 鉴权 + 类型/正反面校验"]
     C --> D["Service.PreviewDocument"]
-    D --> E{"正反面同源?"}
-    E -->|字节相同且非 br_cnh| F["200 空字段"]
-    E -->|同源命中且非 br_cnh| FR["422 IDENTITY_DOCUMENT_DUPLICATE_SIDES（不调用引擎/大模型）"]
+    D --> E{"正反面字节相同?"}
+    E -->|是且非 br_cnh| F["200 空字段"]
     E -->|否 或 br_cnh 忽略 back| G["CoreEngine.ExtractPreview"]
     G --> G1["doc-ori 方向归一"]
     G1 --> H{"OCR_IMAGE_MODE=multi 且有背面?"}
@@ -47,8 +46,6 @@ sequenceDiagram
     participant L as llama-server
 
     C->>U: POST /api/v2/identities/documents/preview（multipart + X-API-Key）
-    U->>U: 正反面同源校验（原始上传图，归档重编码前）
-    Note over U: 命中 exact/review 返回 422 IDENTITY_DOCUMENT_DUPLICATE_SIDES，不调用引擎/大模型
     U->>E: ExtractPreview(document_type, 归档图 front/back)
     E->>E: doc-ori 方向归一
     E->>L: POST /v1/chat/completions（json_schema）
@@ -57,14 +54,14 @@ sequenceDiagram
     U-->>C: 200 {full_name, document_number, cpf}
 ```
 
-关键异常：缺/错 Key `401`；类型或缺少必填背面 `400`；正反面同源（PS/裁剪/缩放）`422 IDENTITY_DOCUMENT_DUPLICATE_SIDES`（立即中断，不调用引擎/大模型）；OCR 不可用 `503 FACE_DEMO_UNAVAILABLE`；过期/字节相同/截断降级 `200` 空字段。
+关键异常：缺/错 Key `401`；类型或缺少必填背面 `400`；OCR 不可用 `503 FACE_DEMO_UNAVAILABLE`；过期/字节相同/截断降级 `200` 空字段。
 
 ## 2. 只读核验与票据签发（POST /documents/verify）
 
 ```mermaid
 flowchart TD
     A["业务后端"] --> B["udpay POST /api/v2/identities/documents/verify"]
-    B --> C["X-API-Key 鉴权 + 参数/正反面/同源校验"]
+    B --> C["X-API-Key 鉴权 + 参数/正反面/字节相同校验"]
     C --> D["CoreEngine.ExtractDocument（OCR + ONNX 人像）"]
     D --> E["强校验：人像 + 姓名 + 未过期 + 号码"]
     E -->|失败| F["422"]
@@ -130,7 +127,7 @@ sequenceDiagram
     U-->>C: 201 profile（含 profile_revision）
 ```
 
-关键异常：HMAC 校验失败 `403`；指纹重复/用户已绑/票据无效 `409`；票据过期 `410`；并发版本冲突 `412`；过期/同源/无人像/号码非法 `422`；引擎或数据库不可用 `503`。
+关键异常：HMAC 校验失败 `403`；指纹重复/用户已绑/票据无效 `409`；票据过期 `410`；并发版本冲突 `412`；过期/字节相同/无人像/号码非法 `422`；引擎或数据库不可用 `503`。
 
 ## 4. 会话创建与查询
 

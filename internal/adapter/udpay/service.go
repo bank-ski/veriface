@@ -13,7 +13,6 @@ import (
 	"gorm.io/gorm"
 
 	"veriface/internal/core/face"
-	"veriface/internal/core/ocr/fraud"
 )
 
 // archivePhoto 把上传的证件图换成归档规格：长边超 1280 缩到 1280、JPEG 质量 90（见 face.ArchiveJPEG）。
@@ -39,24 +38,6 @@ type Service struct {
 	Webhook  *WebhookClient
 	Config   Config
 	Profiles *LegacyProfiles
-}
-
-// sameSourceSides 判断同一请求内的正反面是否同一张底图：先比字节，再走
-// fraud.CompareSameSource（SIFT + 重合率/细节块），命中 exact/review 视为同源。
-// 检测异常（图片解不开等）只记日志按不同源继续，由后续 OCR/引擎处理。
-func sameSourceSides(front, back []byte) bool {
-	if len(front) == 0 || len(back) == 0 {
-		return false
-	}
-	if bytes.Equal(front, back) {
-		return true
-	}
-	result, err := fraud.CompareSameSource(front, back, fraud.DefaultSameSourceOptions())
-	if err != nil {
-		slog.Warn("正反面同源检测失败，按不同源继续", "err", err)
-		return false
-	}
-	return result.Rejected()
 }
 
 // DocumentFields 复刻 C# DocumentFieldsDto，并补 CPay 需求的卡面 CPF。
@@ -145,10 +126,9 @@ func (s *Service) SaveDocument(ctx context.Context, caller *AuthenticatedCaller,
 		}
 	}
 
-	// 正反面同一张底图（字节相同或同源 PS）：idswyft 对 br_cnh 保留兼容
-	// （老客户端会把正面传两次），其余类型一律 422；CPay 以 _DUPLICATE_SIDES
-	// 后缀映射为“证件异常”。
-	if sameSourceSides(front, back) {
+	// 正反面同一张图：idswyft 对 br_cnh 保留兼容（老客户端会把正面传两次），
+	// 其余类型一律 422；CPay 以 _DUPLICATE_SIDES 后缀映射为“证件异常”。
+	if len(back) > 0 && bytes.Equal(front, back) {
 		if documentType == "br_cnh" {
 			back, backContentType = nil, ""
 		} else {
@@ -377,8 +357,7 @@ func decryptOperationSnapshot(crypto *Crypto, tenantID uuid.UUID, operation *Ide
 }
 
 // PreviewDocument 是仅识别不建档的预识别：不写 profile、历史、失败计数。
-// 过期或不可读降级为空字段，由用户手填；正反面同源（同一底图 PS/裁剪/缩放）
-// 返回 422 IDENTITY_DOCUMENT_DUPLICATE_SIDES；请求本身非法同样返回非 2xx。
+// 过期或不可读降级为空字段，由用户手填；请求本身非法同样返回非 2xx。
 func (s *Service) PreviewDocument(ctx context.Context, documentType string,
 	front []byte, frontContentType string, back []byte, backContentType string) (map[string]any, *APIError) {
 	engineType, businessType, ok := resolveDocumentType(documentType)
@@ -392,15 +371,11 @@ func (s *Service) PreviewDocument(ctx context.Context, documentType string,
 	if len(back) == 0 && !backOptionalDocumentTypes[documentType] {
 		return nil, NewError("IDENTITY_DOCUMENT_BACK_REQUIRED")
 	}
-	if len(back) > 0 && sameSourceSides(front, back) {
-		if documentType == "br_cnh" {
-			back, backContentType = nil, ""
-		} else if bytes.Equal(front, back) {
-			// 正反面字节相同：降级为空字段而不是报错（对齐 idswyft 的 preview 语义）。
+	if len(back) > 0 && bytes.Equal(front, back) {
+		if documentType != "br_cnh" {
 			return emptyPreview(), nil
-		} else {
-			return nil, NewError("IDENTITY_DOCUMENT_DUPLICATE_SIDES")
 		}
+		back, backContentType = nil, ""
 	}
 
 	// 预识别与提交核验用的是同一份归档规格的图，保证回填字段与提交时的校验结果一致。
