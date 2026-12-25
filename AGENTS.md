@@ -22,13 +22,12 @@
 
 ```text
 cmd/face-server   人脸/活体/动作/比对/OCR HTTP API（purego 调 ORT）
-cmd/ocr-server    ONNX OCR 协议服务（OpenAI 兼容面，ONNX/stub）
 cmd/udpay         UDPay 适配层入口（purego + Postgres）
 cmd/demo          批量 OCR CLI
 internal/core/face     ONNX 人脸核心
 internal/core/ocr      共享版式文本工具（DetectLayout）
 internal/core/ocr/llm  大模型版 OCR（OpenAI Client / 提示词 / 字段解析校验）
-internal/core/ocr/onnx ONNX 版 OCR（引擎 / pipeline / 巴西与通用配方）
+internal/core/ocr/onnx doc-ori 模型装载与 pipeline 图像工具
 internal/agent/ocragent ADK LLMAgent 封装
 internal/adapter/udpay    UDPay 适配层（Engine 端口 + CoreEngine）
 web/            OCR 工作台；web/face/ 体验页与三语语音；web/identity-face/ 人脸采集页前端源码（生产由 veriface-frontend 托管）
@@ -36,7 +35,7 @@ models/           模型（不入库）；testdata/ 测试证件（含 PII，不
 deploy/           环境变量模板（含 docker.env.example）与 nginx 模板
 scripts/          启动脚本与镜像构建发布脚本
 docker-compose.yml 本地冒烟编排
-Dockerfile.*      应用（app）、前端（frontend）、OCR（ocr / onnx-engine）、本地调试（face）及模型数据镜像（ocr-models/face-models）
+Dockerfile.*      应用（app）、前端（frontend）、OCR（ocr）、本地调试（face）及模型数据镜像（ocr-models/face-models）
 docs/             文档体系
 ```
 
@@ -48,7 +47,6 @@ CGO_ENABLED=0 go test ./internal/core/ocr/... ./internal/adapter/udpay
 gofmt -w cmd internal
 
 ./scripts/start_server.sh     # 18499（llama.cpp 大模型版）
-./scripts/start_ocr_server.sh # 18499（ONNX 协议服务）
 ./scripts/start_face.sh       # 8092
 ./scripts/start_udpay.sh      # 8095
 ```
@@ -99,7 +97,7 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 
 - `models/`、`testdata/` 不入库；`testdata/` 含真实证件，禁止外传或截图；
 - 密钥只从环境变量读取，示例文件不得出现真实值；
-- face-server / ocr-server / llama-server 无鉴权，仅用于回环；
+- face-server / llama-server 无鉴权，仅用于回环；
 - 回调地址校验主机与私网限制，不要放宽。
 
 ## Git

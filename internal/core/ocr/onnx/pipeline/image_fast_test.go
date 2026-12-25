@@ -22,49 +22,6 @@ func TestResizeExactSameSizeReturnsSource(t *testing.T) {
 	}
 }
 
-func TestResizeBicubicPaddedWhiteBorder(t *testing.T) {
-	src := image.NewNRGBA(image.Rect(0, 0, 20, 10))
-	for y := 0; y < 10; y++ {
-		for x := 0; x < 20; x++ {
-			src.SetNRGBA(x, y, color.NRGBA{100, 150, 200, 255})
-		}
-	}
-	got := resizeBicubic(src, 48, 32, 2, 3)
-	for _, p := range []image.Point{{0, 0}, {47, 0}, {0, 31}, {47, 31}, {24, 0}} {
-		c := got.NRGBAAt(p.X, p.Y)
-		if abs(int(c.R)-245) > 2 || abs(int(c.G)-245) > 2 || abs(int(c.B)-245) > 2 {
-			t.Fatalf("padding 像素 %v = %v，预期白底 245", p, c)
-		}
-	}
-	center := got.NRGBAAt(24, 16)
-	if abs(int(center.R)-100) > 3 || abs(int(center.G)-150) > 3 || abs(int(center.B)-200) > 3 {
-		t.Fatalf("中心像素 %v，预期源色 (100,150,200)", center)
-	}
-}
-
-func TestResizeBicubicIdentityPadded(t *testing.T) {
-	src := image.NewNRGBA(image.Rect(0, 0, 4, 3))
-	for y := 0; y < 3; y++ {
-		for x := 0; x < 4; x++ {
-			src.SetNRGBA(x, y, color.NRGBA{uint8(x * 50), uint8(y * 40), 7, 255})
-		}
-	}
-	got := resizeBicubic(src, 8, 9, 2, 3)
-	if got.Rect.Dx() != 8 || got.Rect.Dy() != 9 {
-		t.Fatalf("尺寸 = %v", got.Rect)
-	}
-	if c := got.NRGBAAt(0, 0); c.R != 0xF5 || c.G != 0xF5 || c.B != 0xF5 {
-		t.Fatalf("白边像素 = %v，预期 0xF5", c)
-	}
-	for y := 0; y < 3; y++ {
-		for x := 0; x < 4; x++ {
-			if got.NRGBAAt(x+2, y+3) != src.NRGBAAt(x, y) {
-				t.Fatalf("源像素 (%d,%d) 未原样贴回", x, y)
-			}
-		}
-	}
-}
-
 func TestRotatePixMapping(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 3, 2))
 	for y := 0; y < 2; y++ {

@@ -2,9 +2,8 @@
 
 本地化身份核验与文档识别服务，包含：
 
-- **证件 OCR 协议服务（ONNX）**：进程内 PP-OCR 检测/识别 + 巴西证件配方（护照走 TD3 MRZ），提供 OpenAI 兼容 `/v1` 与中文 Web 工作台（`web/index.html`，`cmd/ocr-server`）；
-- **MiniCPM-OCR-1.0（llama.cpp）**：基于 `Q4_K_M` GGUF，供 `face-server` OCR 代理、批量 CLI（`cmd/demo`）与回滚链路使用；
-- **ONNX 人脸与活体**：基于 ONNX Runtime（purego 绑定，无 CGO）运行 YuNet、SFace（128 维）与 MiniFASNetV2，提供独立 HTTP 服务与体验页（`cmd/face-server`、`web/face/`）；
+- **MiniCPM-OCR-1.0（llama.cpp）**：基于 `Q4_K_M` GGUF 的大模型证件识别，供 `face-server` OCR 代理、批量 CLI（`cmd/demo`）与 `udpay` 引擎使用；
+- **ONNX 人脸与活体**：基于 ONNX Runtime（purego 绑定，无 CGO）运行 YuNet、Sface（128 维）与 MiniFASNetV2，提供独立 HTTP 服务与体验页（`cmd/face-server`、`web/face/`）；
 - **UDPay 身份适配层**：提供 16 个 `/api/v2/identities/*` 端点、进程内 `CoreEngine`、PostgreSQL 持久化与同步 webhook 回调（`cmd/udpay`、`internal/adapter/udpay`）；人脸采集页源码位于 `web/identity-face/`，生产由 `veriface-frontend` 托管于 `/identity/face`。
 
 ## 文档索引
@@ -23,23 +22,17 @@
 
 ## 0. 模型准备（首次启动前）
 
-模型权重不入库，启动 ONNX OCR、人脸服务或构建模型相关镜像前，先把文件放到 `models/`。逐条下载命令、SHA-256 校验与替换说明见：
+模型权重不入库，启动人脸服务、OCR 方向归一或构建模型相关镜像前，先把文件放到 `models/`。逐条下载命令、SHA-256 校验与替换说明见：
 
-- [models/ppocr/README.md](models/ppocr/README.md)：ONNX OCR 默认 5 个文件（det / rec / dict / doc_ori / cls）；
+- [models/ppocr/README.md](models/ppocr/README.md)：OCR 方向归一模型（`doc_ori.onnx`）；
 - [models/face/README.md](models/face/README.md)：YuNet、SFace、MiniFASNetV2 三个 ONNX。
 
 | 用途 | 目标文件 | 官方来源 |
 | --- | --- | --- |
-| 文本检测 | `models/ppocr/PP-OCRv6_medium_det.onnx` | [PaddlePaddle/PP-OCRv6_medium_det_onnx](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det_onnx) 的 `inference.onnx` |
-| 文本识别 | `models/ppocr/ppocrv6_medium_rec.onnx` | [PaddlePaddle/PP-OCRv6_medium_rec_onnx](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx) 的 `inference.onnx` |
-| 识别字典 | `models/ppocr/ppocrv6_dict.txt` | [PaddleOCR `ppocrv6_dict.txt`](https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/utils/dict/ppocrv6_dict.txt) |
 | 文档方向 | `models/ppocr/doc_ori.onnx` | [PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx](https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx) 的 `inference.onnx` |
-| 行方向 | `models/ppocr/ch_ppocr_mobile_v2.0_cls_mobile.onnx` | [RapidOCR `ch_ppocr_mobile_v2.0_cls_infer.onnx`](https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx) |
 | 人脸检测/比对/活体 | `models/face/*.onnx` | [models/face/README.md](models/face/README.md)（YuNet、SFace 有直链；MiniFASNetV2 为上游 `.pth` 的 ONNX 转换产物） |
 
 本地 ONNX 还需要 ONNX Runtime 1.32.0 原生库：从 [microsoft/onnxruntime v1.32.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0) 下载对应平台包（macOS arm64 为 `onnxruntime-osx-arm64-1.32.0.tgz`），把 `lib/libonnxruntime*.dylib` 放到 `~/Library/Application Support/onnxruntime/`，或通过 `ORT_LIB_PATH` 指向库文件所在目录。
-
-> 仅用 ONNX 引擎时不需要 MiniCPM GGUF；下一节的 GGUF 只用于 llama.cpp 回滚链路。生产 `veriface-engine-<YYYYMMDD>-<N>` 镜像已内置上述 OCR 模型，构建机仍需先准备 `models/ppocr`。
 
 ## 1. 本地 OCR 服务（llama.cpp / MiniCPM）
 
@@ -79,8 +72,7 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 ### udpay OCR 模式
 
 - `OCR_IMAGE_MODE`：`multi`（默认，正反面先各用 doc-ori 判向再单次请求）/ `single`（正面优先 + doc-ori 判向 + `br_cin`/`br_rg` 缺字段补背面）；方向模型由 `OCR_MODEL_DIR`（默认 `models/ppocr`）下的 `doc_ori.onnx` 提供，缺失或低置信时按原图继续；
-- `OCR_PROMPT_MODE`：`generic`（默认，固定抽取 `name`/`cpf`，`document_number=cpf`；护照姓名可由 ONNX 从 TD3 机读区回填，护照号/有效期需 `layout`）/ `layout`（完整版式字段）；
-- ONNX 版对 `national_id`/`cn_resident_id` 提供通用证件兜底：schema 含 `document_number`/`expiry_date` 时优先 MRZ、其次标签；与 llama 版互相独立，适配器只切 `OCR_BASE_URL`，不做按证件类型路由；
+- `OCR_PROMPT_MODE`：`generic`（默认，固定抽取 `name`/`cpf`，`document_number=cpf`）/ `layout`（完整版式字段）；
 - 未知模式值启动失败。
 
 ## 2. 批量 OCR CLI（ADK）
@@ -90,26 +82,7 @@ go build -o bin/ocr-demo ./cmd/demo
 ./bin/ocr-demo -dir ./testdata -mode ocr -out ./results_ocr.json
 ```
 
-## 3. OCR 协议服务与 OpenAI 兼容面
-
-```bash
-./scripts/start_ocr_server.sh   # 默认 127.0.0.1:18499（进程内 ONNX）
-```
-
-| 端点 | 说明 |
-| --- | --- |
-| `POST /v1/chat/completions` | OpenAI 兼容，流式/非流式；默认进程内 ONNX，带 `json_schema` 时按受支持字段映射、缺失 `###`；无 schema 但提示词含 KIE 字段清单（官方 `Extract the "a", "b". Format ...` 或中文 `提取字段：` 模板）时同样返回结构化字段 JSON；其余返回全文；`OCR_ENGINE=stub` 时返回协议桩 |
-| `GET /v1/models` | 模型别名列表（默认 `onnx-ocr`，工作台不展示） |
-| `GET /health` | 本进程固定健康 `200`（`chat_engine=stub\|onnx`、`capabilities` 固定 `["text"]`）；附带上游探测结果（可选 `-ocr-url`），后端异常不改变 HTTP 状态 |
-| `GET /` | Web 工作台 `web/index.html`；静态目录缺失时退回端点索引 JSON |
-
-> `scripts/start_ocr_server.sh` 默认 `LISTEN=127.0.0.1:18499`、`OCR_ENGINE=onnx`，需要 `ORT_LIB_PATH` 与 `models/ppocr`；`OCR_ENGINE=stub` 回到协议桩。`-ocr-url` 仅用于 `/health` 诊断/回滚，不参与识别。
-
-ONNX 引擎预处理与鲁棒性：doc-ori 高置信时直接判向，低置信（常见于 12°–30° 倾斜）先按检测框长边摆正文本行再由 doc-ori 确认 0/180；检测后对 ≥6° 倾斜自动回正；核心字段缺失且质量门异常（模糊/过暗/过曝/高光/低分辨率）时以增强图（2× 放大、自动对比度、自适应锐化）重跑并合并空字段，正常清晰证件不进入增强路径。弱版式字段提取补齐 OCR 日期字母混淆/无分隔日期、CNH 合并列与裸登记号/姓名兜底、RG 模糊标签与 7+1 位号码形状兜底。
-
-相关环境变量：`OCR_ENGINE`（`onnx`/`stub`）、`OCR_MODELS`、`OCR_REC`、`OCR_DICT`、`ORT_LIB_PATH`；也可直接使用 `-ocr-engine`、`-ocr-models`、`-ocr-rec`、`-ocr-dict` 参数。
-
-## 4. 人脸核验与静默活体服务
+## 3. 人脸核验与静默活体服务
 
 ```bash
 ./scripts/start_face.sh         # 默认 127.0.0.1:8092（同时监听 [::1]:8092）
@@ -121,22 +94,22 @@ ONNX 引擎预处理与鲁棒性：doc-ori 高置信时直接判向，低置信�
 
 | 端点 | 参数 | 说明 |
 | --- | --- | --- |
-| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再代理 `OCR_BASE_URL` 上游（大模型或 ONNX 协议服务；结构化模式带 `response_format=json_schema`），返回 `text`/`fields`/`cpf_valid`/`rotation_degrees` |
+| `POST /ocr` | `image`、`mode`（`text`/`br_cin`/`br_rg`/`br_cnh`/`br_cin_2022`/`br_rg_sp_1983`/`br_rg_2018`/`br_rg_legacy`/`br_cnh_2025`/`br_cnh_legacy`/`table`/`formula`/`seal`/`chart`/`custom`）、`fields` | 先 doc-ori 方向归一，再代理 `OCR_BASE_URL` 上游（大模型；结构化模式带 `response_format=json_schema`），返回 `text`/`fields`/`cpf_valid`/`rotation_degrees` |
 | `POST /action` | `image`、`action`（`straight`/`turn_left`/`turn_right`/`mouth_open`）、`baseline` | 阈值：正对 `\|yaw\| ≤ 0.15`、左转 `yaw ≤ -0.20`、右转 `yaw ≥ 0.20`、张嘴 `mouth ≥ baseline × 1.08` |
 | `POST /compare` | `a`、`b`、`threshold`（默认 `0.30`） | 两图 SFace 余弦相似度；体验页动作一致性校验传 `0.25` |
 | `POST /verify` | `document`、`probe`（N 张）、`threshold`（默认 `0.35`） | 1:1 人脸比对；无人脸返回 `422 NO_FACE` |
 | `POST /liveness` | `frame`（N 帧）、`threshold`（默认 `0.85`）、`live_ratio`（默认 `0.5`） | 多帧静默活体投票（`real`/`spoof`/`fuzzy`）；无脸帧计为攻击 |
 
-## 5. UDPay 身份认证适配层
+## 4. UDPay 身份认证适配层
 
 - 16 个 `/api/v2/identities/*` 业务端点 + 6 个健康探针路径；
 - 静态鉴权：`X-API-Key` 校验 `DEFAULT_API_KEY`，加密作用域固定使用 `DEFAULT_TENANT_ID`；
 - 持久化：全部表位于外部 PostgreSQL `public` schema；原地读写 `public.identity_profiles`（IDSW 信封，不存人脸向量），适配层 5 张表由 AutoMigrate / 迁移 Job 维护；
-- 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/llm` + `internal/core/ocr/onnx`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；另接受巴西版式别名（`br_rg_2018`、`br_rg_legacy[_UF]`、`br_cnh_2025`、`br_cnh_legacy*`、`br_cin_2022`），业务类型与归档归一为基础类型。
+- 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/llm` + `internal/core/ocr/direction`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；另接受巴西版式别名（`br_rg_2018`、`br_rg_legacy[_UF]`、`br_cnh_2025`、`br_cnh_legacy*`、`br_cin_2022`），业务类型与归档归一为基础类型。
 
 ```bash
 cp deploy/udpay.env.example deploy/udpay.env   # 填写 DATABASE_URL 与密钥
-./scripts/start_ocr_server.sh                  # OCR 后端（18499，ONNX；大模型版用 start_server.sh）
+./scripts/start_server.sh                      # OCR 后端（18499，大模型版）
 ./scripts/start_udpay.sh                       # 适配层（默认 127.0.0.1:8095）
 ```
 
@@ -150,16 +123,15 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 
 上线前须用真实自拍样本重新校准 `SIMILARITY_THRESHOLD`（`0.65`）、`EUCLIDEAN_DISTANCE_THRESHOLD`（`0.90`）与 `LIVENESS_THRESHOLD`（`0.50`），并替换示例密钥。
 
-## 6. 容器镜像
+## 5. 容器镜像
 
-生产 amd64 镜像统一发布至 `udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft`；`face-server` 仅用于本地 arm64，`ocr-server` 同时作为 ONNX OCR 引擎镜像入口。
+生产 amd64 镜像统一发布至 `udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft`；`face-server` 仅用于本地 arm64。
 
 | 范围 | 镜像 | 内容 | 端口 |
 | --- | --- | --- | --- |
 | amd64 | `udpay/idswyft:veriface-frontend-<RELEASE>` | nginx 采集页，`/api/` 反代 `API_UPSTREAM` | 8080 |
 | amd64 | `udpay/idswyft:veriface-api-<RELEASE>` | `udpay` + ONNX Runtime 1.32.0 + 内置人脸 ONNX 与 `doc_ori.onnx` | 3001 |
 | amd64 | `udpay/idswyft:veriface-engine-<RELEASE>-cuda-12.8` | `llama-server` + OCR 工作台 | 18499 |
-| amd64 | `udpay/idswyft:veriface-engine-<YYYYMMDD>-<N>` | `ocr-server` + ONNX Runtime 1.32.0 + PP-OCR 模型（内置） | 18499 |
 | amd64 | `udpay/idswyft:veriface-engine-models-minicpm-ocr-1.0` | OCR GGUF 数据镜像 | — |
 | amd64 | `udpay/idswyft:veriface-face-models-1.0` | 3 个人脸 ONNX 数据镜像（API 已内置，本地 face 体验用） | — |
 | amd64 | `udpay/idswyft:veriface-engine-runtime-cuda-12.8-llama-b13043` | GPU OCR 固定父镜像 | — |
@@ -191,19 +163,18 @@ bash scripts/deploy_all.sh <RELEASE>
 
 镜像明细与生产编排见 [容器化镜像](docs/功能/06-容器化镜像.md) 与 [生产部署](docs/功能/08-生产部署.md)。
 
-## 7. 架构与目录
+## 6. 架构与目录
 
 ```text
 cmd/
   face-server/     人脸比对、活体、动作、OCR 代理 HTTP 服务（purego 调 ONNX Runtime）
-  ocr-server/      ONNX OCR 协议服务（OpenAI 兼容面，ONNX/stub）
   udpay/           UDPay 身份适配层入口（purego + PostgreSQL）
   demo/            ADK 批量 OCR CLI
 internal/
   core/face/       ONNX 人脸核心（YuNet / SFace / MiniFASNetV2）
   core/ocr/        OCR 核心共享版式工具（DetectLayout）
     llm/           大模型版 OCR（Client / 提示词 / 解析校验）
-    onnx/          ONNX 版 OCR（engine / pipeline / brazil / generic / scheme）
+    onnx/          doc-ori 模型装载与 pipeline 图像工具
     direction/     doc-ori 方向归一
     fraud/         同源检测（同一请求多图比对）
   agent/ocragent/  ADK LLMAgent 封装

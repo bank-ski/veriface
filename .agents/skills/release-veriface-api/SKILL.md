@@ -76,7 +76,7 @@ docker buildx imagetools inspect \
 
 - 远端为 `linux/amd64`；
 - 镜像大小约 95MB（含模型，以实际构建为准）；
-- 仅 `/app/bin/udpay` 存在，不应包含 face-server/ocr-server；
+- 仅 `/app/bin/udpay` 存在，不应包含 face-server；
 - `/opt/onnxruntime/libonnxruntime.so` 存在；
 - `/app/models/face/` 存在 3 个人脸 ONNX，`/app/models/ppocr/doc_ori.onnx` 存在；
 - 镜像内没有 `web/`、`testdata/`、数据库文件或密钥。

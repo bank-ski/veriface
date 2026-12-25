@@ -110,7 +110,7 @@ var PresetFields = map[string][]string{
 	"br_cnh": {"name", "cpf", "birth_date", "doc_identity", "register_number", "valid_until", "category", "filiation"},
 }
 
-// documentPresets 是各业务证件类型的 KIE 字段集，作为 face-server、ocr-server 与
+// documentPresets 是各业务证件类型的 KIE 字段集，作为 face-server 与
 // udpay CoreEngine 的唯一来源；适配器只做字段取值映射，不再各自维护提示词。
 var documentPresets = map[string][]string{
 	"passport":       {"full_name", "passport_number", "expiry_date"},

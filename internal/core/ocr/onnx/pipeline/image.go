@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"math"
 
-	// 解码格式随本包注册：任何 import pipeline 的入口（ocr-server / ocr-lab 等）
-	// 不再依赖顶层 ocr 包或传递依赖是否恰好被引入。格式集合须与
-	// TestDecodeImageFormats 保持一致。
+	// 解码格式随本包注册；格式集合须与 TestDecodeImageFormats 保持一致。
 	_ "golang.org/x/image/webp"
 	_ "image/jpeg"
 	_ "image/png"
@@ -304,4 +303,41 @@ func RotateArbitrary(src *image.NRGBA, deg float64) *image.NRGBA {
 		}
 	}
 	return dst
+}
+
+// sampleBilinear 双线性采样；超出图像半像素以上返回白色（证件底色近似），
+// 边缘内 clamp 采样。
+func sampleBilinear(src *image.NRGBA, x, y, sw, sh float64) color.NRGBA {
+	white := color.NRGBA{R: 245, G: 245, B: 240, A: 255}
+	if x < -0.5 || y < -0.5 || x > sw-0.5 || y > sh-0.5 {
+		return white
+	}
+	x = clampF(x, 0, sw-1.001)
+	y = clampF(y, 0, sh-1.001)
+	x0, y0 := int(x), int(y)
+	fx, fy := x-float64(x0), y-float64(y0)
+	c00 := src.NRGBAAt(x0, y0)
+	c10 := src.NRGBAAt(x0+1, y0)
+	c01 := src.NRGBAAt(x0, y0+1)
+	c11 := src.NRGBAAt(x0+1, y0+1)
+	lerp := func(a, b uint8, t float64) float64 { return float64(a)*(1-t) + float64(b)*t }
+	mix := func(a, b, c, d uint8) uint8 {
+		return uint8(clampF(lerp(a, b, fx)*(1-fy)+lerp(c, d, fx)*fy, 0, 255))
+	}
+	return color.NRGBA{
+		R: mix(c00.R, c10.R, c01.R, c11.R),
+		G: mix(c00.G, c10.G, c01.G, c11.G),
+		B: mix(c00.B, c10.B, c01.B, c11.B),
+		A: 255,
+	}
+}
+
+func clampF(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }

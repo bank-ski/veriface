@@ -25,8 +25,8 @@
 
 ## 统计口径
 
-- 仅统计已注册且可达的路由（来源：`cmd/face-server/main.go`、`cmd/ocr-server/main.go`、`internal/adapter/udpay/server.go`）；
-- 接口规模：`face-server` 5 个业务 API、`udpay` 16 个业务端点、`ocr-server` 2 类协议面（OpenAI Chat Completions、OpenAI Models）、`llama-server` 1 个推理端点。
+- 仅统计已注册且可达的路由（来源：`cmd/face-server/main.go`、`internal/adapter/udpay/server.go`）；
+- 接口规模：`face-server` 5 个业务 API、`udpay` 16 个业务端点、`llama-server` 1 个推理端点。
 
 ## 文档索引
 
@@ -36,7 +36,6 @@
 4. 流程文档：
    - [01-OCR识别（v1）](流程/01-OCR识别-v1.md)
    - [02-人脸核验与活体（v1）](流程/02-人脸核验与活体-v1.md)
-   - [03-OCR协议服务与 OpenAI 兼容面（v1）](流程/03-OCR协议服务-v1.md)
    - [04-UDPay身份适配（v1）](流程/04-UDPay身份适配-v1.md)
    - [05-UDPay接口调用链（v1）](流程/05-UDPay接口调用链-v1.md)
 5. [功能/03-领域术语表](功能/03-领域术语表.md)：核心术语、状态枚举与代码映射；
