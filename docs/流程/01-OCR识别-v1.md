@@ -135,7 +135,7 @@ sequenceDiagram
 
 - 方向归一：大模型识别前由专用文档方向分类模型 doc-ori（`PP-LCNet_x1_0_doc_ori`，置信 ≥0.60）判向并旋转（正向不重编码）；低置信或模型缺失时按 0° 原图继续，不做 90°/270° 试读打分；
 - 正反面校验：`udpay` 主链路不调用同源检测，仅对 `front`/`back` 字节完全相同做拦截（见 [04-UDPay身份适配（v1）](04-UDPay身份适配-v1.md)）；
-- 图片预处理：长边超过 1280 的图片在模型请求前由 `llm.PrepareImage` 等比缩小并重编码为 JPEG（质量 100）；实测 2304×1728 双图请求 token 5613→4123、耗时约 8.2s→5.9s（约 -28%），Gold 集 32/37 不变；1024 长边会掉字段（29/37），不再下调；
+- 图片预处理：长边超过 1280 的图片在模型请求前由 `llm.PrepareImage` 等比缩小并重编码为 JPEG（质量 100）；实测 2304×1728 双图请求 token 5613→4123、耗时约 8.2s→5.9s（约 -28%），Gold 集 32/37 不变；1024 长边会掉字段（29/37），不下调；
 - 图片载荷：`data:<mime>;base64,...`，多图按顺序排列，提示词置于图片之后；
 - 生成参数：`temperature=0`；`udpay` 使用 `max_tokens=1024`，`response_format` 按供应商（`local` 为 `json_schema`：全 string 字段、`required` 覆盖全部键、`additionalProperties=false`；云端供应商为 `json_object`）；`face-server` 默认 `4096` 且不传 `response_format`；
 - 截断处理：`udpay` 将 `finish_reason=length` 整段丢弃；

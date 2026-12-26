@@ -1,5 +1,5 @@
--- 2428 veriface 档案仅保存证件人脸照片与人脸向量：
--- 新档案不再保存证件字段 JSON、证件背面完整照片、认证自拍与三相抓拍，需放宽对应约束。
+-- 2587 veriface 档案仅保存证件人脸照片与人脸向量：
+-- 新档案不保存证件字段 JSON、证件背面完整照片、认证自拍与三相抓拍，需放宽对应约束。
 -- 列约定：face_portrait_base64 单独保存证件提取的人脸照片（简单 base64），
 -- face_embedding 单独保存人脸向量（明文 JSON 数组）；
 -- passport_ciphertext、passport_fields_ciphertext 仅旧档案保留。
