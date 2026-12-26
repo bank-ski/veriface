@@ -37,8 +37,8 @@ udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:veriface-frontend-<RELEAS
 docker login udpay-registry.us-east-1.cr.aliyuncs.com
 ```
 
-3. 确认只改/构建 `web/identity-face` 与 `web/shared`；`node_modules`、`dist`、`testdata` 不进入构建上下文。
-4. 构建在 Docker 内完成，不需要宿主机 Node。
+3. 确认只改/构建 `web/identity-face`；`node_modules`、`dist`、`testdata` 不进入构建上下文。
+4. 构建在 Docker 内完成（`oven/bun` 构建阶段），不需要宿主机 Node/Bun。
 
 ## 发布 frontend
 

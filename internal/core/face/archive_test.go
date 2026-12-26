@@ -96,33 +96,30 @@ func noiseImage(w, h int) *image.RGBA {
 	return img
 }
 
-// TestArchiveJPEG 钉住归档副本的存储规格：默认保持原尺寸、只重新编码为 JPEG；重新编码后仍超过
-// ArchiveMaxBytes 的大才等比缩小到长边 ArchiveMaxSide；不放大、透明铺白底、按 EXIF 方向摆正，
+// TestArchiveJPEG 钉住归档副本的存储规格：重编码为 JPEG（质量 90）；长边超过 ArchiveMaxSide 的
+// 等比缩小到长边 ArchiveMaxSide；不放大、透明铺白底、按 EXIF 方向摆正，
 // 异常图片返回错误交由调用方保留原图。
 func TestArchiveJPEG(t *testing.T) {
-	t.Run("大图默认保持原尺寸且输出JPEG", func(t *testing.T) {
+	t.Run("长边超上限的大图缩到长边上限", func(t *testing.T) {
 		encoded := mustArchive(t, encodeImage(t, "jpeg", gradientImage(3200, 2400)))
 		img, format := decodeArchive(t, encoded)
-		if format != "jpeg" || img.Bounds().Dx() != 3200 || img.Bounds().Dy() != 2400 {
-			t.Fatalf("归档副本 = %s %v，want jpeg 3200x2400", format, img.Bounds())
-		}
-		if len(encoded) > ArchiveMaxBytes {
-			t.Fatalf("未触发缩小的图不该超过上限：%d 字节", len(encoded))
+		if format != "jpeg" || img.Bounds().Dx() != ArchiveMaxSide || img.Bounds().Dy() != 960 {
+			t.Fatalf("归档副本 = %s %v，want jpeg %dx960", format, img.Bounds(), ArchiveMaxSide)
 		}
 	})
 
-	t.Run("重新编码后仍超过上限的大图缩到长边上限", func(t *testing.T) {
+	t.Run("噪点大图同样缩到长边上限", func(t *testing.T) {
 		encoded := mustArchive(t, encodeImage(t, "jpeg", noiseImage(3200, 2400)))
 		img, format := decodeArchive(t, encoded)
-		if format != "jpeg" || img.Bounds().Dx() != ArchiveMaxSide || img.Bounds().Dy() != 1920 {
-			t.Fatalf("归档副本 = %s %v，want jpeg %dx1920", format, img.Bounds(), ArchiveMaxSide)
+		if format != "jpeg" || img.Bounds().Dx() != ArchiveMaxSide || img.Bounds().Dy() != 960 {
+			t.Fatalf("归档副本 = %s %v，want jpeg %dx960", format, img.Bounds(), ArchiveMaxSide)
 		}
 	})
 
-	t.Run("PNG也输出JPEG且尺寸不变", func(t *testing.T) {
+	t.Run("PNG也输出JPEG且超限缩到长边上限", func(t *testing.T) {
 		img, format := decodeArchive(t, mustArchive(t, encodeImage(t, "png", gradientImage(2000, 1000))))
-		if format != "jpeg" || img.Bounds().Dx() != 2000 || img.Bounds().Dy() != 1000 {
-			t.Fatalf("归档副本 = %s %v，want jpeg 2000x1000", format, img.Bounds())
+		if format != "jpeg" || img.Bounds().Dx() != 1280 || img.Bounds().Dy() != 640 {
+			t.Fatalf("归档副本 = %s %v，want jpeg 1280x640", format, img.Bounds())
 		}
 	})
 
@@ -133,17 +130,29 @@ func TestArchiveJPEG(t *testing.T) {
 		}
 	})
 
-	t.Run("竖图默认保持原尺寸", func(t *testing.T) {
-		img, _ := decodeArchive(t, mustArchive(t, encodeImage(t, "jpeg", gradientImage(1600, 3000))))
-		if img.Bounds().Dx() != 1600 || img.Bounds().Dy() != 3000 {
-			t.Fatalf("竖图归档 = %v，want 1600x3000", img.Bounds())
+	t.Run("长边等于上限不缩放", func(t *testing.T) {
+		img, _ := decodeArchive(t, mustArchive(t, encodeImage(t, "jpeg", gradientImage(ArchiveMaxSide, 960))))
+		if img.Bounds().Dx() != ArchiveMaxSide || img.Bounds().Dy() != 960 {
+			t.Fatalf("归档副本尺寸变化：%v", img.Bounds())
 		}
 	})
 
-	t.Run("超过上限的竖图按高度封顶", func(t *testing.T) {
-		img, _ := decodeArchive(t, mustArchive(t, encodeImage(t, "jpeg", noiseImage(1600, 3000))))
-		if img.Bounds().Dx() != 1365 || img.Bounds().Dy() != ArchiveMaxSide {
-			t.Fatalf("竖图归档 = %v，want 1365x%d", img.Bounds(), ArchiveMaxSide)
+	t.Run("竖图按高度封顶", func(t *testing.T) {
+		img, _ := decodeArchive(t, mustArchive(t, encodeImage(t, "jpeg", gradientImage(1600, 3000))))
+		if img.Bounds().Dx() != 683 || img.Bounds().Dy() != ArchiveMaxSide {
+			t.Fatalf("竖图归档 = %v，want 683x%d", img.Bounds(), ArchiveMaxSide)
+		}
+	})
+
+	t.Run("输出JPEG质量90", func(t *testing.T) {
+		src := gradientImage(320, 240)
+		got := mustArchive(t, encodeImage(t, "png", src))
+		var want bytes.Buffer
+		if err := jpeg.Encode(&want, src, &jpeg.Options{Quality: 90}); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want.Bytes()) {
+			t.Fatal("归档副本不是质量 90 的 JPEG")
 		}
 	})
 
@@ -171,11 +180,11 @@ func TestArchiveJPEG(t *testing.T) {
 			t.Fatalf("EXIF 方向解析 = %d，want 6", got)
 		}
 		img, _ := decodeArchive(t, mustArchive(t, source))
-		if b := img.Bounds(); b.Dx() != 1200 || b.Dy() != 1600 {
-			t.Fatalf("竖拍图归档尺寸 = %v，want 1200x1600", b)
+		if b := img.Bounds(); b.Dx() != 960 || b.Dy() != 1280 {
+			t.Fatalf("竖拍图归档尺寸 = %v，want 960x1280", b)
 		}
-		// 顺时针 90° 后，左上角的红块落在右上角。
-		if r, _, _, _ := img.At(1120, 80).RGBA(); r < 0xE000 {
+		// 缩到 1280x960 后顺时针 90°：红块落在右上角。
+		if r, _, _, _ := img.At(900, 80).RGBA(); r < 0xE000 {
 			t.Fatalf("红块没有随 EXIF 方向转到右上角：r=%x", r>>8)
 		}
 		if r, _, _, _ := img.At(80, 80).RGBA(); r > 0x2000 {

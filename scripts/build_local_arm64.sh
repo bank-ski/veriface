@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 本地 arm64 测试：构建七个镜像但不推送。
+# 本地 arm64 测试：构建六个镜像但不推送。
 # 用法：bash scripts/build_local_arm64.sh [TAG]
-# 示例：bash scripts/build_local_arm64.sh local（或 20261203-1）   # veriface-app:<TAG> 等七个 arm64 镜像
+# 示例：bash scripts/build_local_arm64.sh local（或 20261203-1）   # veriface-app:<TAG> 等六个 arm64 镜像
 set -euo pipefail
 
 cd "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,8 +18,6 @@ ARGS=(--build-arg "VERSION=${TAG}" --build-arg "REVISION=${REVISION}" --build-ar
 docker buildx build --platform "${PLATFORM}" --load --progress=plain "${ARGS[@]}" \
   -f Dockerfile.app -t "veriface-app:${TAG}" .
 docker buildx build --platform "${PLATFORM}" --load --progress=plain "${ARGS[@]}" \
-  -f Dockerfile.a2a -t "veriface-a2a:${TAG}" .
-docker buildx build --platform "${PLATFORM}" --load --progress=plain "${ARGS[@]}" \
   -f Dockerfile.ocr -t "veriface-ocr:${TAG}" .
 docker buildx build --platform "${PLATFORM}" --load --progress=plain "${ARGS[@]}" \
   -f Dockerfile.ocr-models -t "veriface-ocr-models:${TAG}" .
@@ -30,10 +28,10 @@ docker buildx build --platform "${PLATFORM}" --load --progress=plain "${ARGS[@]}
 docker buildx build --platform "${PLATFORM}" --load --progress=plain "${ARGS[@]}" \
   -f Dockerfile.frontend -t "veriface-frontend:${TAG}" .
 
-for image in "veriface-app:${TAG}" "veriface-a2a:${TAG}" "veriface-ocr:${TAG}" "veriface-ocr-models:${TAG}" "veriface-face:${TAG}" "veriface-face-models:${TAG}" "veriface-frontend:${TAG}"; do
+for image in "veriface-app:${TAG}" "veriface-ocr:${TAG}" "veriface-ocr-models:${TAG}" "veriface-face:${TAG}" "veriface-face-models:${TAG}" "veriface-frontend:${TAG}"; do
   actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${image}")
   [[ $actual == "${PLATFORM}" ]] || { printf 'Expected %s, got %s (%s)\n' "${PLATFORM}" "${actual}" "${image}" >&2; exit 1; }
 done
 
-printf 'built veriface-app:%s, veriface-a2a:%s, veriface-ocr:%s, veriface-ocr-models:%s, veriface-face:%s, veriface-face-models:%s, veriface-frontend:%s (%s, not pushed)\n' \
-  "${TAG}" "${TAG}" "${TAG}" "${TAG}" "${TAG}" "${TAG}" "${TAG}" "${PLATFORM}"
+printf 'built veriface-app:%s, veriface-ocr:%s, veriface-ocr-models:%s, veriface-face:%s, veriface-face-models:%s, veriface-frontend:%s (%s, not pushed)\n' \
+  "${TAG}" "${TAG}" "${TAG}" "${TAG}" "${TAG}" "${TAG}" "${PLATFORM}"

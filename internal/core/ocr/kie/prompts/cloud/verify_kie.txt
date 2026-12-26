@@ -1,0 +1,6 @@
+Extract the {{fields}} from the document image. Also verify the uploaded document against the expected country and document type. Return only a JSON object with exactly these keys: {{fields}}. Every key must be present; if an extracted field is not in the image or is unreadable, use "###"; for country_matches and document_type_matches always output "yes" or "no". Copy each extracted value exactly as printed on the document, without guessing or completing missing characters. Output the JSON object and nothing else.
+{{image_roles}}
+Expected document: {{expected_document}}
+Expected country: {{expected_country}}
+{{country_rule}}
+Set "document_type_matches" to "yes" only if the document matches the expected document type; otherwise "no".

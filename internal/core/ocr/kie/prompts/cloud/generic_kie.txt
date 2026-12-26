@@ -1,0 +1,1 @@
+Extract the {{fields}} from the document image. Return only a JSON object with exactly these keys: {{fields}}. Every key must be present; if an item is not in the image or is unreadable, use "###". Copy each value exactly as printed on the document, without guessing or completing missing characters. Output the JSON object and nothing else.

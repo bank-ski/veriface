@@ -558,6 +558,124 @@
       color: var(--fg-primary);
     }
 
+    /* Human-readable document card */
+    .doc-card {
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-canvas);
+      overflow: hidden;
+    }
+
+    .doc-head {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: linear-gradient(135deg, var(--accent-soft), transparent 65%);
+    }
+
+    .doc-badge-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .doc-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .doc-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      color: var(--fg-primary);
+      line-height: 1.35;
+    }
+
+    .doc-sub {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--fg-secondary);
+      line-height: 1.5;
+    }
+
+    .doc-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--border-subtle);
+    }
+
+    .doc-grid.single {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .doc-field {
+      background: var(--bg-surface);
+      padding: 9px 12px;
+      min-width: 0;
+    }
+
+    .doc-label {
+      display: block;
+      margin-bottom: 2px;
+      font-size: 11.5px;
+      color: var(--fg-muted);
+    }
+
+    .doc-value {
+      display: block;
+      font-size: 14px;
+      color: var(--fg-primary);
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .doc-value.muted { color: var(--fg-muted); }
+
+    .doc-value small {
+      margin-left: 6px;
+      font-size: 11.5px;
+      color: var(--fg-muted);
+      font-weight: 400;
+    }
+
+    .doc-raw {
+      border-top: 1px solid var(--border-subtle);
+      padding: 9px 14px 10px;
+    }
+
+    .doc-raw summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      color: var(--fg-secondary);
+      user-select: none;
+    }
+
+    .doc-raw summary:hover { color: var(--fg-primary); }
+
+    .doc-raw .ocr-output {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      max-height: 280px;
+      overflow: auto;
+      font-size: 12.5px;
+    }
+
     /* Composer */
     .composer-wrap {
       flex-shrink: 0;
@@ -1283,6 +1401,102 @@
         });
       }
 
+      // ===== OCR 结果展示：模型返回的 JSON 渲染为字段卡片 =====
+
+      var KIE_LABELS = {
+        name: "姓名", full_name: "姓名", cpf: "CPF（税号）", birth_date: "出生日期",
+        date_of_birth: "出生日期", rg_number: "RG 证件号", rg: "RG 证件号",
+        naturalidade: "出生地点", filiation: "父母 / 亲属", issue_date: "签发日期",
+        valid_until: "有效期至", expiry_date: "有效期至", sex: "性别",
+        document_number: "证件号", register_number: "登记号", category: "准驾类别",
+        doc_identity: "身份证件号 / 签发机关", passport_number: "护照号",
+        nationality: "国籍", issuing_authority: "签发机关",
+        issuing_place: "签发地点", issuing_state: "签发州"
+      };
+
+      function ocrTryParseJson(text) {
+        try {
+          var obj = JSON.parse(text);
+          if (obj && typeof obj === "object" && !Array.isArray(obj)) return obj;
+        } catch (_) {}
+        return null;
+      }
+
+      function buildDocCard(info, rawText) {
+        var card = document.createElement("div");
+        card.className = "doc-card";
+
+        var head = document.createElement("div");
+        head.className = "doc-head";
+        var badgeRow = document.createElement("div");
+        badgeRow.className = "doc-badge-row";
+        var badge = document.createElement("span");
+        badge.className = "doc-badge";
+        badge.textContent = info.badge || "证件";
+        badgeRow.appendChild(badge);
+        head.appendChild(badgeRow);
+
+        var title = document.createElement("h3");
+        title.className = "doc-title";
+        title.textContent = info.title || "识别结果";
+        head.appendChild(title);
+
+        if (info.subtitle) {
+          var sub = document.createElement("p");
+          sub.className = "doc-sub";
+          sub.textContent = info.subtitle;
+          head.appendChild(sub);
+        }
+        card.appendChild(head);
+
+        if (info.fields && info.fields.length) {
+          var grid = document.createElement("div");
+          grid.className = "doc-grid";
+          info.fields.forEach(function (f) {
+            var box = document.createElement("div");
+            box.className = "doc-field";
+            var lab = document.createElement("span");
+            lab.className = "doc-label";
+            lab.textContent = f.label;
+            box.appendChild(lab);
+            var val = document.createElement("span");
+            val.className = "doc-value" + (f.value === "—" ? " muted" : "");
+            val.textContent = f.value || "—";
+            if (f.hint) {
+              var small = document.createElement("small");
+              small.textContent = f.hint;
+              val.appendChild(small);
+            }
+            box.appendChild(val);
+            grid.appendChild(box);
+          });
+          card.appendChild(grid);
+        }
+
+        if (rawText) {
+          var details = document.createElement("details");
+          details.className = "doc-raw";
+          var summary = document.createElement("summary");
+          summary.textContent = "查看原始 OCR 文本";
+          details.appendChild(summary);
+          var pre = document.createElement("pre");
+          pre.className = "ocr-output";
+          pre.textContent = rawText;
+          details.appendChild(pre);
+          card.appendChild(details);
+        }
+        return card;
+      }
+
+      function docCardToText(info) {
+        var lines = [info.badge + " — " + info.title];
+        if (info.subtitle) lines.push(info.subtitle);
+        (info.fields || []).forEach(function (f) {
+          lines.push(f.label + "：" + (f.value || "—") + (f.hint ? "（" + f.hint + "）" : ""));
+        });
+        return lines.join("\n");
+      }
+
       function renderMessages() {
         var sess = getActiveSession();
         if (!sess || !sess.messages.length) {
@@ -1332,10 +1546,42 @@
             line.appendChild(txt);
             bubble.appendChild(line);
           } else {
-            var pre = document.createElement("pre");
-            pre.className = "ocr-output" + (msg.streaming ? " typing-cursor" : "");
-            pre.textContent = msg.text || (msg.streaming ? "" : "（模型返回空结果）");
-            bubble.appendChild(pre);
+            var renderedInfo = null;
+            var rawPre = null;
+            if (msg.streaming) {
+              rawPre = document.createElement("pre");
+              rawPre.className = "ocr-output typing-cursor";
+              rawPre.textContent = msg.text || "";
+              bubble.appendChild(rawPre);
+            } else if (msg.text && msg.text.trim()) {
+              var trimmed = msg.text.trim();
+              var jsonObj = trimmed.charAt(0) === "{" ? ocrTryParseJson(trimmed) : null;
+              if (jsonObj) {
+                var jsonFields = Object.keys(jsonObj).map(function (k) {
+                  var v = jsonObj[k];
+                  var empty = v === null || v === undefined || v === "" || v === "###";
+                  return { label: KIE_LABELS[k] || k, value: empty ? "—" : String(v), hint: "" };
+                });
+                var jsonInfo = {
+                  badge: "JSON",
+                  title: "结构化字段抽取",
+                  subtitle: "共 " + jsonFields.length + " 个字段",
+                  fields: jsonFields
+                };
+                bubble.appendChild(buildDocCard(jsonInfo, msg.text));
+                renderedInfo = jsonInfo;
+              } else {
+                rawPre = document.createElement("pre");
+                rawPre.className = "ocr-output";
+                rawPre.textContent = msg.text;
+                bubble.appendChild(rawPre);
+              }
+            } else {
+              rawPre = document.createElement("pre");
+              rawPre.className = "ocr-output";
+              rawPre.textContent = "（模型返回空结果）";
+              bubble.appendChild(rawPre);
+            }
 
             var toolbar = document.createElement("div");
             toolbar.className = "msg-toolbar";
@@ -1350,16 +1596,30 @@
             var copyBtn = document.createElement("button");
             copyBtn.type = "button";
             copyBtn.className = "mini-btn";
-            copyBtn.textContent = "复制结果";
+            copyBtn.textContent = renderedInfo ? "复制原文" : "复制结果";
             copyBtn.addEventListener("click", function () {
               navigator.clipboard.writeText(msg.text || "").then(function () {
                 copyBtn.textContent = "已复制";
-                setTimeout(function () { copyBtn.textContent = "复制结果"; }, 1400);
+                setTimeout(function () { copyBtn.textContent = renderedInfo ? "复制原文" : "复制结果"; }, 1400);
               });
             });
             actions.appendChild(copyBtn);
 
-            if (msg.text && msg.text.trim().startsWith("{")) {
+            if (renderedInfo && !msg.streaming) {
+              var summaryBtn = document.createElement("button");
+              summaryBtn.type = "button";
+              summaryBtn.className = "mini-btn";
+              summaryBtn.textContent = "复制整理文本";
+              summaryBtn.addEventListener("click", function () {
+                navigator.clipboard.writeText(docCardToText(renderedInfo)).then(function () {
+                  summaryBtn.textContent = "已复制";
+                  setTimeout(function () { summaryBtn.textContent = "复制整理文本"; }, 1400);
+                });
+              });
+              actions.appendChild(summaryBtn);
+            }
+
+            if (rawPre && msg.text && msg.text.trim().startsWith("{")) {
               var fmtBtn = document.createElement("button");
               fmtBtn.type = "button";
               fmtBtn.className = "mini-btn";
@@ -1367,7 +1627,7 @@
               fmtBtn.addEventListener("click", function () {
                 try {
                   var parsed = JSON.parse(msg.text);
-                  pre.textContent = JSON.stringify(parsed, null, 2);
+                  rawPre.textContent = JSON.stringify(parsed, null, 2);
                 } catch (_) {
                   fmtBtn.textContent = "非标准 JSON";
                   setTimeout(function () { fmtBtn.textContent = "格式化 JSON"; }, 1400);

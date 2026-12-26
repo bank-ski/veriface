@@ -1,0 +1,553 @@
+openapi: 3.0.3
+info:
+  title: cpay-api 与 veriface 交互相关接口
+  version: 1.0.0
+  description: |
+    导出 `cpay-api` 中会触发或承接 veriface 交互的 HTTP 接口，供本地联调/直接测试使用（OpenAPI 3.0.3）。
+
+    覆盖范围：
+    - `POST /w/v1/oss/policy_token`：上传前置凭证（拿到 OSS 对象 key 后再调 OCR/KYC）；
+    - `POST /w/v1/user/kyc/ocr`：证件预识别，内部调用 veriface `POST /api/v2/identities/documents/preview`；
+    - `POST /w/v1/user/kyc`：提交实名认证，受理后 worker 异步调用 veriface
+      `POST /api/v2/identities/documents/verify` → `POST /api/v2/identities/documents` →
+      失败回滚 `POST /api/v2/identities/profile/delete`；
+    - `POST /w/v1/user/kyc/query`：查询实名认证状态（不调 veriface，便于验证异步结果）；
+    - `POST /w/v1/webhooks/face-kyc/approved`、`POST /w/v1/webhooks/face-kyc/failed`：
+      veriface 回调入站（`X-API-Key` 独立鉴权），便于模拟回调测试。
+
+    通用约定：
+    - 用户接口使用 `Authorization` 请求头携带 JWT（原始 token，不加 `Bearer ` 前缀；也兼容 query 参数 `Authorization`）。
+    - 业务响应 HTTP 状态码始终为 200，成功 `code=200`；失败时 `code` 为业务码（如 400/405/429/500/1033/1034/1035），
+      `data` 通常为 `null`。JWT 中间件个别分支会直接返回 HTTP 401/408/409。
+    - Webhook 接口使用独立 `X-API-Key`（等于配置 `identity.face_webhook_api_key`）；要求 `Content-Type: application/json`，
+      不允许任何 URL query 参数，请求体未知字段会被拒绝（`DisallowUnknownFields`）。
+servers:
+  - url: http://127.0.0.1:11180
+    description: 本地 cpay-api（/tmp/cpay-app.local.yml 启动）
+tags:
+  - name: Upload
+    description: 证件上传前置
+  - name: KYC
+    description: 证件预识别与实名提交
+  - name: Webhook
+    description: veriface 人脸回调入站
+paths:
+  /w/v1/oss/policy_token:
+    post:
+      tags: [Upload]
+      summary: 获取 OSS/S3 直传凭证（上传前置）
+      operationId: cpayOssPolicyToken
+      description: |
+        S3 兼容模式下返回 `mode=s3`、预签名 PUT `url`、服务端生成的对象键 `key` 和必须回传的
+        `content_type`；客户端 PUT 上传成功后把 `key` 作为 `/user/kyc/ocr` 或 `/user/kyc` 的
+        `passport_front` / `passport_back`。
+        本地联调时 `url` 通常为 `http://127.0.0.1:8082/oss/cpay-dev/user-upload/...`（经 cpay-app dev 代理）。
+      security:
+        - UserJwt: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              description: 服务端忽略请求体，传空对象 `{}` 即可
+      responses:
+        '200':
+          description: 凭证签发结果（HTTP 200；失败时 code 为业务错误码）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyTokenResponse'
+              examples:
+                s3:
+                  summary: S3 兼容模式成功
+                  value:
+                    code: 200
+                    msg: 成功
+                    data:
+                      accessid: ''
+                      host: ''
+                      expire: 1790000000
+                      signature: ''
+                      policy: ''
+                      dir: ''
+                      callback: ''
+                      mode: s3
+                      url: http://127.0.0.1:8082/oss/cpay-dev/user-upload/261226/xxx.jpg?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=...
+                      key: user-upload/261226/xxx.jpg
+                      content_type: image/jpeg
+                error:
+                  summary: 失败（如 JWT 无效/业务错误）
+                  value:
+                    code: 405
+                    msg: 请求数据异常
+                    data: null
+  /w/v1/user/kyc/ocr:
+    post:
+      tags: [KYC]
+      summary: 证件预识别（调 veriface 预识别）
+      operationId: cpayKycOcrPreview
+      description: |
+        仅识别并返回回填字段，不落库、不建档、不计失败次数。
+        内部流程：校验 JWT / 表单 / 证件类型 → 从 OSS 下载正反面 → 调用 veriface
+        `POST /api/v2/identities/documents/preview` → 巴西证件 CPF 占用查重 → 返回 `{full_name, document_number, cpf}`。
+        预识别只识别姓名与 CPF（`document_number` 固定空字符串，CPF 无则空、用户可手动填写）；模型会校验证件是否符合所选国家与证件类型，
+        不符合时返回 `code=1034` 及对应错误文案。
+        额外限制：按客户端 IP 独立限流 10 次/分钟（Redis，业务码 429）。
+        失败时 HTTP 仍为 200，`code` 可能为 400（参数）/405（业务不满足）/429（限流）/1033（证件号已存在）/1034（证件与国家/类型不符或校验未通过）等。
+      security:
+        - UserJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KycOcrPreviewRequest'
+      responses:
+        '200':
+          description: 预识别结果（HTTP 200；失败时 code 非 200）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KycOcrResponse'
+              examples:
+                success:
+                  summary: 识别成功
+                  value:
+                    code: 200
+                    msg: 成功
+                    data:
+                      full_name: MARIA TEST
+                      document_number: ''
+                      cpf: '52998224725'
+                duplicate:
+                  summary: CPF 已被其他用户占用
+                  value:
+                    code: 1033
+                    msg: 此身份证信息已被录入过，如有疑问请联系客服
+                    data: null
+                mismatch:
+                  summary: 证件与国家或证件类型不符
+                  value:
+                    code: 1034
+                    msg: 上传的证件类型与所选证件类型不符，请核对后重新上传
+                    data: null
+  /w/v1/user/kyc:
+    post:
+      tags: [KYC]
+      summary: 提交实名认证（异步调 veriface 核验/建档）
+      operationId: cpayKycSubmit
+      description: |
+        同步校验后受理并立即返回（成功 `msg="提交成功"`），实际核验由后台 worker 执行：
+        - worker 调 veriface `POST /api/v2/identities/documents/verify`（只读核验：国家/证件类型、清晰人像、有效期、号码、查重与用户绑定 + 票据）；
+        - 核验通过后：表单 CPF 与卡面 CPF 不一致或非巴西证件转人工审核（不建档、不计失败次数）；巴西证件再校验姓名并调 `POST /api/v2/identities/documents` 建档；
+        - 管理端人工审核通过后补建档；后续人脸认证由 veriface 与已录入证件人像比对，比对通过后回调直接自动通过（不再转人脸人工审核）；
+        - 管理端人工审核通过后写 `q_user_kyc_sync.state=archive_pending`，worker 用已通过资料与证件图直接调 `POST /api/v2/identities/documents` 补建档（不调用 verify）；
+        - 本地落库失败/字段不一致回滚调用 `POST /api/v2/identities/profile/delete`；
+        - 重试超限兜底清理同样调用 `POST /api/v2/identities/profile/delete`（不带条件头）。
+        同步失败直接返回业务码（如 405/1033/1034/1035），HTTP 仍为 200。
+        `q_user_kyc_sync` 在途期间重复提交相同资料会复用原任务；不同资料返回“认证资料正在同步，请稍后查询”。
+      security:
+        - UserJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KycSubmitRequest'
+      responses:
+        '200':
+          description: 受理结果（HTTP 200；失败时 code 非 200）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KycSubmitResponse'
+              examples:
+                success:
+                  summary: 受理成功
+                  value:
+                    code: 200
+                    msg: 提交成功
+                    data: null
+                rejected:
+                  summary: 业务校验失败
+                  value:
+                    code: 1034
+                    msg: 证件异常，请重新拍摄证件照片后提交
+                    data: null
+  /w/v1/user/kyc/query:
+    post:
+      tags: [KYC]
+      summary: 查询实名认证状态（辅助验证异步结果）
+      operationId: cpayKycQuery
+      description: |
+        不调用 veriface，只读取本地 `q_user_kyc` / `q_user_kyc_sync` 合成的展示状态，
+        便于在 `/user/kyc` 受理后轮询核验结果。
+        `kyc_stage` 为空表示没有进行中的处理；`auto` 自动核验中、`cleanup` 解绑清理中、
+        `manual` 人工审核中、`blocked` 需人工介入。
+      security:
+        - UserJwt: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              description: 服务端忽略请求体，传 `{}` 即可
+      responses:
+        '200':
+          description: 实名认证状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KycQueryResponse'
+              examples:
+                processing:
+                  summary: 自动核验中
+                  value:
+                    code: 200
+                    msg: 成功
+                    data:
+                      kyc_enabled: 1
+                      stat: 2
+                      real_name: MARIA TEST
+                      country_code: BRA
+                      passport_type: 1
+                      reason: ''
+                      kyc_stage: auto
+                      kyc_stage_text: 处理中
+                      kyc_stage_desc: 系统正在自动核验您的证件，通常几分钟内完成，请稍后查看结果
+  /w/v1/webhooks/face-kyc/approved:
+    post:
+      tags: [Webhook]
+      summary: veriface 人脸认证通过回调（入站）
+      operationId: cpayFaceKycWebhookApproved
+      description: |
+        由 veriface/身份服务回调，不使用用户 JWT。要求：
+        - 请求头 `X-API-Key` 等于 cpay-api `identity.face_webhook_api_key`；
+        - `Content-Type: application/json` 且 URL 不能带 query；
+        - 请求体最多 8MiB+16KiB，未知字段拒绝；
+        - `photos` 若提供必须为 3 张（类型分别为 `turn_start` / `turn_peak` / `turn_return` 各一次），
+          每张 base64 ≤2MiB、可解码 JPEG/PNG、像素 ≤16,000,000；
+        - 可选请求头 `X-Identity-Client-IP`（合法 IP 且无 zone）记录提交 IP。
+        成功 `data` 为 `{id, stat}`；人脸比对通过后直接自动通过，失败 HTTP 200 + 业务 code。
+      security:
+        - FaceWebhookApiKey: []
+      parameters:
+        - name: X-Identity-Client-IP
+          in: header
+          required: false
+          description: 可选提交来源 IP（单个合法 IP，否则忽略）
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FaceKycWebhookApprovedRequest'
+      responses:
+        '200':
+          description: 回调处理结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FaceKycWebhookResponse'
+  /w/v1/webhooks/face-kyc/failed:
+    post:
+      tags: [Webhook]
+      summary: veriface 人脸认证失败回调（入站）
+      operationId: cpayFaceKycWebhookFailed
+      description: |
+        由 veriface/身份服务回调的失败事件，不使用用户 JWT。鉴权与请求体限制同上；
+        `event_id` 必须为 UUID，`occurred_at` 不能晚于服务器当前时间 2 分钟以上，
+        `failure_code` 固定为 `IDENTITY_DOCUMENT_FACE_MISMATCH`，`photos` 必须为 3 张抓拍。
+        成功返回 `{code:200,msg:"成功",data:null}`。
+      security:
+        - FaceWebhookApiKey: []
+      parameters:
+        - name: X-Identity-Client-IP
+          in: header
+          required: false
+          description: 可选提交来源 IP
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FaceKycWebhookFailedRequest'
+      responses:
+        '200':
+          description: 回调处理结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FaceKycWebhookResponse'
+components:
+  securitySchemes:
+    UserJwt:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: 用户登录 JWT（原始 token，无需 Bearer 前缀；也兼容 query 参数 Authorization）
+    FaceWebhookApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: veriface 回调独立 API Key（cpay-api identity.face_webhook_api_key）
+  schemas:
+    KycOcrPreviewRequest:
+      type: object
+      required: [country_code, passport_type, passport_front]
+      properties:
+        country_code:
+          type: string
+          minLength: 1
+          maxLength: 3
+          description: 国家三字码，如 BRA（服务端会转大写）
+          example: BRA
+        passport_type:
+          type: integer
+          enum: [1, 2, 5, 6, 7]
+          description: 1=CIN，2=护照，5=CNH，6=RG，7=外国身份证
+          example: 1
+        passport_front:
+          type: string
+          maxLength: 200
+          description: 证件正面 OSS 对象 key（如 user-upload/261226/xxx.jpg）
+        passport_back:
+          type: string
+          maxLength: 200
+          description: 证件背面 OSS 对象 key；passport_type=2 时不需要/不能传
+    KycSubmitRequest:
+      type: object
+      required: [country_code, real_name, passport_front]
+      properties:
+        country_code:
+          type: string
+          minLength: 1
+          maxLength: 3
+          description: 国家三字码（服务端转大写）
+          example: BRA
+        real_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: 姓名
+        passport_type:
+          type: integer
+          enum: [1, 2, 5, 6, 7]
+          default: 1
+          description: 1=CIN，2=护照，5=CNH，6=RG，7=外国身份证；0/省略按 CIN
+          example: 1
+        passport_id:
+          type: string
+          maxLength: 20
+          description: 证件号/CPF；CIN/CNH 必填 11 位合法 CPF，护照/RG/外国身份证可空（非空仍需合法 CPF）
+        passport_front:
+          type: string
+          maxLength: 200
+          description: 证件正面 OSS 对象 key
+        passport_back:
+          type: string
+          maxLength: 200
+          description: 证件背面 OSS 对象 key；passport_type=2 时不传，其余必填
+    KycOcrResponse:
+      type: object
+      required: [code, msg]
+      properties:
+        code:
+          type: integer
+          example: 200
+        msg:
+          type: string
+        data:
+          type: object
+          nullable: true
+          properties:
+            full_name:
+              type: string
+              description: 识别出的姓名
+            document_number:
+              type: string
+              description: 固定空字符串（预识别不再提取证件号，保留字段兼容）
+            cpf:
+              type: string
+              description: 卡面印刷且校验位有效的 CPF；无 CPF 为空字符串
+    KycSubmitResponse:
+      type: object
+      required: [code, msg]
+      properties:
+        code:
+          type: integer
+          example: 200
+        msg:
+          type: string
+          example: 提交成功
+        data:
+          type: object
+          nullable: true
+          additionalProperties: true
+    KycQueryResponse:
+      type: object
+      required: [code, msg]
+      properties:
+        code:
+          type: integer
+          example: 200
+        msg:
+          type: string
+        data:
+          type: object
+          nullable: true
+          properties:
+            kyc_enabled:
+              type: integer
+              description: 1 开启 / 2 关闭
+            stat:
+              type: integer
+              description: 0 未提交 / 1 通过 / 2 审核中 / 3 拒绝
+            real_name:
+              type: string
+            country_code:
+              type: string
+            passport_type:
+              type: integer
+            reason:
+              type: string
+            kyc_stage:
+              type: string
+              enum: ['', auto, cleanup, manual, blocked]
+            kyc_stage_text:
+              type: string
+            kyc_stage_desc:
+              type: string
+    PolicyTokenResponse:
+      type: object
+      required: [code, msg]
+      properties:
+        code:
+          type: integer
+          example: 200
+        msg:
+          type: string
+        data:
+          type: object
+          nullable: true
+          properties:
+            accessid:
+              type: string
+              description: 仅阿里云模式有值；S3 模式为空字符串
+            host:
+              type: string
+              description: 仅阿里云模式有值；S3 模式为空字符串
+            expire:
+              type: integer
+              format: int64
+              description: 凭证过期时间（Unix 秒）
+            signature:
+              type: string
+              description: 仅阿里云模式有值；S3 模式为空字符串
+            policy:
+              type: string
+              description: 仅阿里云模式有值；S3 模式为空字符串
+            dir:
+              type: string
+              description: 仅阿里云模式有值；S3 模式为空字符串
+            callback:
+              type: string
+              description: 仅阿里云模式有值；S3 模式为空字符串
+            mode:
+              type: string
+              enum: [s3]
+              description: S3 兼容模式固定返回 `s3`
+            url:
+              type: string
+              format: uri
+              description: S3 模式预签名 PUT 地址（本地走 8082 /oss 代理）
+            key:
+              type: string
+              description: S3 模式服务端生成的对象键（提交 OCR/KYC 时作为 passport_front/passport_back）
+            content_type:
+              type: string
+              description: S3 模式 PUT 时必须回传的 Content-Type（如 image/jpeg）
+    FaceKycCapturePhoto:
+      type: object
+      required: [type, mime_type, timestamp, base64]
+      properties:
+        type:
+          type: string
+          enum: [turn_start, turn_peak, turn_return]
+        mime_type:
+          type: string
+          enum: [image/jpeg, image/png]
+        timestamp:
+          type: integer
+          format: int64
+          minimum: 0
+        base64:
+          type: string
+          description: 抓拍图片 Base64（严格标准编码，解码后 ≤2MiB，JPEG/PNG 像素 ≤16,000,000）
+    FaceKycWebhookPhotoList:
+      type: array
+      description: 3 张会话抓拍，类型必须为 turn_start/turn_peak/turn_return 各一张
+      minItems: 3
+      maxItems: 3
+      items:
+        $ref: '#/components/schemas/FaceKycCapturePhoto'
+    FaceKycWebhookApprovedRequest:
+      type: object
+      additionalProperties: false
+      required: [user_id]
+      properties:
+        user_id:
+          type: string
+          pattern: '^[1-9][0-9]{0,18}$'
+          description: 用户数字 ID（正整数字符串，最长 19 位）
+        face_image:
+          type: string
+          maxLength: 1024
+          description: 人脸照片路径（可选）
+        photos:
+          $ref: '#/components/schemas/FaceKycWebhookPhotoList'
+        enrollment_phase:
+          type: string
+          enum: [prepare, saved]
+          description: 回调阶段（可选）
+    FaceKycWebhookFailedRequest:
+      type: object
+      additionalProperties: false
+      required: [user_id, event_id, occurred_at, failure_code, photos]
+      properties:
+        user_id:
+          type: string
+          pattern: '^[1-9][0-9]{0,18}$'
+        event_id:
+          type: string
+          format: uuid
+        occurred_at:
+          type: string
+          format: date-time
+          description: 事件时间；不能比服务器当前时间晚超过 2 分钟
+        failure_code:
+          type: string
+          enum: [IDENTITY_DOCUMENT_FACE_MISMATCH]
+        photos:
+          $ref: '#/components/schemas/FaceKycWebhookPhotoList'
+    FaceKycWebhookResponse:
+      type: object
+      required: [code, msg]
+      properties:
+        code:
+          type: integer
+          example: 200
+        msg:
+          type: string
+          example: 成功
+        data:
+          type: object
+          nullable: true
+          description: 通过回调成功时为 `{id, stat}`；失败回调为 null
+          additionalProperties: true

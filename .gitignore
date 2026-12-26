@@ -50,5 +50,5 @@ deploy/*.env.bak
 /models/ppocr/ppocrv5_latin_dict.txt
 /models/ppocr/*.yml
 /models/ppocr/doc_ori_inference.yml
-/a2a-server
+/ocr-server
 web/identity-face/vite.local.config.ts

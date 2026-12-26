@@ -1,0 +1,463 @@
+openapi: 3.0.3
+info:
+  title: veriface face-server API
+  version: 1.0.0
+  description: |
+    veriface 仓库 `cmd/face-server` 提供的人脸/活体/动作/OCR 服务 HTTP API（OpenAPI 3.0.3 导出，供联调/测试导入）。
+
+    - 默认本地地址：`http://127.0.0.1:8092`。
+    - 无鉴权，仅用于本机回环测试（不要直接暴露公网）。
+    - 所有文件上传接口均为 `multipart/form-data`，单文件大小上限 12MB（`maxImageBytes`）。
+    - 错误响应统一为 `{"error":{"code":"...","message":"..."}}`；常见 status/code：
+      400 `BAD_REQUEST`、405 `METHOD_NOT_ALLOWED`、422 `NO_FACE`/`LOW_QUALITY`/`LIVENESS_FAILED`、
+      500 `INTERNAL`、502 `OCR_ERROR`/`OCR_UNAVAILABLE`。
+    - `/face/` 静态体验页与 `/` 302 跳转未列入本规格；`/api` 返回端点索引 JSON。
+    - `udpay` 适配层接口见同目录 `veriface-udpay.yaml`。
+servers:
+  - url: http://127.0.0.1:8092
+    description: 本地 face-server
+tags:
+  - name: Face
+    description: 人脸检测、比对、活体与动作判定
+  - name: OCR
+    description: OCR 代理（固定 local 供应商，经 doc-ori 方向归一后调用大模型）
+  - name: Health
+    description: 健康与端点索引
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: 服务健康与阈值信息
+      operationId: health
+      security: []
+      responses:
+        '200':
+          description: 服务健康
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /api:
+    get:
+      tags: [Health]
+      summary: 端点索引 JSON
+      operationId: index
+      security: []
+      responses:
+        '200':
+          description: 端点索引
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexResponse'
+  /ocr:
+    post:
+      tags: [OCR]
+      summary: OCR / 证件 KIE 识别代理
+      operationId: ocr
+      description: |
+        先经 doc-ori 方向归一（模型缺失/失败时保留原图），再经固定 `local` 供应商调用 `-ocr-url`
+        指定的 OpenAI 兼容模型服务，默认 `max_tokens=4096`，不传 `response_format`。
+        `mode` 支持官方任务指令（`text`/`table`/`formula`/`seal`/`chart`）、`custom`（配合 `fields`）
+        以及证件预设 `br_rg`/`br_cin`/`br_cnh`（其余值回退 `text`）。
+        KIE 模式返回 `fields`；巴西证件会校验 CPF 校验位并做 CNH 的 CPF 回收、RG 号码形状校验。
+      security: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image:
+                  type: string
+                  format: binary
+                  description: 待识别图片（单张，≤12MB）
+                mode:
+                  type: string
+                  default: text
+                  enum: [text, table, formula, seal, chart, custom, br_rg, br_cin, br_cnh]
+                  description: 识别模式；不传默认 `text`
+                fields:
+                  type: string
+                  description: 仅 `mode=custom` 使用，逗号或分号分隔的字段名列表
+      responses:
+        '200':
+          description: 识别结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcrResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /action:
+    post:
+      tags: [Face]
+      summary: 单帧动作判定
+      operationId: action
+      description: |
+        检测单帧人脸并输出关键点比值；`action` 为空或未知时 `pass=false`。
+        判定阈值：`straight` |yaw_ratio|≤0.15；`turn_left` yaw_ratio≤-0.20；`turn_right` yaw_ratio≥0.20；
+        `mouth_open` 在 `baseline>0` 且 mouth_ratio≥baseline×1.08 时通过。
+      security: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image:
+                  type: string
+                  format: binary
+                  description: 单帧图片（≤12MB）
+                action:
+                  type: string
+                  enum: [straight, turn_left, turn_right, mouth_open]
+                  description: 动作类型
+                baseline:
+                  type: number
+                  description: 嘴部基准比值（`mouth_open` 使用）
+      responses:
+        '200':
+          description: 动作判定结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /compare:
+    post:
+      tags: [Face]
+      summary: 两张人脸一致性比对
+      operationId: compare
+      description: 提取两张图中的最大人脸并用 SFace 余弦相似度比对；默认阈值 0.30。
+      security: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [a, b]
+              properties:
+                a:
+                  type: string
+                  format: binary
+                  description: 图片 A（≤12MB）
+                b:
+                  type: string
+                  format: binary
+                  description: 图片 B（≤12MB）
+                threshold:
+                  type: number
+                  format: float
+                  minimum: 0
+                  maximum: 1
+                  default: 0.30
+                  description: 可选比对阈值（0–1）
+      responses:
+        '200':
+          description: 比对结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompareResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /verify:
+    post:
+      tags: [Face]
+      summary: 证件照与 N 张自拍 1:1 比对
+      operationId: verify
+      description: 从 `document` 提取人脸，与全部 `probe` 逐一比对，取最高相似度判定 `match`。
+      security: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [document, probe]
+              properties:
+                document:
+                  type: string
+                  format: binary
+                  description: 证件照（必须且仅 1 张，≤12MB）
+                probe:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                  description: 自拍/探头照片（至少 1 张，可多张）
+                threshold:
+                  type: number
+                  format: float
+                  minimum: 0
+                  maximum: 1
+                  default: 0.35
+                  description: 可选相似度阈值（0–1）
+      responses:
+        '200':
+          description: 比对结果（含逐张 probe 明细）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifyResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /liveness:
+    post:
+      tags: [Face]
+      summary: 多帧静默活体投票
+      operationId: liveness
+      description: 对多帧图片执行 MiniFASNetV2 静默活体投票；任一攻击帧判 `spoof`，否则按 live_ratio 判 `real`/`fuzzy`。
+      security: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [frame]
+              properties:
+                frame:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                  description: 帧图片（至少 1 张，可多张，每张 ≤12MB）
+                threshold:
+                  type: number
+                  format: float
+                  default: 0.85
+                  description: 单帧活体概率阈值
+                live_ratio:
+                  type: number
+                  format: float
+                  default: 0.5
+                  description: 判 real 所需最低活体帧比例
+      responses:
+        '200':
+          description: 活体投票结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LivenessResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '500': { $ref: '#/components/responses/InternalError' }
+components:
+  responses:
+    BadRequest:
+      description: 请求格式或上传内容错误
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnprocessableEntity:
+      description: 图片质量/人脸/活体校验不通过
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BadGateway:
+      description: 上游大模型服务错误
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: 服务内部错误
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    FaceError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/FaceError'
+    HealthResponse:
+      type: object
+      required: [status, model_version, match_threshold, liveness_threshold, live_ratio, time]
+      properties:
+        status:
+          type: string
+          example: ok
+        model_version:
+          type: string
+        match_threshold:
+          type: number
+        liveness_threshold:
+          type: number
+        live_ratio:
+          type: number
+        time:
+          type: string
+          format: date-time
+    IndexResponse:
+      type: object
+      required: [service, endpoints, model_version]
+      properties:
+        service:
+          type: string
+          example: minicpm-ocr face service
+        endpoints:
+          type: object
+          additionalProperties:
+            type: string
+        model_version:
+          type: string
+    FaceBox:
+      type: object
+      required: [x1, y1, x2, y2, score, landmarks]
+      properties:
+        x1:
+          type: number
+        y1:
+          type: number
+        x2:
+          type: number
+        y2:
+          type: number
+        score:
+          type: number
+        landmarks:
+          type: array
+          description: 5 个人脸关键点 [x,y]
+          items:
+            type: array
+            items:
+              type: number
+            minItems: 2
+            maxItems: 2
+    OcrResponse:
+      type: object
+      required: [mode, prompt, text, elapsed_ms]
+      properties:
+        mode:
+          type: string
+        prompt:
+          type: string
+          description: 实际发送给大模型的提示词
+        text:
+          type: string
+          description: 模型原始输出
+        fields:
+          type: object
+          additionalProperties: true
+          description: KIE 模式解析出的字段对象（含 cpf/rg_number 等校验结果）
+        cpf_valid:
+          type: boolean
+          description: 仅识别到 CPF 时出现，表示 CPF 校验位是否通过
+        model:
+          type: string
+        elapsed_ms:
+          type: integer
+        truncated:
+          type: boolean
+          description: finish_reason=length 时为 true
+        rotation_degrees:
+          type: integer
+          description: doc-ori 施加的顺时针修正角（0/90/180/270）；0 时省略
+    ActionResponse:
+      type: object
+      required: [face_found, yaw_ratio, mouth_ratio, pass]
+      properties:
+        face_found:
+          type: boolean
+        yaw_ratio:
+          type: number
+        mouth_ratio:
+          type: number
+        pass:
+          type: boolean
+    CompareResponse:
+      type: object
+      required: [similarity, threshold, match]
+      properties:
+        similarity:
+          type: number
+        threshold:
+          type: number
+        match:
+          type: boolean
+        a_face:
+          $ref: '#/components/schemas/FaceBox'
+        b_face:
+          $ref: '#/components/schemas/FaceBox'
+    ProbeResult:
+      type: object
+      required: [index]
+      properties:
+        index:
+          type: integer
+        filename:
+          type: string
+        similarity:
+          type: number
+        face:
+          $ref: '#/components/schemas/FaceBox'
+        error:
+          $ref: '#/components/schemas/FaceError'
+    VerifyResponse:
+      type: object
+      required: [match, similarity, threshold, model_version, probes]
+      properties:
+        match:
+          type: boolean
+        similarity:
+          type: number
+          description: 所有成功 probe 中的最高相似度
+        threshold:
+          type: number
+        model_version:
+          type: string
+        document_face:
+          $ref: '#/components/schemas/FaceBox'
+        probes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProbeResult'
+    LivenessResponse:
+      type: object
+      required: [status, min_score, live_ratio, frame_scores, live_frames, attack_frames, model_version, frames]
+      properties:
+        status:
+          type: string
+          enum: [real, spoof, fuzzy]
+        min_score:
+          type: number
+        live_ratio:
+          type: number
+        frame_scores:
+          type: array
+          items:
+            type: number
+        live_frames:
+          type: integer
+        attack_frames:
+          type: integer
+        model_version:
+          type: string
+        frames:
+          type: integer

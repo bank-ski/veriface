@@ -1,0 +1,212 @@
+package domain
+
+import (
+	"bytes"
+	"regexp"
+	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+
+	"veriface/internal/core/ocr/kie"
+)
+
+// allowedDocumentTypes / backOptionalDocumentTypes 复刻 C# UdpayValidation。
+var allowedDocumentTypes = map[string]bool{
+	"passport": true, "br_cin": true, "br_rg": true,
+	"national_id": true, "cn_resident_id": true, "br_cnh": true,
+}
+
+var backOptionalDocumentTypes = map[string]bool{"passport": true, "br_cnh": true}
+
+// ResolveDocumentType 解析请求的 document_type：返回用于校验、归档与引擎的证件
+// 类型。除原有 6 类外，额外接受巴西历史版本/族级别名（如 br_rg_2018、
+// br_rg_legacy_MG、br_cnh_legacy*），别名归并到基础证件类型。
+func ResolveDocumentType(raw string) (string, bool) {
+	key := strings.ToLower(strings.TrimSpace(raw))
+	if allowedDocumentTypes[key] {
+		return key, true
+	}
+	if base, ok := kie.ResolveDocumentBase(key); ok {
+		return base, true
+	}
+	return "", false
+}
+
+// ValidateDocumentIssuingCountry 校验请求所选签发国与证件类型的固定签发国是否一致：
+// 巴西 CIN/RG/CNH 固定为 BR，中国居民身份证固定为 CN；未传签发国时放行，
+// 护照与其他国家证件由模型按签发国与证件类型进一步核验。
+func ValidateDocumentIssuingCountry(documentType, issuingCountry string) *APIError {
+	country := strings.ToUpper(strings.TrimSpace(issuingCountry))
+	if country == "" {
+		return nil
+	}
+	expected := ""
+	switch kie.DocumentBase(documentType) {
+	case "br_cin", "br_rg", "br_cnh":
+		expected = "BR"
+	case "cn_resident_id":
+		expected = "CN"
+	}
+	if expected != "" && country != expected {
+		return NewError("IDENTITY_DOCUMENT_COUNTRY_MISMATCH")
+	}
+	return nil
+}
+
+// BackOptional 表示该证件类型允许缺少背面（护照、CNH）。
+func BackOptional(documentType string) bool {
+	return backOptionalDocumentTypes[documentType]
+}
+
+// documentNumberOptional 表示证件号可缺省的类型：护照与外国身份证的卡面号码
+// 并非所有国家都会印刷，业务只要求清晰人像与姓名；空缺时不阻断建档，仅跳过号码查重。
+func documentNumberOptional(documentType string) bool {
+	return documentType == "passport" || documentType == "national_id"
+}
+
+// ResolveDocumentNumber 归一化证件号；可缺省类型在缺失或格式非法时按空号码处理，
+// 由调用方跳过指纹查重；其余类型保持原有 REQUIRED / INVALID 打回。
+func ResolveDocumentNumber(documentType, raw string) (string, *APIError) {
+	if normalized, ok := NormalizeDocumentNumber(raw); ok {
+		return normalized, nil
+	}
+	if documentNumberOptional(documentType) {
+		return "", nil
+	}
+	if strings.TrimSpace(raw) == "" {
+		return "", NewError("IDENTITY_DOCUMENT_NUMBER_REQUIRED")
+	}
+	return "", NewError("IDENTITY_DOCUMENT_NUMBER_INVALID")
+}
+
+var docNumberPattern = regexp.MustCompile(`^[A-Z0-9]+$`)
+
+// NormalizeDocumentNumber 复刻 C#：NFKC 归一化、去空白/./-、大写、1–64 位字母数字。
+func NormalizeDocumentNumber(raw string) (string, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return "", false
+	}
+	normalized := strings.ToUpper(norm.NFKC.String(raw))
+	normalized = strings.NewReplacer(" ", "", ".", "", "-", "").Replace(normalized)
+	if normalized == "" || len(normalized) > 64 || !docNumberPattern.MatchString(normalized) {
+		return "", false
+	}
+	return normalized, true
+}
+
+// ValidateUserID 复刻 C# UdpayValidation.ValidateUserId：去空白、1–256、无控制字符。
+func ValidateUserID(raw string) (string, *APIError) {
+	if strings.TrimSpace(raw) == "" {
+		return "", NewError("IDENTITY_INVALID")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > 256 || strings.ContainsFunc(trimmed, unicode.IsControl) {
+		return "", NewError("IDENTITY_INVALID")
+	}
+	return trimmed, nil
+}
+
+// ValidateDocumentExtraction 对引擎识别结果做成功、过期、号码与姓名判定；verify 与 enroll 共用。
+func ValidateDocumentExtraction(documentType string, extracted *DocumentExtractionOutcome, requireName bool) (string, *APIError) {
+	if extracted == nil {
+		return "", NewError("IDENTITY_DOCUMENT_FIELDS_UNREADABLE")
+	}
+	if !extracted.Success {
+		return "", NewError(extracted.ErrorCode)
+	}
+	if extracted.IsExpired {
+		if documentType == "passport" {
+			return "", NewError("IDENTITY_PASSPORT_EXPIRED")
+		}
+		return "", NewError("IDENTITY_DOCUMENT_EXPIRED")
+	}
+	normalized, apiErr := ResolveDocumentNumber(documentType, extracted.DocumentNumber)
+	if apiErr != nil {
+		return "", apiErr
+	}
+	if requireName && strings.TrimSpace(extracted.FullName) == "" {
+		return "", NewError("IDENTITY_DOCUMENT_FIELDS_UNREADABLE")
+	}
+	return normalized, nil
+}
+
+// ValidateDocumentPortrait 校验证件抽取结果包含清晰人像与可用人脸向量。
+func ValidateDocumentPortrait(documentType string, extracted *DocumentExtractionOutcome) *APIError {
+	if extracted == nil {
+		return NewError("IDENTITY_DOCUMENT_FIELDS_UNREADABLE")
+	}
+	if len(extracted.Portrait) == 0 || len(extracted.FaceEmbedding) == 0 {
+		if documentType == "passport" {
+			return NewError("IDENTITY_PASSPORT_INVALID")
+		}
+		return NewError("IDENTITY_DOCUMENT_NO_FACE")
+	}
+	return nil
+}
+
+// ValidateDocumentSides 校验证件正反面组合：护照不接受反面；要求背面的类型不得缺背面。
+func ValidateDocumentSides(documentType string, back []byte) *APIError {
+	if documentType == "passport" && len(back) > 0 {
+		return NewError("IDENTITY_INVALID")
+	}
+	if len(back) == 0 && !BackOptional(documentType) {
+		return NewError("IDENTITY_DOCUMENT_BACK_REQUIRED")
+	}
+	return nil
+}
+
+// SameSides 判定正反面是否字节相同，以及该证件类型是否容忍相同（CNH 忽略背面）。
+func SameSides(documentType string, front, back []byte) (same, tolerated bool) {
+	if len(back) == 0 || !bytes.Equal(front, back) {
+		return false, false
+	}
+	return true, documentType == "br_cnh"
+}
+
+// ResolvePreviewFields 把预识别结果规整为对外字段：只保留姓名与 CPF，
+// 预识别不提取证件号，document_number 固定为空字符串；过期按空字段返回。
+func ResolvePreviewFields(out *DocumentPreviewOutcome) DocumentFields {
+	if out == nil || out.IsExpired {
+		return DocumentFields{}
+	}
+	return DocumentFields{
+		FullName: strings.TrimSpace(out.FullName),
+		CPF:      strings.TrimSpace(out.CPF),
+	}
+}
+
+// ValidateFieldsReceipt 校验证件字段回执（X-Identity-Include-Document-Fields）：
+// 未带回执头时返回 includeFields=false 并通过；带上时要求操作 ID、回调密钥与正确 HMAC。
+func ValidateFieldsReceipt(webhookKey, apiKey, rawOperationID, userID, documentType, header string, front, back []byte, hasOperationID bool) (bool, *APIError) {
+	if strings.TrimSpace(header) == "" {
+		return false, nil
+	}
+	if !hasOperationID || strings.TrimSpace(rawOperationID) == "" {
+		return false, NewError("IDENTITY_DOCUMENT_FIELDS_FORBIDDEN")
+	}
+	if webhookKey == "" {
+		return false, NewError("IDENTITY_CALLBACK_NOT_CONFIGURED")
+	}
+	expected := ComputeDocumentFieldsHMAC(webhookKey, apiKey, strings.TrimSpace(rawOperationID), userID, documentType, front, back)
+	if !FixedTimeEquals(strings.ToLower(strings.TrimSpace(header)), expected) {
+		return false, NewError("IDENTITY_DOCUMENT_FIELDS_FORBIDDEN")
+	}
+	return true, nil
+}
+
+// CheckDocumentFingerprint 判定证件号指纹是否已被登记：命中返回已录入错误。
+func CheckDocumentFingerprint(existing *IdentityProfile) *APIError {
+	if existing != nil {
+		return NewError("IDENTITY_DOCUMENT_ALREADY_RECORDED")
+	}
+	return nil
+}
+
+// CheckDocumentBinding 判定用户是否已绑定其他证件：已绑定返回 IDENTITY_EXISTS。
+func CheckDocumentBinding(profile *IdentityProfile) *APIError {
+	if profile != nil && profile.DocumentBound() {
+		return NewError("IDENTITY_EXISTS")
+	}
+	return nil
+}

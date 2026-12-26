@@ -25,8 +25,8 @@
 
 ## 统计口径
 
-- 仅统计已注册且可达的路由（来源：`cmd/face-server/main.go`、`cmd/a2a-server/main.go`、`internal/adapter/udpay/server.go`）；
-- 接口规模：`face-server` 5 个业务 API、`udpay` 16 个业务端点、`a2a-server` 4 类协议面（A2A JSON-RPC、A2A HTTP+JSON、OpenAI Chat Completions、OpenAI Models）、`llama-server` 1 个推理端点。
+- 仅统计已注册且可达的路由（来源：`cmd/face-server/main.go`、`internal/api/server.go`）；
+- 接口规模：`face-server` 5 个业务 API、`udpay` 8 个业务端点、`llama-server` 1 个推理端点。
 
 ## 文档索引
 
@@ -36,7 +36,6 @@
 4. 流程文档：
    - [01-OCR识别（v1）](流程/01-OCR识别-v1.md)
    - [02-人脸核验与活体（v1）](流程/02-人脸核验与活体-v1.md)
-   - [03-A2A智能体与 OpenAI 协议面（v1）](流程/03-A2A智能体-v1.md)
    - [04-UDPay身份适配（v1）](流程/04-UDPay身份适配-v1.md)
    - [05-UDPay接口调用链（v1）](流程/05-UDPay接口调用链-v1.md)
 5. [功能/03-领域术语表](功能/03-领域术语表.md)：核心术语、状态枚举与代码映射；
@@ -45,3 +44,5 @@
 8. [功能/06-容器化镜像](功能/06-容器化镜像.md)：镜像划分、构建推送、运行时依赖与 K8s 交接；
 9. [功能/07-环境变量对照清单](功能/07-环境变量对照清单.md)：`udpay` 有效变量、忽略项与部署配置清单；
 10. [功能/08-生产部署](功能/08-生产部署.md)：生产拓扑、K8s / Compose 部署清单、升级与验收。
+11. [功能/09-防伪检测](功能/09-防伪检测.md)：同源检测（双图比对）算法、阈值与评测基线。
+12. [功能/10-数据表ER设计](功能/10-数据表ER设计.md)：7 张数据表 ER 图、逻辑关联与约束说明。

@@ -1,17 +1,22 @@
 package face
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"math"
 )
 
 const (
-	modelVersion   = "sface-128d-1.0.2"
-	yunetInputSize = 640
-	fasInputSize   = 80
-	liveIndex      = 1
+	modelVersion        = "sface-128d-1.0.2"
+	yunetInputSize      = 640
+	fasInputSize        = 80
+	liveIndex           = 1
+	portraitCropScale   = 2.2
+	portraitSize        = 512
+	portraitJPEGQuality = 90
 )
 
 // Config configures the face engine.
@@ -89,27 +94,57 @@ func (e *Engine) Extract(data []byte) ([]float32, []FaceBox, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	feat, _, boxes, err := e.extractLargest(img)
+	return feat, boxes, err
+}
+
+// ExtractPortrait 返回最大人脸的嵌入与证件人像裁剪图（JPEG）。
+// 检测阈值、五点关键点与嵌入有效性共同作为“清晰人像”判定。
+func (e *Engine) ExtractPortrait(data []byte) ([]float32, []byte, []FaceBox, error) {
+	img, err := decodeImage(data)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	feat, box, boxes, err := e.extractLargest(img)
+	if err != nil {
+		return nil, nil, boxes, err
+	}
+	crop, err := cropWithMargin(img, *box, portraitCropScale, portraitSize)
+	if err != nil {
+		return nil, nil, boxes, err
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, crop, &jpeg.Options{Quality: portraitJPEGQuality}); err != nil {
+		return nil, nil, boxes, fmt.Errorf("encode portrait: %w", err)
+	}
+	return feat, buf.Bytes(), boxes, nil
+}
+
+func (e *Engine) extractLargest(img *image.RGBA) ([]float32, *FaceBox, []FaceBox, error) {
 	boxes, err := e.detect(img, e.cfg.AnalysisThreshold)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	box := largestFace(boxes)
 	if box == nil {
-		return nil, boxes, newError(CodeNoFace, "未检测到人脸")
+		return nil, nil, boxes, newError(CodeNoFace, "未检测到人脸")
 	}
 	if !box.HasLandmarks {
-		return nil, boxes, newError(CodeNoFace, "关键点缺失，无法对齐")
+		return nil, nil, boxes, newError(CodeNoFace, "关键点缺失，无法对齐")
+	}
+	if box.Area() <= 0 {
+		return nil, nil, boxes, newError(CodeNoFace, "人像区域无效")
 	}
 	aligned := alignCrop(img, box.Landmarks)
 	out, err := e.rec.run(toCHW(aligned, false))
 	if err != nil {
-		return nil, boxes, err
+		return nil, nil, boxes, err
 	}
 	feat := out[0].Float32
 	if !l2Normalize(feat) {
-		return nil, boxes, fmt.Errorf("SFace 输出无效的人脸特征")
+		return nil, nil, boxes, fmt.Errorf("SFace 输出无效的人脸特征")
 	}
-	return feat, boxes, nil
+	return feat, box, boxes, nil
 }
 
 // ExtractLargest picks the largest face across multiple frames and returns its

@@ -1,0 +1,13 @@
+You are validating an identity document image. Return only a JSON object with exactly these keys: {{fields}}. Every key must be present.
+
+{{image_roles}}
+
+Expected document: {{expected_document}}
+Expected issuing country: {{expected_country}}
+{{country_rule}}
+- "name": full name of the document holder only; exclude parents' names (Filiação, Nome do Pai, Nome da Mãe), issuer names, and social names. Use "###" when not visible or unreadable.
+- "cpf": CPF of the document holder only, 11 digits without punctuation; only extract a CPF printed on the document. Never use RG, CNH registration, passport, or other document numbers. Use "###" if the document has no CPF or it is unreadable.
+- "country_matches": "yes" if the document was issued by the expected country; otherwise "no".
+- "document_type_matches": "yes" if the image shows the expected document; otherwise "no".
+Do not guess or complete missing characters. Output the JSON object and nothing else.
+Example output: {{example}}

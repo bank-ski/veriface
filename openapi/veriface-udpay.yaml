@@ -1,0 +1,813 @@
+openapi: 3.0.3
+info:
+  title: veriface UDPay 身份适配层 API
+  version: 1.0.0
+  description: |
+    veriface 仓库 `cmd/udpay` 提供的 UDPay 身份适配层 HTTP API（OpenAPI 3.0.3 导出，供联调/测试导入）。
+
+    - 默认本地地址：`http://127.0.0.1:8095`；容器/生产地址通常为 `http://127.0.0.1:3001`。
+    - 鉴权：除健康探针外，大部分接口要求请求头 `X-API-Key`（等于服务端 `DEFAULT_API_KEY`）；
+      采集页使用的 `session-info` / `capture` 使用 `X-Face-Embed-Token`。
+    - 错误响应统一为 `{status:"error", message, code, requestId}`，状态码与错误码目录见 `ErrorResponse`。
+    - 限流：默认每 IP 每分钟 120 次（`RATE_LIMIT_PERMIT_PER_MINUTE`），超限返回 429 `RATE_LIMIT_EXCEEDED`。
+    - 响应默认带 `Cache-Control: no-store`。
+    - 除特别说明外，`document_type` 支持基础类型 `passport` / `br_cin` / `br_rg` / `br_cnh` /
+      `national_id` / `cn_resident_id`，以及巴西历史版本别名（如 `br_cin_2022`、`br_rg_2018`、
+      `br_rg_legacy`、`br_rg_legacy_<UF>`、`br_cnh_2025`、`br_cnh_legacy`、`br_cnh_legacy_<XX>`）。
+servers:
+  - url: http://127.0.0.1:8095
+    description: 本地裸跑（默认 PORT）
+  - url: http://127.0.0.1:3001
+    description: 容器运行（veriface-api）
+tags:
+  - name: Health
+    description: 存活/就绪探针
+  - name: Documents
+    description: 证件核验、预识别、建档与解绑
+  - name: Sessions
+    description: 人脸采集会话
+  - name: Capture
+    description: 采集页会话查询与抓拍提交
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: 存活探针
+      operationId: healthLive
+      security: []
+      responses:
+        '200':
+          description: 服务存活
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthLiveResponse'
+  /health/live:
+    get:
+      tags: [Health]
+      summary: 存活探针（别名）
+      operationId: healthLiveAlias
+      security: []
+      responses:
+        '200':
+          description: 服务存活
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthLiveResponse'
+  /api/health:
+    get:
+      tags: [Health]
+      summary: 存活探针（/api 前缀别名）
+      operationId: apiHealthLive
+      security: []
+      responses:
+        '200':
+          description: 服务存活
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthLiveResponse'
+  /api/health/live:
+    get:
+      tags: [Health]
+      summary: 存活探针（/api 前缀别名）
+      operationId: apiHealthLiveAlias
+      security: []
+      responses:
+        '200':
+          description: 服务存活
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthLiveResponse'
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: 就绪探针（DB Ping）
+      operationId: healthReady
+      security: []
+      responses:
+        '200':
+          description: 服务就绪
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthReadyResponse'
+        '503':
+          description: 服务未就绪
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthReadyResponse'
+  /api/health/ready:
+    get:
+      tags: [Health]
+      summary: 就绪探针（/api 前缀别名）
+      operationId: apiHealthReady
+      security: []
+      responses:
+        '200':
+          description: 服务就绪
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthReadyResponse'
+        '503':
+          description: 服务未就绪
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthReadyResponse'
+  /api/v2/identities/documents:
+    post:
+      tags: [Documents]
+      summary: 证件建档（enroll）
+      operationId: saveDocument
+      description: |
+        上传证件正反面并建档。可带 `X-Identity-Operation-ID` 做幂等操作；
+        带 `X-Identity-Verification-ID` 时复用 verify 票据（校验用户/证件类型/签发国/原图摘要一致），不再重复识别；
+        `X-Identity-Include-Document-Fields` 校验字段回执 HMAC 后可返回识别字段（不匹配返回 403）。
+        识别时同时校验证件是否符合 `document_type` 与 `issuing_country`，不符返回 422
+        `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`；提取清晰人像裁剪图与
+        人脸向量，档案只保存人像裁剪图与人脸向量（不保存证件正反面完整照片）。
+        成功返回 201 Profile；正反面字节相同时除 br_cnh 外返回 422。
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OperationId'
+        - $ref: '#/components/parameters/VerificationId'
+        - $ref: '#/components/parameters/IncludeDocumentFields'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DocumentUploadRequest'
+      responses:
+        '201':
+          description: 建档成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '410': { $ref: '#/components/responses/Gone' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v2/identities/documents/verify:
+    post:
+      tags: [Documents]
+      summary: 证件只读核验并签发短期票据
+      operationId: verifyDocument
+      description: |
+        完成建档同等的证件判定（识别、国家与证件类型、清晰人像、姓名、有效期、号码、查重、用户绑定），不写档案；
+        通过后签发 10 分钟有效的 `verification_id`（加密保存字段、人像裁剪图与人脸向量），供 `/documents` 建档复用；
+        证件不符合 `document_type` 与 `issuing_country` 时返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` /
+        `IDENTITY_DOCUMENT_TYPE_MISMATCH`。
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DocumentVerifyRequest'
+      responses:
+        '200':
+          description: 核验通过并签发核验票据
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '410': { $ref: '#/components/responses/Gone' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v2/identities/documents/preview:
+    post:
+      tags: [Documents]
+      summary: 证件预识别（不建档、不落库）
+      operationId: previewDocument
+      description: |
+        只识别姓名与 CPF，返回 `{full_name, document_number, cpf}`（`document_number` 固定空字符串，保留兼容）；
+        不传 `user_id`，不写库。模型同时校验证件是否符合 `document_type` 与 `issuing_country`，
+        不符合时返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` 或 `IDENTITY_DOCUMENT_TYPE_MISMATCH`。
+        识别失败、输出截断或正反面字节相同（br_cnh 除外）时返回空字段，HTTP 状态仍为 200。
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DocumentPreviewRequest'
+      responses:
+        '200':
+          description: 预识别结果（字段可为空字符串）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v2/identities/face/unlink:
+    post:
+      tags: [Documents]
+      summary: 解绑人脸
+      operationId: unlinkFace
+      description: 清空该用户档案的人脸密文与抓拍密文、清空 authenticated_at 并轮换生命周期版本；保留证件绑定。
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserIdRequest'
+      responses:
+        '204':
+          description: 已解绑
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v2/identities/sessions:
+    post:
+      tags: [Sessions]
+      summary: 创建人脸采集会话
+      operationId: createSession
+      description: |
+        创建一次性人脸采集会话并返回采集页 `embed_url`。
+        `parent_origin` 必须与配置的 `FRONTEND_URL` 同源；`mode` 与档案认证状态必须匹配
+        （authenticate 不能用于已认证档案，verify 不能用于未认证档案）。
+        `callback_host` 不传时回退 `IDENTITY_FACE_WEBHOOK_HOST`；配置了回调主机时返回 `callback_enabled=true`。
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id, mode, parent_origin]
+              properties:
+                user_id:
+                  type: string
+                  maxLength: 256
+                mode:
+                  type: string
+                  enum: [authenticate, verify]
+                parent_origin:
+                  type: string
+                  format: uri
+                  maxLength: 256
+                  description: 采集页父窗口 origin，必须与 FRONTEND_URL 同源
+                callback_host:
+                  type: string
+                  format: uri
+                  description: 可选回调主机（协议+域名+端口）；不传使用服务端默认
+      responses:
+        '201':
+          description: 会话已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateSessionResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v2/identities/session-info:
+    post:
+      tags: [Capture]
+      summary: 采集页查询会话与已有结果
+      operationId: sessionInfo
+      description: 使用 `X-Face-Embed-Token`（采集页 URL #token= 里的原始令牌）鉴权，返回会话信息与最近一次结果。
+      security:
+        - EmbedToken: []
+      responses:
+        '200':
+          description: 会话信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v2/identities/capture:
+    post:
+      tags: [Capture]
+      summary: 提交活体帧并执行认证
+      operationId: capture
+      description: |
+        使用 `X-Face-Embed-Token` 鉴权，multipart/form-data：
+        - 文件字段 `selfie`（JPEG/PNG，≤10MB）；
+        - 表单字段 `liveness_metadata`（JSON 字符串，必须为 head_turn 挑战帧格式）；
+        - 其他表单字段一律拒绝（IDENTITY_INVALID）。
+        服务端执行动作挑战复核、静默活体、人脸 1:1 比对、同步回调及档案认证，返回会话结果。
+      security:
+        - EmbedToken: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [selfie, liveness_metadata]
+              properties:
+                selfie:
+                  type: string
+                  format: binary
+                  description: 最终抓拍自拍图（JPEG/PNG，≤10MB）
+                liveness_metadata:
+                  type: string
+                  description: |
+                    JSON 字符串，字段：
+                    `challenge_type`（必须为 `head_turn`）、`challenge_direction`（`left`/`right`）、
+                    `frames`（5–12 帧，每帧 `{frame_base64,timestamp,phase}`，`phase` 取
+                    `turn1_start`/`turn1_peak`/`turn1_return`/`turn_start`/`turn_peak`/`turn_return`，
+                    `frame_base64` 长度 ≤200000）、`start_timestamp`、`end_timestamp`（≥start_timestamp）。
+      responses:
+        '200':
+          description: 抓拍处理结果（matched 等）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '410': { $ref: '#/components/responses/Gone' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v2/identities/profile/delete:
+    post:
+      tags: [Documents]
+      summary: 删除档案
+      operationId: deleteProfile
+      description: |
+        按 `user_id` 删除整档（物理删除 identity_profiles 并清 identity_operations，触发器写墓碑）。
+        带 `If-Match`（形如 `"<profile_id>"`）与/或 `X-Identity-Profile-Revision`（UUID）时做条件删除：
+        条件不匹配返回 412 `IDENTITY_CHANGED`。不带条件头时按用户无条件删除。
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/ProfileRevision'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserIdRequest'
+      responses:
+        '204':
+          description: 已删除或档案本不存在（幂等）
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: 入站 API Key，值等于服务端 `DEFAULT_API_KEY`
+    EmbedToken:
+      type: apiKey
+      in: header
+      name: X-Face-Embed-Token
+      description: 采集页嵌入令牌（URL hash `#token=` 里的原始值）
+  parameters:
+    OperationId:
+      name: X-Identity-Operation-ID
+      in: header
+      required: false
+      description: 操作幂等 ID（UUID）；与 `X-Identity-Include-Document-Fields` 配合做字段回执签名
+      schema:
+        type: string
+        format: uuid
+    VerificationId:
+      name: X-Identity-Verification-ID
+      in: header
+      required: false
+      description: '`/documents/verify` 签发的 10 分钟有效核验票据 UUID'
+      schema:
+        type: string
+        format: uuid
+    IncludeDocumentFields:
+      name: X-Identity-Include-Document-Fields
+      in: header
+      required: false
+      description: |
+        字段回执 HMAC-SHA256 十六进制值；签名绑定 apiKey、operationId、userId、
+        documentType、front/back 图片 SHA-256。需要同时传 `X-Identity-Operation-ID`。
+      schema:
+        type: string
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: 条件删除用，值为带双引号的 profile_id，如 `"11111111-1111-4111-8111-111111111111"`
+      schema:
+        type: string
+    ProfileRevision:
+      name: X-Identity-Profile-Revision
+      in: header
+      required: false
+      description: 条件删除用，档案当前 lifecycle revision（UUID）
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: 请求参数/文件/证件组合无效
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: 缺少或错误的 X-API-Key / X-Face-Embed-Token，或令牌已过期
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: 无权读取识别字段或回执签名不符
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: 档案/历史/回调不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: 状态冲突（已绑定、已认证、会话已使用、验证码票据无效等）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Gone:
+      description: 核验票据已过期
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PreconditionFailed:
+      description: 条件删除/版本不匹配
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unprocessable:
+      description: 证件内容校验失败（国家/证件类型不符、过期、无清晰人像、不可读、重复面、字段不一致等）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: 触发 IP 限流
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: 服务内部错误
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BadGateway:
+      description: 上游回调失败或服务异常
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: 服务/模型/数据库/回调暂不可用
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ErrorResponse:
+      type: object
+      description: |
+        错误目录（code/status）：
+        400 IDENTITY_INVALID、LIVENESS_METADATA_INVALID、IDENTITY_DOCUMENT_BACK_REQUIRED、IDENTITY_CALLBACK_HOST_INVALID；
+        401 AUTH_REQUIRED_API_KEY、FACE_EMBED_EXPIRED；403 IDENTITY_DOCUMENT_FIELDS_FORBIDDEN；
+        404 IDENTITY_NOT_FOUND、IDENTITY_HISTORY_NOT_FOUND、IDENTITY_CALLBACK_NOT_FOUND、NOT_FOUND；
+        409 IDENTITY_EXISTS、IDENTITY_DOCUMENT_ALREADY_RECORDED、IDENTITY_ALREADY_AUTHENTICATED、IDENTITY_NOT_AUTHENTICATED、
+        IDENTITY_VERIFICATION_INVALID、IDENTITY_SESSION_USED、FACE_EMBED_BUSY；
+        410 IDENTITY_VERIFICATION_EXPIRED；412 IDENTITY_CHANGED；
+        422 IDENTITY_DOCUMENT_MISMATCH、IDENTITY_DOCUMENT_COUNTRY_MISMATCH、IDENTITY_DOCUMENT_TYPE_MISMATCH、IDENTITY_DOCUMENT_DUPLICATE_SIDES、IDENTITY_DOCUMENT_NO_FACE、IDENTITY_DOCUMENT_EXPIRED、
+        IDENTITY_DOCUMENT_NUMBER_REQUIRED、IDENTITY_DOCUMENT_NUMBER_INVALID、IDENTITY_DOCUMENT_FIELDS_UNREADABLE、
+        IDENTITY_PASSPORT_INVALID、IDENTITY_PASSPORT_EXPIRED、FACE_DEMO_NO_FACE；
+        429 RATE_LIMIT_EXCEEDED；500 INTERNAL_ERROR；502 IDENTITY_CALLBACK_FAILED；
+        503 IDENTITY_UNAVAILABLE、FACE_DEMO_UNAVAILABLE、IDENTITY_CALLBACK_UNAVAILABLE、IDENTITY_CALLBACK_NOT_CONFIGURED。
+      required: [status, message, code, requestId]
+      properties:
+        status:
+          type: string
+          enum: [error]
+        message:
+          type: string
+        code:
+          type: string
+        requestId:
+          type: string
+          example: req_3f9a2c8e4b1d4e6f8a0b1c2d
+    HealthLiveResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [live]
+        version:
+          type: string
+          example: dev
+        revision:
+          type: string
+          example: unknown
+    HealthReadyResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        version:
+          type: string
+    UserIdRequest:
+      type: object
+      required: [user_id]
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: 业务用户 ID（去空白后 1–256 字符，无控制字符）
+    DocumentType:
+      type: string
+      description: |
+        证件类型：`passport` / `br_cin` / `br_rg` / `br_cnh` / `national_id` / `cn_resident_id`；
+        兼容巴西历史版本别名：`br_cin_2022`、`br_rg_2018`、`br_rg_legacy`、`br_rg_legacy_<UF>`、
+        `br_cnh_2025`、`br_cnh_legacy`、`br_cnh_legacy_<XX>`、`br_rg_sp_1983` 等（归并后再校验）。
+      example: br_cin
+    DocumentUploadRequest:
+      type: object
+      required: [user_id, document_type, front]
+      properties:
+        user_id:
+          type: string
+          maxLength: 256
+        document_type:
+          $ref: '#/components/schemas/DocumentType'
+        issuing_country:
+          type: string
+          description: 可选签发国（ISO 3166-1 alpha-2，如 BR）；用于模型校验证件签发国家与所选国家一致，不匹配返回 422 IDENTITY_DOCUMENT_COUNTRY_MISMATCH
+        front:
+          type: string
+          format: binary
+          description: 证件正面图片（JPEG/PNG，≤10MB）
+        back:
+          type: string
+          format: binary
+          description: 证件背面图片（JPEG/PNG，≤10MB）；护照不传，非护照且非 CNH 必传，CNH 可缺省
+    DocumentVerifyRequest:
+      type: object
+      required: [user_id, document_type, front]
+      properties:
+        user_id:
+          type: string
+          maxLength: 256
+        document_type:
+          $ref: '#/components/schemas/DocumentType'
+        issuing_country:
+          type: string
+          description: 可选签发国（ISO 3166-1 alpha-2）；用于校验证件签发国家与所选国家一致，不匹配返回 422 IDENTITY_DOCUMENT_COUNTRY_MISMATCH
+        front:
+          type: string
+          format: binary
+        back:
+          type: string
+          format: binary
+          description: 护照不允许传；非护照且非 CNH 必传；CNH 可缺省
+    DocumentPreviewRequest:
+      type: object
+      required: [document_type, front]
+      properties:
+        document_type:
+          $ref: '#/components/schemas/DocumentType'
+        issuing_country:
+          type: string
+          description: 可选签发国（ISO 3166-1 alpha-2，如 BR）；用于模型校验证件签发国家是否与所选国家一致
+        front:
+          type: string
+          format: binary
+        back:
+          type: string
+          format: binary
+          description: 护照不允许传；非护照且非 CNH 必传；CNH 可缺省
+    DocumentFields:
+      type: object
+      properties:
+        full_name:
+          type: string
+        document_number:
+          type: string
+        cpf:
+          type: string
+          description: 巴西证件印刷 CPF；非巴西或无 CPF 时省略
+    ProfileResponse:
+      type: object
+      required: [profile_id, user_id, status, created_at, authenticated_at, retention, document_type, document_bound, face_bound, face_photo_count]
+      properties:
+        profile_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+        status:
+          type: string
+          enum: [passport_saved, document_saved, verified, empty]
+        created_at:
+          type: string
+          format: date-time
+        authenticated_at:
+          type: string
+          format: date-time
+          nullable: true
+        retention:
+          type: string
+          example: permanent
+        document_type:
+          type: string
+          nullable: true
+        document_bound:
+          type: boolean
+        face_bound:
+          type: boolean
+        face_photo_count:
+          type: integer
+        document_fields:
+          $ref: '#/components/schemas/DocumentFields'
+        profile_revision:
+          type: string
+          description: 档案生命周期版本（UUID）
+    PreviewResponse:
+      type: object
+      required: [full_name, document_number, cpf]
+      properties:
+        full_name:
+          type: string
+          description: 证件持有人姓名；未识别为空字符串
+        document_number:
+          type: string
+          description: 预识别不提取证件号，固定为空字符串（保留字段兼容）
+        cpf:
+          type: string
+          description: 卡面印刷且校验位有效的 CPF（11 位数字）；无 CPF 或非巴西证件为空字符串，可由用户手动填写
+    VerificationResponse:
+      type: object
+      required: [verification_id, expires_at, full_name, document_number, cpf]
+      properties:
+        verification_id:
+          type: string
+          format: uuid
+        expires_at:
+          type: string
+          format: date-time
+        full_name:
+          type: string
+        document_number:
+          type: string
+        cpf:
+          type: string
+    LivenessSummary:
+      type: object
+      required: [passed, score]
+      properties:
+        passed:
+          type: boolean
+        score:
+          type: number
+    FaceMatchResult:
+      type: object
+      required: [similarity_score, passed, threshold_used, comparison_metric, euclidean_distance, distance_threshold_used]
+      properties:
+        similarity_score:
+          type: number
+        passed:
+          type: boolean
+        threshold_used:
+          type: number
+        comparison_metric:
+          type: string
+          example: cosine
+        euclidean_distance:
+          type: number
+        distance_threshold_used:
+          type: number
+        failure_reason:
+          type: string
+    CaptureOutcome:
+      type: object
+      required: [matched, expires_at, liveness]
+      properties:
+        matched:
+          type: boolean
+        expires_at:
+          type: string
+          format: date-time
+        liveness:
+          $ref: '#/components/schemas/LivenessSummary'
+        failure_code:
+          type: string
+          description: 失败时返回，如 IDENTITY_CALLBACK_FAILED
+        face_match:
+          $ref: '#/components/schemas/FaceMatchResult'
+    SessionResponse:
+      type: object
+      required: [embed_session_id, parent_origin, expires_at, profile_id, user_id, mode, result]
+      properties:
+        embed_session_id:
+          type: string
+          format: uuid
+        parent_origin:
+          type: string
+          format: uri
+        expires_at:
+          type: string
+          format: date-time
+        profile_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+        mode:
+          type: string
+          enum: [authenticate, verify]
+        result:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/CaptureOutcome'
+    CreateSessionResponse:
+      type: object
+      required: [embed_session_id, parent_origin, expires_at, profile_id, user_id, mode, embed_url]
+      properties:
+        embed_session_id:
+          type: string
+          format: uuid
+        parent_origin:
+          type: string
+          format: uri
+        expires_at:
+          type: string
+          format: date-time
+        profile_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+        mode:
+          type: string
+          enum: [authenticate, verify]
+        embed_url:
+          type: string
+          format: uri
+          description: 采集页地址（FRONTEND_URL + `/identity/face#token=...`）
+        callback_enabled:
+          type: boolean
+          description: 仅在配置了回调主机时返回

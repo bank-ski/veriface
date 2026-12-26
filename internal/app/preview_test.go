@@ -1,0 +1,218 @@
+package app
+
+import (
+	"context"
+	"testing"
+
+	"veriface/internal/domain"
+)
+
+func pngBytes() []byte {
+	// 1×1 PNG。
+	return []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D,
+		'I', 'H', 'D', 'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0}
+}
+
+// stubEngine 只实现 PreviewDocument 用到的端口，其余返回零值。
+type stubEngine struct {
+	preview    *domain.DocumentPreviewOutcome
+	previewErr error
+}
+
+func (s stubEngine) ExtractDocument(context.Context, string, string, []byte, string, []byte, string) (*domain.DocumentExtractionOutcome, error) {
+	return &domain.DocumentExtractionOutcome{}, nil
+}
+
+func (s stubEngine) ExtractPreview(context.Context, string, string, []byte, string, []byte, string) (*domain.DocumentPreviewOutcome, error) {
+	return s.preview, s.previewErr
+}
+
+func (s stubEngine) AnalyzeLiveCapture(context.Context, []byte, string, *domain.LivenessMetadata) (*domain.LiveCaptureOutcome, error) {
+	return &domain.LiveCaptureOutcome{}, nil
+}
+func (s stubEngine) ExtractFaceEmbedding(context.Context, []byte) ([]float32, error) {
+	return []float32{0.1}, nil
+}
+
+func (s stubEngine) ExtractFacePortrait(context.Context, []byte) ([]float32, []byte, error) {
+	return []float32{0.1}, []byte("portrait"), nil
+}
+
+// countingEngine 记录引擎调用次数，用于验证同源拦截发生在调用引擎之前。
+type countingEngine struct {
+	preview             *domain.DocumentPreviewOutcome
+	extracted           *domain.DocumentExtractionOutcome
+	previewCalls        int
+	documentCalls       int
+	lastPreviewType     string
+	lastPreviewCountry  string
+	lastDocumentType    string
+	lastDocumentCountry string
+}
+
+func (e *countingEngine) ExtractDocument(_ context.Context, documentType, issuingCountry string, _ []byte, _ string, _ []byte, _ string) (*domain.DocumentExtractionOutcome, error) {
+	e.documentCalls++
+	e.lastDocumentType = documentType
+	e.lastDocumentCountry = issuingCountry
+	if e.extracted == nil {
+		return &domain.DocumentExtractionOutcome{Success: true}, nil
+	}
+	return e.extracted, nil
+}
+
+func (e *countingEngine) ExtractPreview(_ context.Context, documentType, issuingCountry string, _ []byte, _ string, _ []byte, _ string) (*domain.DocumentPreviewOutcome, error) {
+	e.previewCalls++
+	e.lastPreviewType = documentType
+	e.lastPreviewCountry = issuingCountry
+	if e.preview == nil {
+		return &domain.DocumentPreviewOutcome{}, nil
+	}
+	return e.preview, nil
+}
+
+func (e *countingEngine) AnalyzeLiveCapture(context.Context, []byte, string, *domain.LivenessMetadata) (*domain.LiveCaptureOutcome, error) {
+	return &domain.LiveCaptureOutcome{}, nil
+}
+
+func (e *countingEngine) ExtractFaceEmbedding(context.Context, []byte) ([]float32, error) {
+	return []float32{0.1}, nil
+}
+
+func (e *countingEngine) ExtractFacePortrait(context.Context, []byte) ([]float32, []byte, error) {
+	return []float32{0.1}, []byte("portrait"), nil
+}
+
+func TestPreviewDocument(t *testing.T) {
+	service := &Service{Engine: stubEngine{preview: &domain.DocumentPreviewOutcome{
+		FullName: " MARIA SOUZA ", DocumentNumber: "123.456.789-01", CPF: "12345678901",
+	}}}
+	front, back := pngBytes(), append(pngBytes(), 1)
+
+	body, apiErr := service.PreviewDocument(context.Background(), "br_cin", "BR", front, "image/png", back, "image/png")
+	if apiErr != nil {
+		t.Fatalf("preview: %v", apiErr)
+	}
+	if body.FullName != "MARIA SOUZA" || body.DocumentNumber != "" ||
+		body.CPF != "12345678901" {
+		t.Fatalf("unexpected preview: %+v", body)
+	}
+
+	// 非护照必须提供反面。
+	if _, apiErr := service.PreviewDocument(context.Background(), "br_cin", "BR", front, "image/png", nil, ""); apiErr == nil ||
+		apiErr.Code != "IDENTITY_DOCUMENT_BACK_REQUIRED" {
+		t.Fatalf("缺反面应 400: %v", apiErr)
+	}
+	// 护照不接受反面。
+	if _, apiErr := service.PreviewDocument(context.Background(), "passport", "BR", front, "image/png", back, "image/png"); apiErr == nil ||
+		apiErr.Code != "IDENTITY_INVALID" {
+		t.Fatalf("护照带反面应 400: %v", apiErr)
+	}
+	// 正反面相同：降级为空字段而不是报错（对齐 idswyft 的 preview 语义）。
+	if body, apiErr := service.PreviewDocument(context.Background(), "br_rg", "BR", front, "image/png", front, "image/png"); apiErr != nil ||
+		body.FullName != "" || body.DocumentNumber != "" || body.CPF != "" {
+		t.Fatalf("重复正反面应返回空字段: %+v %v", body, apiErr)
+	}
+	// 过期同样降级为空字段。
+	service.Engine = stubEngine{preview: &domain.DocumentPreviewOutcome{FullName: "X", IsExpired: true}}
+	if body, apiErr := service.PreviewDocument(context.Background(), "br_cin", "BR", front, "image/png", back, "image/png"); apiErr != nil ||
+		body.FullName != "" {
+		t.Fatalf("过期应返回空字段: %+v %v", body, apiErr)
+	}
+	// 未知证件类型拒绝。
+	if _, apiErr := service.PreviewDocument(context.Background(), "unknown", "BR", front, "image/png", back, "image/png"); apiErr == nil {
+		t.Fatal("未知类型应拒绝")
+	}
+}
+
+func TestPreviewDocumentReturnsMismatchErrorsAndPassesCountry(t *testing.T) {
+	front, back := pngBytes(), append(pngBytes(), 1)
+	for _, tc := range []struct {
+		code   string
+		status int
+	}{
+		{"IDENTITY_DOCUMENT_COUNTRY_MISMATCH", 422},
+		{"IDENTITY_DOCUMENT_TYPE_MISMATCH", 422},
+	} {
+		service := &Service{Engine: stubEngine{preview: &domain.DocumentPreviewOutcome{ErrorCode: tc.code}}}
+		if _, apiErr := service.PreviewDocument(context.Background(), "br_cin", "BR", front, "image/png", back, "image/png"); apiErr == nil ||
+			apiErr.Code != tc.code || apiErr.Status != tc.status {
+			t.Fatalf("mismatch %s: %v", tc.code, apiErr)
+		}
+	}
+
+	engine := &countingEngine{preview: &domain.DocumentPreviewOutcome{FullName: "MARIA"}}
+	service := &Service{Engine: engine}
+	if _, apiErr := service.PreviewDocument(context.Background(), "passport", "US", front, "image/png", nil, ""); apiErr != nil {
+		t.Fatalf("passport preview: %v", apiErr)
+	}
+	if engine.lastPreviewCountry != "US" {
+		t.Fatalf("引擎应收到签发国 US，实际 %q", engine.lastPreviewCountry)
+	}
+}
+
+func TestPreviewAndVerifyAcceptLayoutAliases(t *testing.T) {
+	front := pngBytes()
+	back := append(pngBytes(), 1)
+
+	engine := &countingEngine{}
+	service := &Service{Engine: engine}
+	if _, apiErr := service.PreviewDocument(context.Background(), "br_rg_2018", "BR", front, "image/png", back, "image/png"); apiErr != nil {
+		t.Fatalf("br_rg_2018 预识别失败: %v", apiErr)
+	}
+	if engine.lastPreviewType != "br_rg" {
+		t.Fatalf("引擎应收到基础类型 br_rg，实际 %q", engine.lastPreviewType)
+	}
+
+	// br_cnh_legacy 归并到 br_cnh，允许缺背面。
+	engine = &countingEngine{}
+	service.Engine = engine
+	if _, apiErr := service.PreviewDocument(context.Background(), "br_cnh_legacy", "BR", front, "image/png", nil, ""); apiErr != nil {
+		t.Fatalf("br_cnh_legacy 缺背面应允许: %v", apiErr)
+	}
+	if engine.lastPreviewType != "br_cnh" {
+		t.Fatalf("引擎应收到基础类型 br_cnh，实际 %q", engine.lastPreviewType)
+	}
+
+	// 核验入口同样把归并后的基础类型传给引擎；字段不可读时在查库前返回。
+	engine = &countingEngine{extracted: &domain.DocumentExtractionOutcome{Success: false, ErrorCode: "IDENTITY_DOCUMENT_FIELDS_UNREADABLE"}}
+	service.Engine = engine
+	if _, apiErr := service.VerifyDocument(context.Background(), &domain.AuthenticatedCaller{}, "user-1",
+		"br_cnh_legacy_denatran", "BR", front, "image/png", nil, ""); apiErr == nil || apiErr.Code != "IDENTITY_DOCUMENT_FIELDS_UNREADABLE" {
+		t.Fatalf("核验别名应调用引擎并返回字段错误: %v", apiErr)
+	}
+	if engine.lastDocumentType != "br_cnh" {
+		t.Fatalf("引擎应收到基础类型 br_cnh，实际 %q", engine.lastDocumentType)
+	}
+}
+
+func TestVerifyDocumentChecksCountryMismatchAndPortrait(t *testing.T) {
+	front, back := pngBytes(), append(pngBytes(), 1)
+	for _, code := range []string{"IDENTITY_DOCUMENT_COUNTRY_MISMATCH", "IDENTITY_DOCUMENT_TYPE_MISMATCH"} {
+		engine := &countingEngine{extracted: &domain.DocumentExtractionOutcome{Success: false, ErrorCode: code}}
+		service := &Service{Engine: engine}
+		if _, apiErr := service.VerifyDocument(context.Background(), &domain.AuthenticatedCaller{}, "user-1",
+			"national_id", "US", front, "image/png", back, "image/png"); apiErr == nil || apiErr.Code != code || apiErr.Status != 422 {
+			t.Fatalf("verify %s: %v", code, apiErr)
+		}
+		if engine.lastDocumentCountry != "US" {
+			t.Fatalf("引擎应收到签发国 US，实际 %q", engine.lastDocumentCountry)
+		}
+	}
+
+	// 字段可读但缺少清晰人像/向量：在人像校验处阻断，不写票据。
+	engine := &countingEngine{extracted: &domain.DocumentExtractionOutcome{
+		Success: true, FullName: "ANA", DocumentNumber: "52998224725", CPF: "52998224725",
+	}}
+	service := &Service{Engine: engine}
+	if _, apiErr := service.VerifyDocument(context.Background(), &domain.AuthenticatedCaller{}, "user-1",
+		"br_cin", "BR", front, "image/png", back, "image/png"); apiErr == nil || apiErr.Code != "IDENTITY_DOCUMENT_NO_FACE" {
+		t.Fatalf("缺清晰人像应返回 NO_FACE: %v", apiErr)
+	}
+	engine.extracted = &domain.DocumentExtractionOutcome{
+		Success: true, FullName: "ANA", DocumentNumber: "AB123456",
+	}
+	if _, apiErr := service.VerifyDocument(context.Background(), &domain.AuthenticatedCaller{}, "user-1",
+		"passport", "US", front, "image/png", nil, ""); apiErr == nil || apiErr.Code != "IDENTITY_PASSPORT_INVALID" {
+		t.Fatalf("护照缺清晰人像应返回 PASSPORT_INVALID: %v", apiErr)
+	}
+}

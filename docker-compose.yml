@@ -8,7 +8,7 @@ services:
       - ocr_models:/target
     restart: "no"
 
-  # 一次性把人脸 ONNX 模型从数据镜像复制到共享卷；应用镜像不再内置模型。
+  # 一次性把人脸 ONNX 模型从数据镜像复制到共享卷；供本地 face profile 使用（veriface-api 已内置模型）。
   face-models:
     # 生产可覆盖为 udpay/idswyft:veriface-face-models-1.0
     image: ${VERIFACE_FACE_MODELS_IMAGE:-veriface-face-models:local}
@@ -37,7 +37,11 @@ services:
       PORT: "3001"
       DATABASE_URL: "${DATABASE_URL:?DATABASE_URL is required, e.g. postgresql://user:pass@host.docker.internal:5432/veriface?sslmode=disable}"
       FACE_MODEL_DIR: "/app/models/face"
+      OCR_PROVIDER: "${OCR_PROVIDER:-local}"
       OCR_BASE_URL: "${OCR_BASE_URL:-http://ocr:18499/v1}"
+      OCR_MODEL: "${OCR_MODEL:-}"
+      OCR_API_KEY: "${OCR_API_KEY:-}"
+      OCR_TIMEOUT_SECONDS: "${OCR_TIMEOUT_SECONDS:-}"
       UDPAY_AUTO_MIGRATE: "${UDPAY_AUTO_MIGRATE:-1}"
       FRONTEND_URL: "${FRONTEND_URL:-http://localhost:8080}"
       DEFAULT_API_KEY: "${DEFAULT_API_KEY:-}"
@@ -56,10 +60,6 @@ services:
     depends_on:
       ocr:
         condition: service_healthy
-      face-models:
-        condition: service_completed_successfully
-    volumes:
-      - face_models:/app/models/face:ro
     ports:
       - "${VERIFACE_HTTP_PORT:-3001}:3001"
 
@@ -98,21 +98,6 @@ services:
     ports:
       - "${FACE_PORT:-8092}:8092"
 
-  # 可选：A2A 智能体（独立镜像，仅 a2a-server）
-  a2a:
-    profiles: ["a2a"]
-    image: ${VERIFACE_A2A_IMAGE:-veriface-a2a:local}
-    restart: unless-stopped
-    depends_on:
-      ocr:
-        condition: service_healthy
-    command:
-      - "-listen"
-      - "0.0.0.0:8090"
-      - "-ocr-url"
-      - "http://ocr:18499/v1"
-    ports:
-      - "${A2A_PORT:-8090}:8090"
 
 volumes:
   ocr_models:
