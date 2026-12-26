@@ -522,33 +522,40 @@ func (s *Server) handleSessionInfo(w http.ResponseWriter, r *http.Request) *doma
 	return nil
 }
 
+const captureMaxBodyBytes = 32 * 1024 * 1024
+
 func (s *Server) handleCapture(w http.ResponseWriter, r *http.Request) *domain.APIError {
-	form, files, apiErr := parseMultipart(w, r)
+	form, allFiles, apiErr := parseMultipartAll(w, r, captureMaxBodyBytes, 8<<20)
 	if apiErr != nil {
 		return apiErr
 	}
-	// 表单键只允许 liveness_metadata（复刻 C# form.Keys 白名单）。
+	// 表单与文件键白名单：只接受服务端挑战字段和有序 frames。
 	for key := range form {
-		if key != "liveness_metadata" {
+		if key != "challenge_id" && key != "nonce" {
 			return domain.NewError("IDENTITY_INVALID")
 		}
 	}
-	selfie, selfieType, apiErr := readImage(files["selfie"])
-	if apiErr != nil {
-		return apiErr
-	}
-	var metadata *domain.LivenessMetadata
-	if raw := formValue(form, "liveness_metadata"); strings.TrimSpace(raw) != "" {
-		metadata = &domain.LivenessMetadata{}
-		if json.Unmarshal([]byte(raw), metadata) != nil {
-			return domain.NewError("LIVENESS_METADATA_INVALID")
+	for key := range allFiles {
+		if key != "frames" {
+			return domain.NewError("IDENTITY_INVALID")
 		}
 	}
-	if apiErr := domain.ValidateLivenessMetadata(metadata); apiErr != nil {
-		return apiErr
+	frameFiles := allFiles["frames"]
+	if len(frameFiles) > domain.LivenessMaxFrames {
+		return domain.NewError("LIVENESS_ACTION_MISMATCH")
+	}
+	frames := make([][]byte, 0, len(frameFiles))
+	contentTypes := make([]string, 0, len(frameFiles))
+	for _, file := range frameFiles {
+		data, contentType, readErr := readImage(file)
+		if readErr != nil {
+			return readErr
+		}
+		frames = append(frames, data)
+		contentTypes = append(contentTypes, contentType)
 	}
 	response, apiErr := s.Service.Capture(r.Context(), r.Header.Get("X-Face-Embed-Token"),
-		selfie, selfieType, metadata)
+		formValue(form, "challenge_id"), formValue(form, "nonce"), frames, contentTypes)
 	if apiErr != nil {
 		return apiErr
 	}

@@ -16,7 +16,7 @@
     "secure": "安全身份验证",
     "unavailable": "暂时无法验证",
     "loadingTitle": "正在准备验证",
-    "captureHint": "请正对摄像头，按提示缓慢转头",
+    "captureHint": "请按屏幕提示完成采集动作",
     "light": "光线充足",
     "uncovered": "面部无遮挡",
     "turn": "按提示转头",
@@ -53,8 +53,8 @@
     "tipCompleted": "采集完成",
     "tipVisible": "请始终保持面部可见",
     "instructionReady": "请将面部置于椭圆内",
-    "instructionTurnLeft": "请缓慢向左转头，保持到提示回正",
-    "instructionTurnRight": "请缓慢向右转头，保持到提示回正",
+    "instructionTurnLeft": "请缓慢向左转头，保持不动",
+    "instructionTurnRight": "请缓慢向右转头，保持不动",
     "instructionReturn": "请正视前方并保持不动",
     "instructionCapturing": "保持不动 — 正在拍摄...",
     "instructionCaptured": "采集完成，等待验证结果…",
@@ -76,9 +76,14 @@
     "holdStill": "请保持当前姿势。",
     "poseUnavailable": "人脸检测暂时不可用，请重试。",
     "challengeTimeout": "挑战超时，请重试。",
+    "actionTimeout": "动作超时，请重试。",
     "canvasUnavailable": "画布不可用，无法拍摄",
     "canvasContextUnavailable": "无法获取画布上下文",
-    "frameCaptureFailed": "画面采集失败"
+    "frameCaptureFailed": "画面采集失败",
+    "instructionMouthOpen": "请张开嘴巴，保持不动",
+    "stepMouth": "张开嘴",
+    "openMouth": "请张开嘴巴",
+    "challengeUnavailable": "人脸挑战不可用，请返回 App 重新开始。"
   },
   "identityErrors": {
     "busy": "正在验证中，请稍候。",
@@ -87,11 +92,12 @@
     "alreadyAuthenticated": "此人信息已被录入过，如有疑问请联系客服",
     "notAuthenticated": "请先在 App 中完成首次人脸认证。",
     "noFace": "未检测到清晰人脸，请在光线充足处正对摄像头重试。",
-    "livenessFailed": "活体检测未通过，请按提示转头后重试。",
+    "livenessFailed": "活体检测未通过，请按屏幕提示完成动作后重试。",
     "captureInvalid": "本次采集无效，请重新拍摄。",
     "rateLimited": "操作过于频繁，请稍后重试。",
     "callbackFailed": "业务确认未通过，本次人脸认证失败。请返回 App 重新发起。",
     "documentFaceMismatch": "现场人脸与身份证人像不匹配。请核对证件后重新发起认证。",
-    "captureFaceInconsistent": "转头抓拍未能与最后的正脸照片匹配。请保持脸在框内，缓慢转头，回正后看向镜头直到拍摄完成。"
+    "captureFaceInconsistent": "动作抓拍未能与最后的正脸照片匹配。请保持脸在框内，按提示完成动作。",
+    "livenessActionMismatch": "未按要求完成人脸动作，请返回 App 重新认证。"
   }
 }

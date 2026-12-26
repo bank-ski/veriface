@@ -35,7 +35,9 @@
 | --- | --- | --- |
 | 官方任务 | `text` / `table` / `formula` / `seal` / `chart` | 英文固定指令（`Text Recognition:`、`Table Recognition:`、`Formula Recognition:`、`Seal Recognition:`、`Chart to Table:`） |
 | 通用 KIE（`minicpm` 模板） | `internal/core/ocr/kie/prompts/minicpm/generic_kie.txt` | 官方英文 KIE 模板（`Extract the {{fields}}. Format the output as a JSON object with keys: {{fields}}. If an item is not in the image, use "###".`）；命中 `name`/`cpf`/`passport_number` 等证件事务字段时按字段动态追加中文补充规则（未命中字段与官方模板完全一致） |
-| 通用 KIE（`cloud` 模板） | `internal/core/ocr/kie/prompts/cloud/generic_kie.txt` | 只输出 JSON 对象、键集固定、按原文照抄、不臆造，并按字段附输出示例；同样按字段追加补充规则 |
+| 通用 KIE（`cloud` 模板） | `internal/core/ocr/kie/prompts/cloud/generic_kie.txt` | 中文自然语言指令：只输出 JSON 对象、键集固定、按原文转写、不推断/翻译/补全，缺失或无法辨认留空字符串；按字段追加中文规则并附输出示例 |
+| 预识别（`minicpm` / `cloud` 模板） | `internal/core/ocr/kie/prompts/{minicpm,cloud}/preview_kie.txt` | 固定字段 `name`、`cpf`、`country_matches`、`document_type_matches`；`minicpm` 用英文 KIE 风格，`cloud` 用中文自然语言提示词，均带预期证件/国家描述与正反面图片角色 |
+| 核验 / 建档（`minicpm` / `cloud` 模板） | `internal/core/ocr/kie/prompts/{minicpm,cloud}/verify_kie.txt` | 证件预设字段加两个匹配字段；`minicpm` 英文、`cloud` 中文，并按字段追加中文规则 |
 | Web / KIE 示例 | `web/index.html` | 英文指令 `Extract the ... Format the output as a JSON object with keys: ... If an item is not in the image, use "###".` |
 
 提示词通过 `go:embed` 编入二进制，修改 `prompts/` 下的 `.txt` 后需重新构建。
@@ -136,7 +138,8 @@ sequenceDiagram
 - 方向归一：大模型识别前由专用文档方向分类模型 doc-ori（`PP-LCNet_x1_0_doc_ori`，置信 ≥0.60）判向并旋转（正向不重编码）；低置信或模型缺失时按 0° 原图继续，不做 90°/270° 试读打分；
 - 正反面校验：`udpay` 主链路不调用同源检测，仅对 `front`/`back` 字节完全相同做拦截（见 [04-UDPay身份适配（v1）](04-UDPay身份适配-v1.md)）；
 - 图片预处理：长边超过 1280 的图片在模型请求前由 `llm.PrepareImage` 等比缩小并重编码为 JPEG（质量 100）；实测 2304×1728 双图请求 token 5613→4123、耗时约 8.2s→5.9s（约 -28%），Gold 集 32/37 不变；1024 长边会掉字段（29/37），不下调；
-- 图片载荷：`data:<mime>;base64,...`，多图按顺序排列，提示词置于图片之后；
+- 系统提示词：每次请求先发送 `system` 消息，默认使用 `internal/core/llm.DefaultSystemPrompt`，将任务限定在国际证件识别（护照、国家身份证、驾照等）及字段抽取/校验范围内；可用 `openai.Config.SystemPrompt` 覆盖；
+- 图片载荷：`user` 消息内图片以 `data:<mime>;base64,...` 按顺序排列，任务提示词置于图片之后；
 - 生成参数：`temperature=0`；`udpay` 使用 `max_tokens=1024`，`response_format` 按供应商（`local` 为 `json_schema`：全 string 字段、`required` 覆盖全部键、`additionalProperties=false`；云端供应商为 `json_object`）；`face-server` 默认 `4096` 且不传 `response_format`；
 - 截断处理：`udpay` 将 `finish_reason=length` 整段丢弃；
 - 超时：`local` 供应商默认 5 分钟，云端供应商默认 60 秒，`OCR_TIMEOUT_SECONDS` 可覆盖；`face-server` 固定 3 分钟；
@@ -161,6 +164,7 @@ sequenceDiagram
 
 | 事实 | 代码位置 |
 | --- | --- |
+| 默认系统提示词 | `internal/core/llm/chatmodel.go`（`DefaultSystemPrompt`） |
 | 提示词模板、任务指令、多图指令 | `internal/core/ocr/kie/prompts.go`、`internal/core/ocr/kie/preview.go`、`internal/core/ocr/kie/prompts/{minicpm,cloud}/{generic_kie,preview_kie,verify_kie}.txt` |
 | `ChatModel` 端口、对象 schema 与图片预处理 | `internal/core/llm/chatmodel.go`、`image.go` |
 | 证件类型别名与字段预设 | `internal/core/ocr/kie/documents.go` |

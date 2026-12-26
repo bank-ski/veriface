@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"log/slog"
-	"math"
 	"strings"
 	"time"
 
@@ -306,159 +305,13 @@ func (e *CoreEngine) mergeBackFields(ctx context.Context, documentType string, b
 	}
 }
 
-// 动作挑战阈值与 face-server /action 保持一致（yaw_ratio 为关键点归一化比值）。
-const (
-	actionStraightYaw = 0.15
-	actionTurnYaw     = 0.20
-	// 元数据时间戳按契约是毫秒（performance.now()）；同时容忍秒级客户端。
-	// 本采集流程比 idswyft 短，下限取 2s。
-	minChallengeSeconds = 2.0
-	maxChallengeSeconds = 90.0
-	maxBBoxCV           = 0.35
-)
-
-// challengeFrame 是动作复核的输入：客户端上报的相位/时间戳 + 服务端实测指标。
-type challengeFrame struct {
-	Phase     string
-	Timestamp float64
-	Metric    face.FrameMetric
-}
-
-// evaluateHeadTurn 在服务端复核 head_turn 动作，不信任客户端上报的结论。
-// 需要 turn_start / turn_peak / turn_return 齐全、峰值方向与幅度正确、
-// 回到中立位、时间戳递增且时长合理；多帧人脸框面积离散度过大同样拒绝。
-func evaluateHeadTurn(direction string, start, end float64, frames []challengeFrame) (bool, string) {
-	if len(frames) < 3 || (direction != "left" && direction != "right") {
-		return false, "metadata"
+// AnalyzeLiveCapture 在所有动作帧上执行静默活体投票与服务端多步动作复核，
+// 并从 straight 段人脸面积最大帧提取供人证比对使用的嵌入。
+func (e *CoreEngine) AnalyzeLiveCapture(_ context.Context, frames [][]byte,
+	actions []string, framesPerAction int, actionPassRatio float64) (*domain.LiveCaptureOutcome, error) {
+	if len(frames) == 0 {
+		return &domain.LiveCaptureOutcome{Success: false, ErrorCode: "FACE_DEMO_NO_FACE"}, nil
 	}
-	duration := end - start
-	inRange := func(value float64) bool {
-		return value >= minChallengeSeconds && value <= maxChallengeSeconds
-	}
-	// 毫秒或秒都接受，避免采集页单位不一致导致全量误拒。
-	if !inRange(duration) && !inRange(duration/1000) {
-		return false, "duration"
-	}
-
-	var startYaw, startTs, returnYaw, returnTs float64
-	var hasStart, hasReturn bool
-	peaks := make([]challengeFrame, 0, 2)
-	areas := make([]float64, 0, len(frames))
-	lastTs := math.Inf(-1)
-	for _, frame := range frames {
-		if !frame.Metric.FaceFound {
-			return false, "no_face"
-		}
-		if frame.Timestamp < lastTs {
-			return false, "temporal"
-		}
-		lastTs = frame.Timestamp
-		if frame.Metric.Area > 0 {
-			areas = append(areas, frame.Metric.Area)
-		}
-		switch {
-		case strings.Contains(frame.Phase, "start"):
-			startYaw, startTs, hasStart = frame.Metric.YawRatio, frame.Timestamp, true
-		case strings.Contains(frame.Phase, "return"):
-			returnYaw, returnTs, hasReturn = frame.Metric.YawRatio, frame.Timestamp, true
-		case strings.Contains(frame.Phase, "peak"):
-			peaks = append(peaks, frame)
-		}
-	}
-	if !hasStart || !hasReturn || len(peaks) == 0 || startTs >= returnTs {
-		return false, "phases"
-	}
-
-	// 多帧 peak 取相对 start 位移最大的一帧（不按方向挑，避免把反向动作择掉）。
-	peakYaw, gotPeak := 0.0, false
-	for _, peak := range peaks {
-		if peak.Timestamp <= startTs || peak.Timestamp >= returnTs {
-			continue
-		}
-		if !gotPeak || math.Abs(peak.Metric.YawRatio-startYaw) > math.Abs(peakYaw-startYaw) {
-			peakYaw, gotPeak = peak.Metric.YawRatio, true
-		}
-	}
-	if !gotPeak {
-		return false, "phases"
-	}
-
-	delta := peakYaw - startYaw
-	if math.Abs(delta) < actionTurnYaw {
-		return false, "turn"
-	}
-	// 采集页按镜像/前端模型约定声明方向：left 对应正向 YawRatio，right 对应负向
-	// （页面 challenge_direction = opposite(firstDirection)，与第二段转头一致）。
-	if (direction == "left" && delta < actionTurnYaw) || (direction == "right" && delta > -actionTurnYaw) {
-		return false, "direction"
-	}
-	if math.Abs(returnYaw-startYaw) > actionStraightYaw {
-		return false, "return"
-	}
-	if len(areas) >= 2 {
-		mean := 0.0
-		for _, area := range areas {
-			mean += area
-		}
-		mean /= float64(len(areas))
-		if mean > 0 {
-			variance := 0.0
-			for _, area := range areas {
-				variance += (area - mean) * (area - mean)
-			}
-			if math.Sqrt(variance/float64(len(areas)))/mean >= maxBBoxCV {
-				return false, "bbox"
-			}
-		}
-	}
-	return true, ""
-}
-
-// verifyHeadTurn 解码元数据帧并做服务端动作复核。
-func (e *CoreEngine) verifyHeadTurn(metadata *domain.LivenessMetadata) (bool, string) {
-	if metadata == nil || len(metadata.Frames) == 0 {
-		return false, "metadata"
-	}
-	images := make([][]byte, 0, len(metadata.Frames))
-	frames := make([]challengeFrame, 0, len(metadata.Frames))
-	for _, frame := range metadata.Frames {
-		decoded := coreDecodeBase64(frame.FrameBase64)
-		if len(decoded) == 0 {
-			return false, "decode"
-		}
-		images = append(images, decoded)
-		frames = append(frames, challengeFrame{Phase: frame.Phase, Timestamp: frame.Timestamp})
-	}
-	metrics, err := e.Face.Analyze(images)
-	if err != nil || len(metrics) != len(frames) {
-		return false, "engine"
-	}
-	for i := range frames {
-		frames[i].Metric = metrics[i]
-	}
-	ok, reason := evaluateHeadTurn(metadata.ChallengeDirection, metadata.StartTimestamp, metadata.EndTimestamp, frames)
-	if !ok {
-		for _, frame := range frames {
-			slog.Warn("head_turn 帧复核", "phase", frame.Phase, "ts", frame.Timestamp,
-				"face", frame.Metric.FaceFound, "yaw", frame.Metric.YawRatio, "area", frame.Metric.Area)
-		}
-	}
-	return ok, reason
-}
-
-// AnalyzeLiveCapture votes liveness across the captured frames and returns the
-// best embedding. 动作挑战在服务端复核，不依赖客户端结论。
-func (e *CoreEngine) AnalyzeLiveCapture(_ context.Context, selfie []byte,
-	_ string, metadata *domain.LivenessMetadata) (*domain.LiveCaptureOutcome, error) {
-	frames := [][]byte{selfie}
-	if metadata != nil {
-		for _, frame := range metadata.Frames {
-			if decoded := coreDecodeBase64(frame.FrameBase64); len(decoded) > 0 {
-				frames = append(frames, decoded)
-			}
-		}
-	}
-
 	threshold := e.LivenessThreshold
 	if threshold <= 0 {
 		threshold = 0.85
@@ -468,36 +321,66 @@ func (e *CoreEngine) AnalyzeLiveCapture(_ context.Context, selfie []byte,
 		ratio = 0.5
 	}
 
-	// 动作挑战与静默活体同时通过才算活体通过；元数据形状已由应用层校验。
-	challengePassed, challengeReason := e.verifyHeadTurn(metadata)
-
-	score := 0.0
-	passed := false
-	if vote, err := e.Face.CheckLiveness(frames, threshold, ratio); err == nil {
-		score = vote.MinScore
-		passed = vote.Status == face.LivenessReal && challengePassed
-		if !passed {
-			direction, startTs, endTs := "", 0.0, 0.0
-			frameCount := 0
-			if metadata != nil {
-				direction, startTs, endTs, frameCount = metadata.ChallengeDirection, metadata.StartTimestamp, metadata.EndTimestamp, len(metadata.Frames)
+	frameMetrics, metricsErr := e.Face.Analyze(frames)
+	actionPassed := false
+	actionReason := "metrics"
+	if metricsErr == nil {
+		metrics := make([]domain.LivenessMetric, len(frameMetrics))
+		for i, metric := range frameMetrics {
+			metrics[i] = domain.LivenessMetric{
+				FaceFound: metric.FaceFound, YawRatio: metric.YawRatio,
+				MouthRatio: metric.MouthRatio, Area: metric.Area,
 			}
-			slog.Warn("活体未通过", "status", vote.Status, "min_score", vote.MinScore,
-				"challenge_passed", challengePassed, "challenge_reason", challengeReason,
-				"direction", direction, "frames", frameCount, "start", startTs, "end", endTs)
 		}
+		actionPassed, actionReason = domain.CheckLivenessActions(actions, framesPerAction, metrics, actionPassRatio)
 	}
 
-	embedding, err := e.Face.ExtractLargest(frames)
-	if err != nil || len(embedding) == 0 {
+	score := 0.0
+	livenessOK := false
+	livenessStatus := face.LivenessStatus("")
+	if vote, err := e.Face.CheckLiveness(frames, threshold, ratio); err == nil {
+		score = vote.MinScore
+		livenessStatus = vote.Status
+		livenessOK = vote.Status == face.LivenessReal
+	}
+
+	selfieIndex := -1
+	bestArea := -1.0
+	limit := framesPerAction
+	if limit > len(frameMetrics) {
+		limit = len(frameMetrics)
+	}
+	for i := 0; i < limit; i++ {
+		metric := frameMetrics[i]
+		if metric.FaceFound && metric.Area > bestArea {
+			bestArea = metric.Area
+			selfieIndex = i
+		}
+	}
+	var embedding []float32
+	if selfieIndex >= 0 {
+		if feature, _, err := e.Face.Extract(frames[selfieIndex]); err == nil {
+			embedding = feature
+		}
+	}
+	if len(embedding) == 0 {
+		if metricsErr != nil {
+			slog.Warn("活体采集帧分析失败", "err", metricsErr)
+		}
 		return &domain.LiveCaptureOutcome{
 			Success: false, ErrorCode: "FACE_DEMO_NO_FACE",
-			LivenessPassed: passed, LivenessScore: score,
+			LivenessPassed: false, LivenessScore: score, ActionPassed: actionPassed, ActionReason: actionReason,
 		}, nil
+	}
+
+	passed := livenessOK && actionPassed
+	if !passed {
+		slog.Warn("活体未通过", "liveness", livenessStatus, "min_score", score,
+			"action_passed", actionPassed, "action_reason", actionReason)
 	}
 	return &domain.LiveCaptureOutcome{
 		Success: true, LivenessPassed: passed, LivenessScore: score,
-		FaceEmbedding: embedding,
+		ActionPassed: actionPassed, ActionReason: actionReason, FaceEmbedding: embedding,
 	}, nil
 }
 

@@ -9,23 +9,27 @@ import (
 
 	"github.com/google/uuid"
 
+	"veriface/internal/app"
 	"veriface/internal/domain"
 	"veriface/internal/infra"
 )
 
-func compareLivenessMetadata() *domain.LivenessMetadata {
-	frame := base64.StdEncoding.EncodeToString(pngBytes())
-	return &domain.LivenessMetadata{
-		ChallengeType:      "head_turn",
-		ChallengeDirection: "left",
-		StartTimestamp:     0,
-		EndTimestamp:       2000,
-		Frames: []domain.ChallengeMeta{
-			{Phase: "turn_start", Timestamp: 100, FrameBase64: frame},
-			{Phase: "turn_peak", Timestamp: 1000, FrameBase64: frame},
-			{Phase: "turn_return", Timestamp: 1900, FrameBase64: frame},
-		},
+func captureWithChallenge(t *testing.T, svc *app.Service, token string) (*app.SessionResponse, *domain.APIError) {
+	t.Helper()
+	info, apiErr := svc.SessionInfo(t.Context(), token)
+	if apiErr != nil {
+		t.Fatalf("session-info: %+v", apiErr)
 	}
+	if info.Challenge == nil {
+		t.Fatalf("session 缺少 challenge: %+v", info)
+	}
+	frames := make([][]byte, info.Challenge.FrameCount)
+	contentTypes := make([]string, info.Challenge.FrameCount)
+	for i := range frames {
+		frames[i] = pngBytes()
+		contentTypes[i] = "image/png"
+	}
+	return svc.Capture(t.Context(), token, info.Challenge.ChallengeID, info.Challenge.Nonce, frames, contentTypes)
 }
 
 // TestPassportAuthenticateComparesDocumentEmbedding 钉住护照人脸认证也必须与档案已录入的
@@ -47,7 +51,7 @@ func TestPassportAuthenticateComparesDocumentEmbedding(t *testing.T) {
 	if apiErr != nil {
 		t.Fatalf("create mismatch session: %+v", apiErr)
 	}
-	response, apiErr := svc.Capture(t.Context(), token, pngBytes(), "image/png", compareLivenessMetadata())
+	response, apiErr := captureWithChallenge(t, svc, token)
 	if apiErr != nil {
 		t.Fatalf("mismatch capture: %+v", apiErr)
 	}
@@ -63,7 +67,7 @@ func TestPassportAuthenticateComparesDocumentEmbedding(t *testing.T) {
 	if apiErr != nil {
 		t.Fatalf("create match session: %+v", apiErr)
 	}
-	response, apiErr = svc.Capture(t.Context(), token, pngBytes(), "image/png", compareLivenessMetadata())
+	response, apiErr = captureWithChallenge(t, svc, token)
 	if apiErr != nil {
 		t.Fatalf("match capture: %+v", apiErr)
 	}
@@ -117,7 +121,7 @@ func TestLegacyProfileBackfillsPortraitAndEmbeddingOnAuthenticate(t *testing.T) 
 	if apiErr != nil {
 		t.Fatalf("create legacy session: %+v", apiErr)
 	}
-	response, apiErr := svc.Capture(t.Context(), token, pngBytes(), "image/png", compareLivenessMetadata())
+	response, apiErr := captureWithChallenge(t, svc, token)
 	if apiErr != nil {
 		t.Fatalf("legacy capture: %+v", apiErr)
 	}

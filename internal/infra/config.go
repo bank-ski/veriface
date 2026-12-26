@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"veriface/internal/app"
+	"veriface/internal/domain"
 )
 
 // Config 是从环境变量加载的完整运行配置；业务用例使用的部分收在 App 中。
@@ -114,6 +115,9 @@ func LoadConfig() Config {
 			SimilarityThreshold:        envFloat("SIMILARITY_THRESHOLD", 0.65),
 			EuclideanDistanceThreshold: envFloat("EUCLIDEAN_DISTANCE_THRESHOLD", 0.90),
 			LivenessThreshold:          envFloat("LIVENESS_THRESHOLD", 0.50),
+			LivenessActionsCount:       envInt("LIVENESS_ACTIONS_COUNT", domain.LivenessDefaultActionsCount),
+			LivenessFramesPerAction:    envInt("LIVENESS_FRAMES_PER_ACTION", domain.LivenessDefaultFramesPerAction),
+			LivenessActionPassRatio:    envFloat("LIVENESS_ACTION_PASS_RATIO", domain.LivenessDefaultActionPassRatio),
 		},
 		DefaultAPIKey:         os.Getenv("DEFAULT_API_KEY"),
 		DefaultTenantID:       os.Getenv("DEFAULT_TENANT_ID"),

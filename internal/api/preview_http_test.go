@@ -34,7 +34,7 @@ func (p previewEngine) ExtractPreview(context.Context, string, string, []byte, s
 	return p.preview, nil
 }
 
-func (previewEngine) AnalyzeLiveCapture(context.Context, []byte, string, *domain.LivenessMetadata) (*domain.LiveCaptureOutcome, error) {
+func (previewEngine) AnalyzeLiveCapture(context.Context, [][]byte, []string, int, float64) (*domain.LiveCaptureOutcome, error) {
 	return &domain.LiveCaptureOutcome{}, nil
 }
 

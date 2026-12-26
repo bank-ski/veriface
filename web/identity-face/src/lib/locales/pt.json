@@ -16,7 +16,7 @@
     "secure": "Verificação segura de identidade",
     "unavailable": "Verificação indisponível",
     "loadingTitle": "A preparar a verificação",
-    "captureHint": "Olhe para a câmara e vire a cabeça lentamente, seguindo as instruções.",
+    "captureHint": "Olhe para a câmara e siga as ações no ecrã.",
     "light": "Boa iluminação",
     "uncovered": "Rosto descoberto",
     "turn": "Siga as instruções",
@@ -53,8 +53,8 @@
     "tipCompleted": "Captura concluída",
     "tipVisible": "Mantenha o rosto sempre visível",
     "instructionReady": "Posicione o rosto dentro da oval",
-    "instructionTurnLeft": "Vire lentamente a cabeça para a esquerda e aguarde",
-    "instructionTurnRight": "Vire lentamente a cabeça para a direita e aguarde",
+    "instructionTurnLeft": "Vire lentamente a cabeça para a esquerda e mantenha-se imóvel",
+    "instructionTurnRight": "Vire lentamente a cabeça para a direita e mantenha-se imóvel",
     "instructionReturn": "Olhe em frente e mantenha-se imóvel",
     "instructionCapturing": "Mantenha-se imóvel — a capturar…",
     "instructionCaptured": "Captura concluída. A aguardar o resultado…",
@@ -76,9 +76,14 @@
     "holdStill": "Mantenha esta posição.",
     "poseUnavailable": "Não foi possível iniciar a detecção facial. Tente novamente.",
     "challengeTimeout": "O tempo terminou. Tente novamente.",
+    "actionTimeout": "A ação demorou demasiado. Tente novamente.",
     "canvasUnavailable": "Não foi possível preparar a captura",
     "canvasContextUnavailable": "Não foi possível iniciar a captura",
-    "frameCaptureFailed": "Não foi possível capturar a imagem"
+    "frameCaptureFailed": "Não foi possível capturar a imagem",
+    "instructionMouthOpen": "Abra a boca e mantenha-se imóvel",
+    "stepMouth": "Abra a boca",
+    "openMouth": "Abra a boca",
+    "challengeUnavailable": "O desafio de presença real não está disponível. Volte à app para começar novamente."
   },
   "identityErrors": {
     "busy": "Já existe uma verificação em curso. Aguarde.",
@@ -87,11 +92,12 @@
     "alreadyAuthenticated": "As informações desta pessoa já foram cadastradas. Em caso de dúvidas, entre em contato com o suporte.",
     "notAuthenticated": "Conclua primeiro a verificação facial inicial na app.",
     "noFace": "Não foi detetado um rosto nítido. Olhe para a câmara num local bem iluminado e tente novamente.",
-    "livenessFailed": "A verificação de presença real falhou. Siga as instruções para virar a cabeça e tente novamente.",
+    "livenessFailed": "A verificação de presença real falhou. Siga as ações no ecrã e tente novamente.",
     "captureInvalid": "Não foi possível usar esta captura. Tente novamente.",
     "rateLimited": "Demasiadas tentativas. Aguarde e tente novamente.",
     "callbackFailed": "A confirmação do serviço falhou. A autenticação facial não foi concluída. Volte à app para iniciar uma nova sessão.",
     "documentFaceMismatch": "O rosto capturado não corresponde à foto do documento. Confira o documento e inicie uma nova sessão.",
-    "captureFaceInconsistent": "Uma captura do movimento não corresponde à foto final. Mantenha o rosto dentro da moldura, vire devagar e olhe para a câmera até a captura terminar."
+    "captureFaceInconsistent": "A captura das ações não corresponde à foto frontal final. Mantenha o rosto centrado e siga as ações.",
+    "livenessActionMismatch": "As ações faciais solicitadas não foram concluídas. Volte à app para tentar novamente."
   }
 }

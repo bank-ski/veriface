@@ -6,7 +6,6 @@ package bootstrap
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +48,7 @@ type engineStub struct {
 	liveEmbedding      []float32
 	livenessScore      float64
 	livenessPassed     bool
+	actionFailed       bool
 	expired            bool
 	fullName           string
 	docNumber          string
@@ -60,6 +60,11 @@ type engineStub struct {
 	lastDocumentFront []byte
 	lastDocumentBack  []byte
 	lastPreviewFront  []byte
+
+	lastCaptureFrames          int
+	lastCaptureActions         []string
+	lastCaptureFramesPerAction int
+	lastCapturePassRatio       float64
 }
 
 func (e *engineStub) ExtractDocument(_ context.Context, documentType, issuingCountry string,
@@ -100,13 +105,24 @@ func (e *engineStub) ExtractFacePortrait(_ context.Context, _ []byte) ([]float32
 	return e.documentEmbedding, e.documentPortrait, nil
 }
 
-func (e *engineStub) AnalyzeLiveCapture(_ context.Context, _ []byte, _ string,
-	_ *domain.LivenessMetadata) (*domain.LiveCaptureOutcome, error) {
+func (e *engineStub) AnalyzeLiveCapture(_ context.Context, frames [][]byte,
+	actions []string, framesPerAction int, actionPassRatio float64) (*domain.LiveCaptureOutcome, error) {
+	e.lastCaptureFrames = len(frames)
+	e.lastCaptureActions = append([]string(nil), actions...)
+	e.lastCaptureFramesPerAction = framesPerAction
+	e.lastCapturePassRatio = actionPassRatio
 	if len(e.liveEmbedding) == 0 {
-		return &domain.LiveCaptureOutcome{Success: false, ErrorCode: "FACE_DEMO_NO_FACE"}, nil
+		return &domain.LiveCaptureOutcome{Success: false, ErrorCode: "FACE_DEMO_NO_FACE", ActionPassed: true}, nil
 	}
-	return &domain.LiveCaptureOutcome{Success: true, LivenessPassed: e.livenessPassed,
-		LivenessScore: e.livenessScore, FaceEmbedding: e.liveEmbedding}, nil
+	actionPassed := !e.actionFailed
+	return &domain.LiveCaptureOutcome{Success: true, LivenessPassed: e.livenessPassed && actionPassed,
+		LivenessScore: e.livenessScore, ActionPassed: actionPassed,
+		ActionReason: func() string {
+			if actionPassed {
+				return ""
+			}
+			return "mismatch:turn_left"
+		}(), FaceEmbedding: e.liveEmbedding}, nil
 }
 
 // webhookStub 复刻 UDPay face-kyc 回调端点。
@@ -325,20 +341,81 @@ func buildForm(t *testing.T, fields map[string]string, files map[string][]byte) 
 	return &formPayload{body: body, contentType: writer.FormDataContentType()}
 }
 
-func livenessJSON() string {
-	frames := make([]map[string]any, 0, 6)
-	for i, phase := range []string{"turn_start", "turn_peak", "turn_return",
-		"turn1_start", "turn1_peak", "turn1_return"} {
-		frames = append(frames, map[string]any{
-			"frame_base64": base64.StdEncoding.EncodeToString(pngBytes()),
-			"timestamp":    float64(i), "phase": phase,
-		})
+func buildCaptureForm(t *testing.T, challenge map[string]any, frames [][]byte) *formPayload {
+	t.Helper()
+	fields := map[string]string{
+		"challenge_id": fmt.Sprint(challenge["challenge_id"]),
+		"nonce":        fmt.Sprint(challenge["nonce"]),
 	}
-	raw, _ := json.Marshal(map[string]any{
-		"challenge_type": "head_turn", "challenge_direction": "left",
-		"frames": frames, "start_timestamp": 1.0, "end_timestamp": 9.0,
-	})
-	return string(raw)
+	return buildFormWithFrames(t, fields, frames)
+}
+
+func buildFormWithFrames(t *testing.T, fields map[string]string, frames [][]byte) *formPayload {
+	t.Helper()
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	for key, value := range fields {
+		if err := writer.WriteField(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for index, data := range frames {
+		header := textproto.MIMEHeader{}
+		header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="frames"; filename="frame-%d.png"`, index))
+		header.Set("Content-Type", "image/png")
+		part, err := writer.CreatePart(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &formPayload{body: body, contentType: writer.FormDataContentType()}
+}
+
+func captureFrames(count int) [][]byte {
+	frames := make([][]byte, count)
+	for i := range frames {
+		frames[i] = pngBytes()
+	}
+	return frames
+}
+
+func (g *integration) sessionChallenge(t *testing.T, token string) map[string]any {
+	t.Helper()
+	status, body := g.do(t, http.MethodPost, "/api/v2/identities/session-info", nil,
+		map[string]string{"X-Face-Embed-Token": token})
+	if status != http.StatusOK {
+		t.Fatalf("session-info: %d %v", status, body)
+	}
+	challenge, ok := body["challenge"].(map[string]any)
+	if !ok || challenge == nil {
+		t.Fatalf("session-info 缺少 challenge: %v", body)
+	}
+	return challenge
+}
+
+func sessionToken(t *testing.T, body map[string]any) string {
+	t.Helper()
+	embedURL, _ := body["embed_url"].(string)
+	index := strings.LastIndex(embedURL, "token=")
+	if index < 0 {
+		t.Fatalf("embed_url 缺少 token: %v", body)
+	}
+	return embedURL[index+len("token="):]
+}
+
+func (g *integration) captureWithChallenge(t *testing.T, token string) (int, map[string]any) {
+	t.Helper()
+	challenge := g.sessionChallenge(t, token)
+	frameCount := int(challenge["frame_count"].(float64))
+	return g.do(t, http.MethodPost, "/api/v2/identities/capture",
+		buildCaptureForm(t, challenge, captureFrames(frameCount)),
+		map[string]string{"X-Face-Embed-Token": token})
 }
 
 func TestUdpayIntegrationFlow(t *testing.T) {
@@ -496,19 +573,53 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 		t.Fatalf("embed token: %q", token)
 	}
 	embedHeaders := map[string]string{"X-Face-Embed-Token": token}
-	// 未采集时会话信息返回 result=null。
+	// 未采集时会话信息返回 result=null 和服务端下发的多步动作挑战。
 	status, body = g.do(t, http.MethodPost, "/api/v2/identities/session-info", nil, embedHeaders)
 	if status != 200 || body["result"] != nil {
 		t.Fatalf("session-info before capture: %d %v", status, body)
 	}
-	captureForm := buildForm(t,
-		map[string]string{"liveness_metadata": livenessJSON()},
-		map[string][]byte{"selfie": pngBytes()})
-	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture", captureForm,
-		map[string]string{"X-Face-Embed-Token": token})
+	challenge, _ := body["challenge"].(map[string]any)
+	if challenge == nil {
+		t.Fatalf("session-info 缺少 challenge: %v", body)
+	}
+	actions, _ := challenge["actions"].([]any)
+	if len(actions) != 5 || actions[0] != domain.LivenessActionStraight || actions[2] != domain.LivenessActionStraight || actions[4] != domain.LivenessActionStraight ||
+		challenge["frames_per_action"] != float64(5) || challenge["frame_count"] != float64(len(actions)*5) ||
+		challenge["challenge_id"] == "" || challenge["nonce"] == "" || challenge["expires_at"] == "" {
+		t.Fatalf("challenge 契约不符: %v", challenge)
+	}
+	frameCount := int(challenge["frame_count"].(float64))
+	frames := captureFrames(frameCount)
+	// 错误 nonce → 409 且不消费挑战。
+	wrongNonce := map[string]any{"challenge_id": challenge["challenge_id"], "nonce": "wrong-nonce"}
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture", buildCaptureForm(t, wrongNonce, frames), embedHeaders)
+	if status != 409 || body["code"] != "LIVENESS_CHALLENGE_INVALID" {
+		t.Fatalf("wrong nonce: %d %v", status, body)
+	}
+	// 帧数不匹配 → 422 且不消费挑战。
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture", buildCaptureForm(t, challenge, frames[:1]), embedHeaders)
+	if status != 422 || body["code"] != "LIVENESS_ACTION_MISMATCH" {
+		t.Fatalf("wrong frame count: %d %v", status, body)
+	}
+	if g.engine.lastCaptureFrames != 0 {
+		t.Fatalf("挑战校验前不应调用引擎: %d", g.engine.lastCaptureFrames)
+	}
+	// 正确挑战与有序帧 → 通过并按挑战动作调用引擎。
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture", buildCaptureForm(t, challenge, frames), embedHeaders)
 	if status != 200 {
 		t.Fatalf("capture: %d %v", status, body)
 	}
+	if g.engine.lastCaptureFrames != frameCount || len(g.engine.lastCaptureActions) != len(actions) ||
+		g.engine.lastCaptureFramesPerAction != 5 || g.engine.lastCapturePassRatio != 0.5 {
+		t.Fatalf("引擎动作挑战参数不符: %d %v %d %v", g.engine.lastCaptureFrames,
+			g.engine.lastCaptureActions, g.engine.lastCaptureFramesPerAction, g.engine.lastCapturePassRatio)
+	}
+	// 会话查询不再下发已消费的 challenge。
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/session-info", nil, embedHeaders)
+	if status != 200 || body["challenge"] != nil {
+		t.Fatalf("session-info after consume: %d %v", status, body)
+	}
+
 	result, _ := body["result"].(map[string]any)
 	if result == nil || result["matched"] != true {
 		t.Fatalf("capture result: %v", body)
@@ -561,11 +672,7 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	}
 	verifyURL, _ := body["embed_url"].(string)
 	verifyToken := verifyURL[strings.LastIndex(verifyURL, "token=")+len("token="):]
-	captureForm = buildForm(t,
-		map[string]string{"liveness_metadata": livenessJSON()},
-		map[string][]byte{"selfie": pngBytes()})
-	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture", captureForm,
-		map[string]string{"X-Face-Embed-Token": verifyToken})
+	status, body = g.captureWithChallenge(t, verifyToken)
 	if status != 200 || body["result"].(map[string]any)["matched"] != true {
 		t.Fatalf("verify capture: %d %v", status, body)
 	}
@@ -576,17 +683,24 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 		t.Fatalf("verify 回调不应带 enrollment_phase: %v", g.webhook.approved[0])
 	}
 	// CPay 的 decodeFaceCaptures 要求恰好三张动作帧，reference 不能混入回调。
-	if photos, _ := g.webhook.approved[0]["photos"].([]any); len(photos) != 3 {
+	photos, _ := g.webhook.approved[0]["photos"].([]any)
+	if len(photos) != 3 {
 		t.Fatalf("approved 回调应带三张动作帧: %v", g.webhook.approved[0]["photos"])
+	}
+	firstPhoto, _ := photos[0].(map[string]any)
+	peakPhoto, _ := photos[1].(map[string]any)
+	lastPhoto, _ := photos[2].(map[string]any)
+	if firstPhoto["action"] != "straight" || lastPhoto["action"] != "straight" {
+		t.Fatalf("首尾抓拍动作应为 straight: %v", photos)
+	}
+	if peak := peakPhoto["action"]; peak != "turn_left" && peak != "turn_right" && peak != "mouth_open" {
+		t.Fatalf("峰值抓拍应带实际随机动作: %v", photos)
 	}
 	if g.webhook.lastAPIKey != g.cfg.App.FaceWebhookKey {
 		t.Fatalf("回调 X-API-Key 不符: %q", g.webhook.lastAPIKey)
 	}
 	// 10. 会话重用 → 409。
-	captureForm = buildForm(t,
-		map[string]string{"liveness_metadata": livenessJSON()},
-		map[string][]byte{"selfie": pngBytes()})
-	status, _ = g.do(t, http.MethodPost, "/api/v2/identities/capture", captureForm,
+	status, _ = g.do(t, http.MethodPost, "/api/v2/identities/capture", buildForm(t, map[string]string{}, nil),
 		map[string]string{"X-Face-Embed-Token": verifyToken})
 	if status != 409 {
 		t.Fatalf("session reused: %d", status)
@@ -604,11 +718,7 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	}
 	rejectURL, _ := body["embed_url"].(string)
 	rejectToken := rejectURL[strings.LastIndex(rejectURL, "token=")+len("token="):]
-	captureForm = buildForm(t,
-		map[string]string{"liveness_metadata": livenessJSON()},
-		map[string][]byte{"selfie": pngBytes()})
-	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture", captureForm,
-		map[string]string{"X-Face-Embed-Token": rejectToken})
+	status, body = g.captureWithChallenge(t, rejectToken)
 	if status != 200 || body["result"].(map[string]any)["failure_code"] != "IDENTITY_CALLBACK_FAILED" {
 		t.Fatalf("callback failed: %d %v", status, body)
 	}
@@ -661,11 +771,7 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	mismatchURL, _ := body["embed_url"].(string)
 	mismatchToken := mismatchURL[strings.LastIndex(mismatchURL, "token=")+len("token="):]
 	g.engine.liveEmbedding = []float32{0, 1, 0, 0, 0, 0, 0, 0} // 与证件嵌入正交。
-	captureForm = buildForm(t,
-		map[string]string{"liveness_metadata": livenessJSON()},
-		map[string][]byte{"selfie": pngBytes()})
-	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture", captureForm,
-		map[string]string{"X-Face-Embed-Token": mismatchToken})
+	status, body = g.captureWithChallenge(t, mismatchToken)
 	if status != 200 {
 		t.Fatalf("mismatch capture: %d %v", status, body)
 	}
@@ -677,11 +783,8 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	if len(g.webhook.failed) != 1 || g.webhook.failed[0]["failure_code"] != "IDENTITY_DOCUMENT_FACE_MISMATCH" {
 		t.Fatalf("failed webhook: %v", g.webhook.failed)
 	}
-	// 重提交同一令牌：回放结果 + 再次补发 failed。
-	captureForm = buildForm(t,
-		map[string]string{"liveness_metadata": livenessJSON()},
-		map[string][]byte{"selfie": pngBytes()})
-	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture", captureForm,
+	// 重提交同一令牌：回放结果 + 再次补发 failed（挑战已消费，不重新校验）。
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture", buildForm(t, map[string]string{}, nil),
 		map[string]string{"X-Face-Embed-Token": mismatchToken})
 	if status != 200 || body["result"].(map[string]any)["matched"] != false {
 		t.Fatalf("mismatch replay: %d %v", status, body)
@@ -713,11 +816,7 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	}
 	enrollURL, _ := body["embed_url"].(string)
 	enrollToken := enrollURL[strings.LastIndex(enrollURL, "token=")+len("token="):]
-	captureForm = buildForm(t,
-		map[string]string{"liveness_metadata": livenessJSON()},
-		map[string][]byte{"selfie": pngBytes()})
-	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture", captureForm,
-		map[string]string{"X-Face-Embed-Token": enrollToken})
+	status, body = g.captureWithChallenge(t, enrollToken)
 	if status != 200 || body["result"].(map[string]any)["matched"] != true {
 		t.Fatalf("enroll capture: %d %v", status, body)
 	}
@@ -808,3 +907,56 @@ func multipartContentType(t *testing.T, g *integration) string {
 }
 
 var _ = fmt.Sprintf
+
+func TestUdpayChallengeExpiredAndActionFailure(t *testing.T) {
+	g := newIntegration(t)
+	userID := "challenge-user-" + uuid.NewString()
+	front, back := pngBytes(), append(pngBytes(), 1)
+	status, body := g.do(t, http.MethodPost, "/api/v2/identities/documents",
+		buildForm(t, map[string]string{"user_id": userID, "document_type": "br_rg"},
+			map[string][]byte{"front": front, "back": back}), nil)
+	if status != http.StatusCreated {
+		t.Fatalf("save document: %d %v", status, body)
+	}
+
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/sessions",
+		map[string]any{"user_id": userID, "mode": "authenticate", "parent_origin": "https://pay.example.com"}, nil)
+	if status != http.StatusCreated {
+		t.Fatalf("create session: %d %v", status, body)
+	}
+	token := sessionToken(t, body)
+	embedHeaders := map[string]string{"X-Face-Embed-Token": token}
+	challenge := g.sessionChallenge(t, token)
+	past := time.Now().UTC().Add(-time.Minute)
+	if err := g.db.Model(&infra.EmbedSessionRow{}).
+		Where("challenge_id = ?", challenge["challenge_id"]).
+		Update("challenge_expires_at", past).Error; err != nil {
+		t.Fatal(err)
+	}
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/capture",
+		buildCaptureForm(t, challenge, captureFrames(int(challenge["frame_count"].(float64)))), embedHeaders)
+	if status != 410 || body["code"] != "LIVENESS_CHALLENGE_EXPIRED" {
+		t.Fatalf("expired challenge: %d %v", status, body)
+	}
+
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/sessions",
+		map[string]any{"user_id": userID, "mode": "authenticate", "parent_origin": "https://pay.example.com"}, nil)
+	if status != http.StatusCreated {
+		t.Fatalf("create action-fail session: %d %v", status, body)
+	}
+	actionToken := sessionToken(t, body)
+	g.engine.actionFailed = true
+	status, body = g.captureWithChallenge(t, actionToken)
+	if status != http.StatusOK {
+		t.Fatalf("action fail capture: %d %v", status, body)
+	}
+	result, _ := body["result"].(map[string]any)
+	if result == nil || result["matched"] != false || result["failure_code"] != "LIVENESS_ACTION_MISMATCH" {
+		t.Fatalf("action fail result: %v", body)
+	}
+	tenantID := uuid.MustParse(g.cfg.DefaultTenantID)
+	profile, err := g.server.Service.Repos.Profiles.Find(t.Context(), tenantID, userID)
+	if err != nil || profile.AuthenticatedAt != nil || profile.FaceBound() {
+		t.Fatalf("动作失败不应认证档案: %+v %v", profile, err)
+	}
+}

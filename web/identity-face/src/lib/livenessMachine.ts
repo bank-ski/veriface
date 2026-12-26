@@ -1,20 +1,11 @@
-import {
-  opposite,
-  poseFeedback,
-  shouldCaptureTurnPeak,
-  stepConfirmed,
-  updatePoseHold,
-  type ChallengeDirection,
-  type FacePose,
-  type PoseFeedback,
-  type PoseHold,
-} from './turnCapture'
-import type { AnalysisFrame, AnalysisFramePhase, LivenessMetadata, LivenessPhase } from './types'
+import { actionFeedback, type FacePose, type PoseFeedback } from './actionCapture'
+import type { LivenessAction, LivenessPhase } from './types'
 
 export interface LivenessState {
   phase: LivenessPhase
   step: number
-  firstDirection: ChallengeDirection
+  totalSteps: number
+  currentAction: LivenessAction | null
   feedback: PoseFeedback | 'loadingPose'
   error: string | null
 }
@@ -27,102 +18,95 @@ export interface LivenessRunDeps {
   now(): number
   setTimeout(fn: () => void, ms: number): unknown
   clearTimeout(handle: unknown): void
-  createCanvas(): HTMLCanvasElement
-  screen(): { width: number; height: number }
   loadPose(): Promise<PoseDetector>
-  random(): number
 }
 
-const PHASES: LivenessPhase[] = ['ready', 'turn', 'return_center', 'turn', 'return_center']
-const FRAME_PHASES: AnalysisFramePhase[] = ['turn1_start', 'turn1_peak', 'turn1_return', 'turn_peak', 'turn_return']
-const CHALLENGE_TIMEOUT_MS = 35000
 const MODEL_TIMEOUT_MS = 20000
+const CHALLENGE_TIMEOUT_MS = 60000
+const ACTION_TIMEOUT_MS = 10000
 const SAMPLE_INTERVAL_MS = 100
-const VIRTUAL_CAMERA_REGEX = /obs|virtual|manycam|snap camera|fake|xsplit|streamlabs/i
-const MAX_ANALYSIS_FRAME_CHARS = 200_000
-
-export function pickDirection(random: () => number = Math.random): ChallengeDirection {
-  return random() < 0.5 ? 'left' : 'right'
-}
-
-function encodeAnalysisFrame(source: HTMLCanvasElement, canvas: HTMLCanvasElement): string {
-  const scale = Math.min(1, 640 / source.width, 480 / source.height)
-  canvas.width = Math.round(source.width * scale)
-  canvas.height = Math.round(source.height * scale)
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('Canvas unavailable')
-  context.drawImage(source, 0, 0, canvas.width, canvas.height)
-  const encoded = canvas.toDataURL('image/jpeg', 0.7).replace(/^data:image\/jpeg;base64,/, '')
-  if (!encoded || encoded.length > MAX_ANALYSIS_FRAME_CHARS) throw new Error('Invalid capture')
-  return encoded
-}
 
 const defaultDeps: LivenessRunDeps = {
   now: () => performance.now(),
-  setTimeout: (fn, ms) => window.setTimeout(fn, ms),
-  clearTimeout: handle => window.clearTimeout(handle as number),
-  createCanvas: () => document.createElement('canvas'),
-  screen: () => ({ width: window.innerWidth, height: window.innerHeight }),
+  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms) as unknown,
+  clearTimeout: handle => {
+    if (handle !== undefined && handle !== null) globalThis.clearTimeout(handle as number)
+  },
   loadPose: async () => {
     const model = await import('./facePose')
     await model.loadFacePoseModels()
     return { detectFacePose: model.detectFacePose }
   },
-  random: Math.random,
 }
 
 export interface CreateLivenessRunOptions {
   video: HTMLVideoElement
   canvas: HTMLCanvasElement
-  firstDirection: ChallengeDirection
+  actions: LivenessAction[]
+  framesPerAction: number
   onState(patch: Partial<LivenessState>): void
-  onComplete(blob: Blob, metadata: LivenessMetadata): void
+  onComplete(frames: Blob[]): void
   deps?: Partial<LivenessRunDeps>
 }
 
 export function createLivenessRun(options: CreateLivenessRunOptions): { stop(): void } {
   const deps: LivenessRunDeps = { ...defaultDeps, ...options.deps }
-  const { video, canvas, firstDirection } = options
+  const { video, canvas, actions, framesPerAction } = options
   let stopped = false
   let timer: unknown
   let deadline: unknown
-  let currentStep = 0
-  let hold: PoseHold | null = null
-  let baseline = 0
+  let actionDeadline: unknown
+  let step = 0
+  let mouthBaseline: number | null = null
+  let segment: Blob[] = []
+  let segmentMouths: number[] = []
   let lastVideoTime = -1
-  let startedAt = 0
-  let pendingPeaks: AnalysisFrame[] = []
-  const frames: AnalysisFrame[] = []
+  const collected: Blob[] = []
 
   const fail = (key: string) => {
     if (stopped) return
     stopped = true
     deps.clearTimeout(timer)
     deps.clearTimeout(deadline)
+    deps.clearTimeout(actionDeadline)
     options.onState({ error: key, phase: 'failed' })
   }
+  const startActionTimer = () => {
+    deps.clearTimeout(actionDeadline)
+    actionDeadline = deps.setTimeout(() => fail('liveness.actionTimeout'), ACTION_TIMEOUT_MS)
+  }
+  const encodeFrame = (): Promise<Blob> => new Promise((resolve, reject) => {
+    canvas.toBlob(blob => {
+      if (blob) resolve(blob)
+      else reject(new Error('frame capture failed'))
+    }, 'image/jpeg', 0.85)
+  })
 
+  if (!actions.length || !Number.isInteger(framesPerAction) || framesPerAction <= 0) {
+    fail('liveness.challengeUnavailable')
+    return { stop() {} }
+  }
   const context = canvas.getContext('2d')
   if (!context) {
     fail('liveness.canvasContextUnavailable')
     return { stop() {} }
   }
-  const label = (video.srcObject as MediaStream | null)?.getVideoTracks()[0]?.label
-  const analysisCanvas = deps.createCanvas()
 
   deadline = deps.setTimeout(() => fail('liveness.poseUnavailable'), MODEL_TIMEOUT_MS)
   void deps.loadPose().then(async detector => {
     if (stopped) return
     deps.clearTimeout(deadline)
-    startedAt = deps.now()
     deadline = deps.setTimeout(() => fail('liveness.challengeTimeout'), CHALLENGE_TIMEOUT_MS)
-    options.onState({ feedback: 'noFace' })
+    options.onState({
+      phase: 'action', step: 0, totalSteps: actions.length,
+      currentAction: actions[0], feedback: 'noFace',
+    })
+    startActionTimer()
 
     const sample = async () => {
       if (stopped) return
       if (video.readyState >= 2 && video.currentTime !== lastVideoTime && video.videoWidth > 0) {
         lastVideoTime = video.currentTime
-        const timestamp = deps.now()
         const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight))
         const width = Math.round(video.videoWidth * scale)
         const height = Math.round(video.videoHeight * scale)
@@ -131,63 +115,49 @@ export function createLivenessRun(options: CreateLivenessRunOptions): { stop(): 
         context.drawImage(video, 0, 0, width, height)
         const pose = await detector.detectFacePose(canvas, video)
         if (stopped) return
-        const indication = poseFeedback(pose, currentStep, firstDirection, baseline)
-        options.onState({ feedback: indication })
-        const lastHold = hold
-        hold = updatePoseHold(hold, indication, timestamp)
-        if (!hold || lastHold?.since !== hold.since) pendingPeaks = []
-
-        if (hold && 'yaw' in pose) {
-          const captureFrame = (phase: AnalysisFramePhase): AnalysisFrame => ({
-            phase,
-            timestamp,
-            frame_base64: encodeAnalysisFrame(canvas, analysisCanvas),
-          })
-          if (stepConfirmed(currentStep, hold, startedAt)) {
-            frames.push(...pendingPeaks, captureFrame(FRAME_PHASES[currentStep]))
-            pendingPeaks = []
-            if (currentStep === 0 || currentStep === 2) baseline = pose.yaw
-            if (currentStep === 2) frames.push({ ...frames[frames.length - 1], phase: 'turn_start' })
-            currentStep += 1
-            hold = null
-            options.onState({ step: currentStep })
-            if (currentStep === FRAME_PHASES.length) {
+        const action = actions[step]
+        const feedback = actionFeedback(action, pose, mouthBaseline)
+        options.onState({ feedback, phase: 'action', step, currentAction: action, totalSteps: actions.length })
+        if (feedback === 'holdStill' && 'yaw' in pose) {
+          let blob: Blob
+          try {
+            blob = await encodeFrame()
+          } catch {
+            fail('liveness.frameCaptureFailed')
+            return
+          }
+          if (stopped) return
+          segment.push(blob)
+          if (action === 'straight') segmentMouths.push(pose.mouth)
+          if (segment.length >= framesPerAction) {
+            if (action === 'straight' && segmentMouths.length > 0) {
+              mouthBaseline = Math.min(...segmentMouths)
+            }
+            collected.push(...segment)
+            segment = []
+            segmentMouths = []
+            step += 1
+            if (step >= actions.length) {
               deps.clearTimeout(deadline)
+              deps.clearTimeout(actionDeadline)
+              stopped = true
               options.onState({ phase: 'capturing' })
-              // 自拍与最终分析帧来自同一次曝光。
-              canvas.toBlob(blob => {
-                if (stopped) return
-                if (!blob) {
-                  fail('liveness.frameCaptureFailed')
-                  return
-                }
-                stopped = true
-                options.onState({ phase: 'completed' })
-                const screen = deps.screen()
-                options.onComplete(blob, {
-                  challenge_type: 'head_turn',
-                  challenge_direction: opposite(firstDirection),
-                  frames,
-                  start_timestamp: startedAt,
-                  end_timestamp: timestamp,
-                  screen_width: screen.width,
-                  screen_height: screen.height,
-                  virtual_camera_check: label
-                    ? { label, suspected_virtual: VIRTUAL_CAMERA_REGEX.test(label) }
-                    : undefined,
-                })
-              }, 'image/jpeg', 0.92)
+              options.onState({ phase: 'completed' })
+              options.onComplete(collected)
               return
             }
+            startActionTimer()
             options.onState({
-              phase: PHASES[currentStep],
-              feedback: currentStep === 1 || currentStep === 3 ? 'turnFurther' : 'lookStraight',
+              phase: 'action', step, totalSteps: actions.length, currentAction: actions[step],
+              feedback: actionFeedback(actions[step], pose, mouthBaseline),
             })
-          } else if (shouldCaptureTurnPeak(currentStep, pendingPeaks.map(frame => frame.timestamp), timestamp)) {
-            pendingPeaks.push(captureFrame('turn_peak'))
           }
+        } else {
+          segment = []
+          segmentMouths = []
         }
       }
+      if (stopped) return
       timer = deps.setTimeout(() => {
         void sample().catch(() => fail('liveness.poseUnavailable'))
       }, SAMPLE_INTERVAL_MS)
@@ -200,6 +170,7 @@ export function createLivenessRun(options: CreateLivenessRunOptions): { stop(): 
       stopped = true
       deps.clearTimeout(timer)
       deps.clearTimeout(deadline)
+      deps.clearTimeout(actionDeadline)
     },
   }
 }

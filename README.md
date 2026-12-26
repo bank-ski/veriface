@@ -61,10 +61,12 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 | 印章 | `Seal Recognition:` |
 | 图表转表 | `Chart to Table:` |
 | 字段抽取（本地 MiniCPM-OCR） | 官方英文 KIE 模板 `internal/core/ocr/kie/prompts/minicpm/generic_kie.txt`（`Extract the ... If an item is not in the image, use "###".`）；命中证件事务字段时按字段追加规则 |
-| 字段抽取（云端模型） | `internal/core/ocr/kie/prompts/cloud/generic_kie.txt`：只输出 JSON 对象、键集固定、按原文照抄、不臆造，并附输出示例；同样按字段追加规则 |
+| 字段抽取（云端模型） | `internal/core/ocr/kie/prompts/cloud/generic_kie.txt`：中文自然语言指令（只输出 JSON 对象、键集固定、按原文转写、不推断/翻译/补全，缺失或无法辨认留空字符串），按字段追加规则并附输出示例 |
 | 字段抽取（Web / KIE 示例） | `Extract the "field1", "field2". Format the output as a JSON object with keys: "field1", "field2". If an item is not in the image, use "###".` |
-| 预识别（本地 / 云端） | `internal/core/ocr/kie/prompts/{minicpm,cloud}/preview_kie.txt`：只抽取姓名与 CPF，并由模型校验是否匹配所选国家与证件类型（`country_matches` / `document_type_matches`） |
+| 预识别（本地 / 云端） | `internal/core/ocr/kie/prompts/{minicpm,cloud}/preview_kie.txt`：只抽取姓名与 CPF，并由模型校验是否匹配所选国家与证件类型（`country_matches` / `document_type_matches`）；本地 `minicpm` 用英文 KIE 模板，云端 `cloud` 用中文自然语言提示词 |
+| 核验 / 建档（本地 / 云端） | `internal/core/ocr/kie/prompts/{minicpm,cloud}/verify_kie.txt`：抽取证件预设字段并校验国家与证件类型匹配，同样为本地英文、云端中文 |
 
+- 所有模型请求首条消息为 `system` 角色：默认使用 `internal/core/llm.DefaultSystemPrompt`，把任务限定在国际证件识别（护照、国家身份证、驾照等）及字段抽取/校验范围内，任务提示词作为 `user` 消息发送；
 - 提示词常量、中文别名、证件类型别名、字段预设、KIE 模板与 CPF/RG 校验统一维护在 `internal/core/ocr/kie`；
 - 证件类型别名（`br_cin_2022`、`br_rg_2018`、`br_rg_legacy_<UF>`、`br_cnh_2025`、`br_cnh_legacy*` 等）归并到基础证件类型（`br_cin`/`br_rg`/`br_cnh`）后抽取其预设字段；
 - 提示词经 `go:embed` 编入二进制，修改 `.txt` 需重新构建；性能对比须给 `llama-server` 传 `--no-cache-prompt`；
@@ -116,6 +118,7 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 - 8 个 `/api/v2/identities/*` 业务端点 + 6 个健康探针路径；
 - 静态鉴权：`X-API-Key` 校验 `DEFAULT_API_KEY`，加密作用域固定使用 `DEFAULT_TENANT_ID`；
 - 持久化：全部表位于外部 PostgreSQL `public` schema；原地读写 `public.identity_profiles`（人脸照片 base64、人脸向量明文 JSON），适配层 5 张表由 AutoMigrate / 迁移 Job 维护；
+- 抓拍认证：创建会话时服务端下发一次性多步动作挑战（首项 `straight`，随机动作后均追加 `straight` 回正；默认 5 段、每段 5 帧），`session-info` 返回 `challenge`，`capture` 提交 `challenge_id`/`nonce` 与按动作排序的 `frames`；
 - 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/kie` + `internal/core/ocr/direction`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；另接受巴西证件类型别名（历史版本值：`br_rg_2018`、`br_rg_legacy[_UF]`、`br_cnh_2025`、`br_cnh_legacy*`、`br_cin_2022`），别名归并到基础类型后用于识别、校验与归档。
 
 ```bash

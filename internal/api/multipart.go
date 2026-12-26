@@ -86,12 +86,26 @@ func statFile(path string) (os.FileInfo, error) {
 
 // parseMultipart 解析 multipart 请求体（正反面各 10MB，另留 1MB 表单余量）。
 func parseMultipart(w http.ResponseWriter, r *http.Request) (map[string][]string, map[string]*multipartFile, *domain.APIError) {
+	form, allFiles, apiErr := parseMultipartAll(w, r, 2*MaxImageBytes+1<<20, MaxImageBytes)
+	if apiErr != nil {
+		return nil, nil, apiErr
+	}
+	files := map[string]*multipartFile{}
+	for key, headers := range allFiles {
+		if len(headers) > 0 {
+			files[key] = headers[0]
+		}
+	}
+	return form, files, nil
+}
+
+// parseMultipartAll 解析 multipart 并保留同名文件列表的到达顺序（活体动作帧依赖顺序）。
+func parseMultipartAll(w http.ResponseWriter, r *http.Request, maxBody, memory int64) (map[string][]string, map[string][]*multipartFile, *domain.APIError) {
 	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
 		return nil, nil, domain.NewError("IDENTITY_INVALID")
 	}
-	// 正反面各 10MB，另留 1MB 表单余量。
-	r.Body = http.MaxBytesReader(w, r.Body, 2*MaxImageBytes+1<<20)
-	if err := r.ParseMultipartForm(MaxImageBytes); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	if err := r.ParseMultipartForm(memory); err != nil {
 		return nil, nil, domain.NewError("IDENTITY_INVALID")
 	}
 	form := map[string][]string{}
@@ -100,11 +114,11 @@ func parseMultipart(w http.ResponseWriter, r *http.Request) (map[string][]string
 			form[key] = values
 		}
 	}
-	files := map[string]*multipartFile{}
+	files := map[string][]*multipartFile{}
 	if r.MultipartForm != nil {
 		for key, fileHeaders := range r.MultipartForm.File {
-			if len(fileHeaders) > 0 {
-				files[key] = &multipartFile{header: fileHeaders[0]}
+			for _, header := range fileHeaders {
+				files[key] = append(files[key], &multipartFile{header: header})
 			}
 		}
 	}

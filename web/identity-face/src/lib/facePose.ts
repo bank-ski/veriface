@@ -3,7 +3,7 @@ import detectorManifest from '@vladmandic/face-api/model/tiny_face_detector_mode
 import detectorWeights from '@vladmandic/face-api/model/tiny_face_detector_model.bin?url'
 import landmarksManifest from '@vladmandic/face-api/model/face_landmark_68_model-weights_manifest.json'
 import landmarksWeights from '@vladmandic/face-api/model/face_landmark_68_model.bin?url'
-import type { FacePose } from './turnCapture'
+import type { FacePose } from './actionCapture'
 
 type WeightSpecs = Parameters<typeof tf.io.decodeWeights>[1]
 
@@ -38,7 +38,6 @@ export async function detectFacePose(frame: HTMLCanvasElement, preview: HTMLVide
 
   const { detection, landmarks } = faces[0]
   const { x, y, width, height } = detection.box
-  // 把原始帧人脸框换算到 object-fit: cover 的可见画面。
   const previewWidth = preview.clientWidth
   const previewHeight = preview.clientHeight
   const scale = Math.max(previewWidth / frame.width, previewHeight / frame.height)
@@ -49,10 +48,14 @@ export async function detectFacePose(frame: HTMLCanvasElement, preview: HTMLVide
       Math.abs(centerY - 0.42) > 0.24 || visibleWidth < 0.19 || visibleWidth > 0.88) {
     return { issue: 'alignFace' }
   }
-  // 与服务端 68 关键点 yaw 代理口径一致。
-  const [nose, eyeA, eyeB] = [landmarks.positions[30], landmarks.positions[36], landmarks.positions[45]]
-  const eyeDistance = Math.abs(eyeA.x - eyeB.x)
+  const positions = landmarks.positions
+  const [nose, eyeA, eyeB] = [positions[30], positions[36], positions[45]]
+  const eyeDistance = Math.hypot(eyeA.x - eyeB.x, eyeA.y - eyeB.y)
+  if (eyeDistance < 1) return { issue: 'alignFace' }
   const yaw = (nose.x - (eyeA.x + eyeB.x) / 2) / eyeDistance * 90
-  if (eyeDistance < 1 || !Number.isFinite(yaw)) return { issue: 'alignFace' }
-  return { yaw: Math.max(-90, Math.min(90, yaw)) }
+  const mouthMidX = (positions[48].x + positions[54].x) / 2
+  const mouthMidY = (positions[48].y + positions[54].y) / 2
+  const mouthRatio = Math.hypot(nose.x - mouthMidX, nose.y - mouthMidY) / eyeDistance
+  if (!Number.isFinite(yaw) || !Number.isFinite(mouthRatio)) return { issue: 'alignFace' }
+  return { yaw: Math.max(-90, Math.min(90, yaw)), mouth: mouthRatio }
 }

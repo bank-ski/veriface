@@ -91,14 +91,24 @@ type captureOutcomeResponse struct {
 	FaceMatch   *faceMatchResponse `json:"face_match,omitempty"`
 }
 
+type livenessChallengeResponse struct {
+	ChallengeID     string   `json:"challenge_id"`
+	Actions         []string `json:"actions"`
+	FramesPerAction int      `json:"frames_per_action"`
+	FrameCount      int      `json:"frame_count"`
+	Nonce           string   `json:"nonce"`
+	ExpiresAt       string   `json:"expires_at"`
+}
+
 type sessionResponse struct {
-	EmbedSessionID string                  `json:"embed_session_id"`
-	ParentOrigin   string                  `json:"parent_origin"`
-	ExpiresAt      string                  `json:"expires_at"`
-	ProfileID      string                  `json:"profile_id"`
-	UserID         string                  `json:"user_id"`
-	Mode           string                  `json:"mode"`
-	Result         *captureOutcomeResponse `json:"result"`
+	EmbedSessionID string                     `json:"embed_session_id"`
+	ParentOrigin   string                     `json:"parent_origin"`
+	ExpiresAt      string                     `json:"expires_at"`
+	ProfileID      string                     `json:"profile_id"`
+	UserID         string                     `json:"user_id"`
+	Mode           string                     `json:"mode"`
+	Challenge      *livenessChallengeResponse `json:"challenge,omitempty"`
+	Result         *captureOutcomeResponse    `json:"result"`
 }
 
 func sessionResponseFrom(result *app.SessionResponse) sessionResponse {
@@ -106,6 +116,13 @@ func sessionResponseFrom(result *app.SessionResponse) sessionResponse {
 		EmbedSessionID: result.EmbedSessionID, ParentOrigin: result.ParentOrigin,
 		ExpiresAt: result.ExpiresAt, ProfileID: result.ProfileID,
 		UserID: result.UserID, Mode: result.Mode,
+	}
+	if result.Challenge != nil {
+		response.Challenge = &livenessChallengeResponse{
+			ChallengeID: result.Challenge.ChallengeID, Actions: result.Challenge.Actions,
+			FramesPerAction: result.Challenge.FramesPerAction, FrameCount: result.Challenge.FrameCount,
+			Nonce: result.Challenge.Nonce, ExpiresAt: result.Challenge.ExpiresAt,
+		}
 	}
 	if result.Result != nil {
 		outcome := &captureOutcomeResponse{

@@ -54,7 +54,7 @@ func TestCoreEnginePromptFor(t *testing.T) {
 	}
 
 	cloud := (&CoreEngine{PromptTemplate: llm.PromptTemplateCloud}).promptFor(fields, false)
-	if !strings.Contains(cloud, "Example output:") || !strings.Contains(cloud, "- cpf：") {
+	if !strings.Contains(cloud, "示例输出：") || !strings.Contains(cloud, "- cpf：") {
 		t.Fatalf("cloud prompt = %q", cloud)
 	}
 

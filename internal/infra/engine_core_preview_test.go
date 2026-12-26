@@ -43,20 +43,29 @@ func TestCoreEnginePreviewUsesPreviewPromptAndBothSides(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
 			Messages []struct {
-				Content []struct {
-					Type     string `json:"type"`
-					Text     string `json:"text"`
-					ImageURL struct {
-						URL string `json:"url"`
-					} `json:"image_url"`
-				} `json:"content"`
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
 			} `json:"messages"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Errorf("解析 OCR 请求失败: %v", err)
 		}
 		for _, msg := range payload.Messages {
-			for _, part := range msg.Content {
+			if msg.Role == "system" {
+				continue
+			}
+			var parts []struct {
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				ImageURL struct {
+					URL string `json:"url"`
+				} `json:"image_url"`
+			}
+			if err := json.Unmarshal(msg.Content, &parts); err != nil {
+				t.Errorf("解析用户消息失败: %v", err)
+				continue
+			}
+			for _, part := range parts {
 				switch part.Type {
 				case "text":
 					prompt += part.Text
@@ -112,17 +121,26 @@ func TestCoreEngineExtractDocumentChecksCountryAndTypeBeforeFace(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
 			Messages []struct {
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
 			} `json:"messages"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Errorf("解析 OCR 请求失败: %v", err)
 		}
 		for _, msg := range payload.Messages {
-			for _, part := range msg.Content {
+			if msg.Role == "system" {
+				continue
+			}
+			var parts []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(msg.Content, &parts); err != nil {
+				t.Errorf("解析用户消息失败: %v", err)
+				continue
+			}
+			for _, part := range parts {
 				if part.Type == "text" {
 					prompt += part.Text
 				}

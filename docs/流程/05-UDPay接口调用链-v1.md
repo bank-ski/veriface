@@ -156,19 +156,19 @@ sequenceDiagram
     U-->>C: 201 embed_url / embed_session_id
     FE->>U: POST /api/v2/identities/session-info（X-Face-Embed-Token）
     U->>P: 按 token_hash 查会话与最近 result
-    U-->>FE: 200 session + result
+    U-->>FE: 200 session + challenge（active 且挑战未消费）+ result
 ```
 
-关键异常：origin 或 callback_host 非法 `400`；token 或会话过期 `401`；认证状态冲突 `409`；未配置 webhook Key `503`。
+关键异常：origin 或 callback_host 非法 `400`；token 或会话过期 `401`；认证状态冲突 `409`；未配置 webhook Key `503`。会话创建时服务端生成一次性多步动作挑战（首项 `straight`，每个随机动作后追加 `straight` 回正；默认 3 个基础动作生成 5 段、每段 5 帧、上限 25 帧），随 `session-info` 下发；挑战过期时间不超过会话有效期与 5 分钟。
 
 ## 5. 人脸认证（POST /capture）
 
 ```mermaid
 flowchart TD
-    A["采集页前端"] --> B["POST /api/v2/identities/capture（X-Face-Embed-Token）"]
-    B --> C["校验 multipart + liveness_metadata + token + revision"]
-    C --> D["会话置 processing"]
-    D --> E["CoreEngine.AnalyzeLiveCapture（head_turn 复核 + 静默活体 + 嵌入）"]
+    A["采集页前端"] --> B["POST /api/v2/identities/capture（X-Face-Embed-Token + challenge_id + nonce + 有序 frames）"]
+    B --> C["校验 multipart 白名单 + token + revision + challenge 字段/帧数"]
+    C --> D["原子消费 challenge 并置 processing"]
+    D --> E["CoreEngine.AnalyzeLiveCapture（多步动作复核 + 静默活体 + straight 段嵌入）"]
     E --> F{"authenticate 或 verify?"}
     F -->|是| G["读取档案人脸向量；旧档案解密参考照实时提取并回填 → 双阈值比对"]
     G --> I{"判定分支"}
@@ -188,10 +188,10 @@ sequenceDiagram
     participant P as PostgreSQL
     participant CB as 业务回调端点
 
-    FE->>U: POST /api/v2/identities/capture（X-Face-Embed-Token + selfie + liveness_metadata）
-    U->>P: 查 embed_sessions + 档案 revision，置 processing
-    U->>E: AnalyzeLiveCapture
-    E-->>U: liveness_passed / score / embedding
+    FE->>U: POST /api/v2/identities/capture（X-Face-Embed-Token + challenge_id + nonce + 有序 frames）
+    U->>P: 查 embed_sessions + 档案 revision，校验并原子消费 challenge，置 processing
+    U->>E: AnalyzeLiveCapture(frames, actions, frames_per_action, action_pass_ratio)
+    E-->>U: liveness_passed / action_passed / score / embedding
     opt authenticate 或 verify
         U->>P: 读取档案人脸向量（旧档案无向量时读取参考照并回填人像/向量）
         U->>E: 旧档案 ExtractFaceEmbedding / ExtractFacePortrait
@@ -212,7 +212,7 @@ sequenceDiagram
     U-->>FE: 200 capture 结果
 ```
 
-关键异常：metadata 非法 `400`；token 过期 `401`；会话已完成/处理中 `409`；档案并发变化 `412`；活体帧无人脸 `422`；回调未确认返回 `matched=false` + `failure_code=IDENTITY_CALLBACK_FAILED`；引擎不可用 `503`。
+关键异常：字段/图片非法 `400 IDENTITY_INVALID`；token 或会话过期 `401 FACE_EMBED_EXPIRED`；会话已完成/处理中/挑战无效 `409`（`IDENTITY_SESSION_USED` / `FACE_EMBED_BUSY` / `LIVENESS_CHALLENGE_INVALID`）；挑战过期 `410 LIVENESS_CHALLENGE_EXPIRED`；档案并发变化 `412 IDENTITY_CHANGED`；帧数不符或动作未达标 `422 LIVENESS_ACTION_MISMATCH`；活体失败结果返回 `matched=false` + `failure_code=FACE_DEMO_LIVENESS_FAILED`；无人脸 `failure_code=FACE_DEMO_NO_FACE`；回调未确认返回 `matched=false` + `failure_code=IDENTITY_CALLBACK_FAILED`；引擎不可用 `503`。
 
 ## 6. 解绑与删除
 

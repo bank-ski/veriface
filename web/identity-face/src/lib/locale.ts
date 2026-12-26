@@ -68,7 +68,9 @@ const errorKeys: Record<string, string> = {
   IDENTITY_NOT_AUTHENTICATED: 'identityErrors.notAuthenticated',
   FACE_DEMO_NO_FACE: 'identityErrors.noFace',
   FACE_DEMO_LIVENESS_FAILED: 'identityErrors.livenessFailed',
-  LIVENESS_METADATA_INVALID: 'identityErrors.captureInvalid',
+  LIVENESS_ACTION_MISMATCH: 'identityErrors.livenessActionMismatch',
+  LIVENESS_CHALLENGE_INVALID: 'identityFace.sessionExpired',
+  LIVENESS_CHALLENGE_EXPIRED: 'identityFace.sessionExpired',
   IDENTITY_INVALID: 'identityErrors.captureInvalid',
   RATE_LIMIT_EXCEEDED: 'identityErrors.rateLimited',
 }

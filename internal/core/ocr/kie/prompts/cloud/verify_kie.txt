@@ -1,6 +1,10 @@
-Extract the {{fields}} from the document image. Also verify the uploaded document against the expected country and document type. Return only a JSON object with exactly these keys: {{fields}}. Every key must be present; if an extracted field is not in the image or is unreadable, use "###"; for country_matches and document_type_matches always output "yes" or "no". Copy each extracted value exactly as printed on the document, without guessing or completing missing characters. Output the JSON object and nothing else.
+分析证件图片，提取指定字段，并核验证件是否符合预期证件类型与签发国家。
+
 {{image_roles}}
-Expected document: {{expected_document}}
-Expected country: {{expected_country}}
+
+预期证件：{{expected_document}}
+预期国家：{{expected_country}}
 {{country_rule}}
-Set "document_type_matches" to "yes" only if the document matches the expected document type; otherwise "no".
+
+只返回一个 JSON 对象，键必须且只能是：{{fields}}，值均为字符串。字段缺失或无法辨认时留空字符串 ""，不要填占位符；country_matches 与 document_type_matches 只能填 "yes" 或 "no"。按证件原文转写，不要推断、翻译或补全字符。只输出 JSON 对象。
+仅当证件符合预期证件类型时将 "document_type_matches" 设为 "yes"，否则设为 "no"。

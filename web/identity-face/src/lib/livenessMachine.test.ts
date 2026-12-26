@@ -1,25 +1,29 @@
 import { describe, expect, it } from 'bun:test'
-import { createLivenessRun, pickDirection, type LivenessState } from './livenessMachine'
-import type { FacePose } from './turnCapture'
-import type { LivenessMetadata } from './types'
+import { createLivenessRun, type LivenessState } from './livenessMachine'
+import type { FacePose } from './actionCapture'
+import type { LivenessAction } from './types'
 
 interface Harness {
   states: Partial<LivenessState>[]
-  completed: Array<{ blob: Blob; metadata: LivenessMetadata }>
+  completed: Blob[][]
   advanceTo(target: number): Promise<void>
   stop(): void
 }
 
-function createHarness(poseAt: (now: number) => FacePose, options: { loadPose?: () => Promise<{ detectFacePose: (frame: HTMLCanvasElement, preview: HTMLVideoElement) => Promise<FacePose> }> } = {}): Harness {
+function createHarness(
+  poseAt: (now: number) => FacePose,
+  actions: LivenessAction[],
+  framesPerAction: number,
+): Harness {
   let now = 0
   let nextTimerId = 1
   const timers = new Map<number, { id: number; at: number; fn: () => void }>()
   const states: Partial<LivenessState>[] = []
-  const completed: Array<{ blob: Blob; metadata: LivenessMetadata }> = []
+  const completed: Blob[][] = []
   let exposure = 0
 
   const flush = async () => {
-    for (let i = 0; i < 50; i += 1) await Promise.resolve()
+    for (let i = 0; i < 100; i += 1) await Promise.resolve()
   }
   const setTimeout = (fn: () => void, ms: number) => {
     const id = nextTimerId++
@@ -37,38 +41,28 @@ function createHarness(poseAt: (now: number) => FacePose, options: { loadPose?: 
     toBlob: (callback: (blob: Blob | null) => void) => callback(new Blob([String(exposure)], { type: 'image/jpeg' })),
   } as unknown as HTMLCanvasElement
 
-  const createCanvas = () => {
-    let analysisExposure = 0
-    return {
-      width: 0,
-      height: 0,
-      getContext: () => ({ drawImage: () => { analysisExposure = exposure } }),
-      toDataURL: () => `data:image/jpeg;base64,${btoa(String(analysisExposure))}`,
-    } as unknown as HTMLCanvasElement
-  }
-
   const video = {
     readyState: 2,
     get currentTime() { return now },
     videoWidth: 640,
     videoHeight: 480,
+    clientWidth: 640,
+    clientHeight: 480,
     srcObject: null,
   } as unknown as HTMLVideoElement
 
   const run = createLivenessRun({
     video,
     canvas,
-    firstDirection: 'left',
+    actions,
+    framesPerAction,
     onState: patch => { states.push(patch) },
-    onComplete: (blob, metadata) => { completed.push({ blob, metadata }) },
+    onComplete: frames => { completed.push(frames) },
     deps: {
       now: () => now,
       setTimeout,
       clearTimeout,
-      createCanvas,
-      screen: () => ({ width: 640, height: 480 }),
-      loadPose: options.loadPose ?? (async () => ({ detectFacePose: async () => poseAt(now) })),
-      random: () => 0,
+      loadPose: async () => ({ detectFacePose: async () => poseAt(now) }),
     },
   })
 
@@ -91,100 +85,102 @@ function createHarness(poseAt: (now: number) => FacePose, options: { loadPose?: 
   return { states, completed, advanceTo, stop: () => run.stop() }
 }
 
-describe('active liveness peak sampling', () => {
-  it('submits the first qualifying peak together with later peaks and the original final exposure', async () => {
+describe('multi-step action capture', () => {
+  it('collects ordered straight / turn / mouth frames and completes once', async () => {
     const harness = createHarness(now => {
-      if (now < 1000) return { yaw: 0 }
-      if (now < 2400) return { yaw: 16 }
-      if (now < 3500) return { yaw: 0 }
-      if (now === 3500) return { yaw: -16 }
-      if (now < 5000) return { yaw: -60 }
-      return { yaw: 0 }
-    })
-    await harness.advanceTo(8000)
-    expect(harness.completed).toHaveLength(0)
-    await harness.advanceTo(8200)
+      if (now < 300) return { yaw: 0, mouth: 0.5 }
+      if (now < 600) return { yaw: 25, mouth: 0.5 }
+      return { yaw: 0, mouth: 0.7 }
+    }, ['straight', 'turn_left', 'mouth_open'], 3)
+    await harness.advanceTo(1000)
     expect(harness.completed).toHaveLength(1)
-    const { blob, metadata } = harness.completed[0]
-    const peaks = metadata.frames.filter(frame => frame.phase === 'turn_peak')
-    expect(peaks.map(frame => frame.timestamp)).toEqual([3500, 4000, 4500, 4900])
-    expect(peaks.map(frame => atob(frame.frame_base64))).toEqual(['3500', '4000', '4500', '4900'])
-    expect(metadata.frames.map(frame => frame.phase)).toEqual([
-      'turn1_start', 'turn1_peak', 'turn1_return', 'turn_start',
-      'turn_peak', 'turn_peak', 'turn_peak', 'turn_peak', 'turn_return',
-    ])
-    expect(metadata.challenge_direction).toBe('right')
-    expect(metadata.end_timestamp - metadata.start_timestamp).toBeGreaterThanOrEqual(8100)
-    expect(metadata.screen_width).toBe(640)
-    expect(metadata.screen_height).toBe(480)
-    expect(await blob.text()).toBe(atob(metadata.frames[metadata.frames.length - 1].frame_base64))
+    const frames = harness.completed[0]
+    expect(frames).toHaveLength(9)
+    const times = await Promise.all(frames.map(frame => frame.text()))
+    expect(times).toEqual(times.slice().sort((a, b) => Number(a) - Number(b)))
+    expect(Number(times[0])).toBeLessThan(300)
+    expect(Number(times[2])).toBeLessThan(300)
+    expect(Number(times[3])).toBeGreaterThanOrEqual(300)
+    expect(Number(times[8])).toBeGreaterThanOrEqual(600)
     expect(harness.states[harness.states.length - 1]).toEqual({ phase: 'completed' })
+    expect(harness.states.some(state => state.step === 2)).toBe(true)
   })
 
-  it('discards a candidate from an interrupted turn before collecting a fresh continuous hold', async () => {
+  it('collects return-to-center straight segments between actions', async () => {
     const harness = createHarness(now => {
-      if (now === 3600) return { issue: 'noFace' }
-      if (now < 1000) return { yaw: 0 }
-      if (now < 2400) return { yaw: 16 }
-      if (now < 3500) return { yaw: 0 }
-      if (now < 5200) return { yaw: -16 }
-      return { yaw: 0 }
-    })
-    await harness.advanceTo(8300)
+      if (now < 200) return { yaw: 0, mouth: 0.5 }
+      if (now < 400) return { yaw: 25, mouth: 0.5 }
+      if (now < 600) return { yaw: 0, mouth: 0.5 }
+      if (now < 800) return { yaw: 0, mouth: 0.7 }
+      return { yaw: 0, mouth: 0.5 }
+    }, ['straight', 'turn_left', 'straight', 'mouth_open', 'straight'], 2)
+    await harness.advanceTo(1500)
     expect(harness.completed).toHaveLength(1)
-    const metadata = harness.completed[0].metadata
-    expect(metadata.frames.filter(frame => frame.phase === 'turn_peak').map(frame => frame.timestamp))
-      .toEqual([3700, 4200, 4700, 5100])
+    const frames = harness.completed[0]
+    expect(frames).toHaveLength(10)
+    const times = (await Promise.all(frames.map(frame => frame.text()))).map(Number)
+    expect(times).toEqual([0, 100, 200, 300, 400, 500, 600, 700, 800, 900])
+    expect(harness.states.some(state => state.step === 4)).toBe(true)
   })
 
-  it('fails the challenge after the model or challenge timeout', async () => {
-    let now = 0
-    const timers = new Map<number, { id: number; at: number; fn: () => void }>()
-    let nextId = 1
+  it('resets the segment on wrong direction and waits for the requested pose', async () => {
+    let wrongSeen = false
+    const harness = createHarness(now => {
+      if (now < 200) return { yaw: 0, mouth: 0.5 }
+      if (now < 500) return { yaw: -25, mouth: 0.5 }
+      return { yaw: 25, mouth: 0.5 }
+    }, ['straight', 'turn_left'], 2)
+    await harness.advanceTo(900)
+    expect(harness.completed).toHaveLength(1)
+    const frames = harness.completed[0]
+    expect(frames).toHaveLength(4)
+    const times = await Promise.all(frames.map(frame => frame.text()))
+    expect(times.map(Number)).toEqual([0, 100, 500, 600])
+    wrongSeen = harness.states.some(state => state.feedback === 'wrongDirection')
+    expect(wrongSeen).toBe(true)
+  })
+
+  it('fails an action that is not completed within the action timeout', async () => {
+    const harness = createHarness(() => ({ yaw: 0, mouth: 0.5 }), ['straight', 'turn_left'], 2)
+    await harness.advanceTo(10500)
+    expect(harness.completed).toHaveLength(0)
+    expect(harness.states.some(state => state.step === 1 && state.feedback === 'turnFurther')).toBe(true)
+    expect(harness.states[harness.states.length - 1]).toEqual({ error: 'liveness.actionTimeout', phase: 'failed' })
+  })
+
+  it('resets the action timeout when moving to the next action', async () => {
+    const harness = createHarness(now => {
+      if (now < 9500) return { yaw: 0, mouth: 0.5 }
+      if (now < 10000) return { yaw: 25, mouth: 0.5 }
+      return { yaw: 0, mouth: 0.5 }
+    }, ['straight', 'turn_left', 'straight'], 2)
+    await harness.advanceTo(11000)
+    expect(harness.completed).toHaveLength(1)
+    expect(harness.completed[0]).toHaveLength(6)
+    const times = (await Promise.all(harness.completed[0].map(frame => frame.text()))).map(Number)
+    expect(times[2]).toBeGreaterThanOrEqual(9500)
+    expect(times[5]).toBe(10100)
+  })
+
+  it('fails when the challenge has no actions', async () => {
     const states: Partial<LivenessState>[] = []
-    const flush = async () => { for (let i = 0; i < 50; i += 1) await Promise.resolve() }
-    const canvas = {
-      width: 640, height: 480, getContext: () => ({ drawImage: () => {} }),
-      toBlob: (callback: (blob: Blob | null) => void) => callback(new Blob(['x'])),
-    } as unknown as HTMLCanvasElement
-    const video = { readyState: 2, currentTime: 0, videoWidth: 640, videoHeight: 480, srcObject: null } as unknown as HTMLVideoElement
     createLivenessRun({
-      video, canvas, firstDirection: 'left',
+      video: {} as HTMLVideoElement,
+      canvas: { getContext: () => ({ drawImage: () => {} }) } as unknown as HTMLCanvasElement,
+      actions: [],
+      framesPerAction: 2,
       onState: patch => { states.push(patch) },
       onComplete: () => {},
-      deps: {
-        now: () => now,
-        setTimeout: (fn, ms) => { const id = nextId++; timers.set(id, { id, at: now + ms, fn }); return id },
-        clearTimeout: handle => { timers.delete(handle as number) },
-        createCanvas: () => ({ width: 0, height: 0, getContext: () => ({ drawImage: () => {} }), toDataURL: () => 'data:image/jpeg;base64,,eA==' }) as unknown as HTMLCanvasElement,
-        screen: () => ({ width: 640, height: 480 }),
-        loadPose: () => new Promise(() => {}),
-        random: () => 0,
-      },
     })
-    await flush()
-    const deadline = [...timers.values()][0]
-    expect(deadline.at).toBe(20000)
-    now = deadline.at
-    timers.delete(deadline.id)
-    deadline.fn()
-    expect(states[states.length - 1]).toEqual({ error: 'liveness.poseUnavailable', phase: 'failed' })
+    expect(states[states.length - 1]).toEqual({ error: 'liveness.challengeUnavailable', phase: 'failed' })
   })
 
   it('stops sampling after stop()', async () => {
-    const harness = createHarness(() => ({ yaw: 0 }))
-    await harness.advanceTo(500)
+    const harness = createHarness(() => ({ yaw: 0, mouth: 0.5 }), ['straight'], 3)
+    await harness.advanceTo(100)
     harness.stop()
     await harness.advanceTo(30000)
     expect(harness.completed).toHaveLength(0)
     expect(harness.states.some(state => state.phase === 'failed')).toBe(false)
-  })
-})
-
-describe('pickDirection', () => {
-  it('picks left below 0.5 and right otherwise', () => {
-    expect(pickDirection(() => 0)).toBe('left')
-    expect(pickDirection(() => 0.49)).toBe('left')
-    expect(pickDirection(() => 0.5)).toBe('right')
   })
 })

@@ -1,11 +1,11 @@
-Extract the {{fields}} from the document image. Return only a JSON object with exactly these keys: {{fields}}. Every key must be present. If an item is not in the image or is unreadable, use "###".
+Extract the {{fields}} from the document image. Return only a JSON object with exactly these keys: {{fields}}. Every key must be present; use "###" for missing or unreadable values.
 
 {{image_roles}}
 
-Expected document to verify: {{expected_document}}
+Expected document: {{expected_document}}
 Expected issuing country: {{expected_country}}
 {{country_rule}}
-Set "document_type_matches" to "yes" only if the image shows the expected document; otherwise "no".
-- "name": only the document holder's full name; exclude parents' names (Filiação, Nome do Pai, Nome da Mãe), issuer names, and social names. Use "###" if unreadable.
-- "cpf": only the document holder's CPF, 11 digits without punctuation. Only extract a CPF printed on the document; never put RG, CNH registration, passport, or other document numbers here. Use "###" if no CPF is printed or it is unreadable.
-Do not guess or complete missing characters. Output the JSON object and nothing else.
+Set "document_type_matches" to "yes" only if the document matches the expected type; otherwise "no".
+- "name": holder's full name only, excluding parents' names, issuer names, and social names.
+- "cpf": holder's CPF only, 11 digits without punctuation; never use RG, CNH, passport, or other numbers.
+Do not guess or complete characters. Output the JSON object only.

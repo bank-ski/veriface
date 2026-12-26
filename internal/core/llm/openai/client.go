@@ -36,6 +36,8 @@ type Config struct {
 	ImageMaxSide int
 	// HTTPClient 可注入自定义客户端（测试用）；为空时按超时创建。
 	HTTPClient *http.Client
+	// SystemPrompt 覆盖默认系统提示词；为空时使用 llm.DefaultSystemPrompt。
+	SystemPrompt string
 }
 
 // Client 实现 llm.ChatModel。
@@ -45,6 +47,7 @@ type Client struct {
 	responseFormat string
 	extraFields    map[string]any
 	imageMaxSide   int
+	systemPrompt   string
 }
 
 // NewClient 创建客户端；要求密钥的供应商缺少密钥时返回错误。
@@ -93,12 +96,17 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("创建 ChatModel: %w", err)
 	}
+	systemPrompt := strings.TrimSpace(cfg.SystemPrompt)
+	if systemPrompt == "" {
+		systemPrompt = llm.DefaultSystemPrompt
+	}
 	return &Client{
 		chat:           chat,
 		modelName:      modelName,
 		responseFormat: responseFormat,
 		extraFields:    provider.ExtraFields,
 		imageMaxSide:   imageMaxSide,
+		systemPrompt:   systemPrompt,
 	}, nil
 }
 
@@ -142,7 +150,11 @@ func (c *Client) generate(ctx context.Context, images [][]byte, prompt string, m
 		})
 	}
 	parts = append(parts, schema.ChatMessagePart{Type: schema.ChatMessagePartTypeText, Text: prompt})
-	message := &schema.Message{Role: schema.User, MultiContent: parts}
+	messages := make([]*schema.Message, 0, 2)
+	if c.systemPrompt != "" {
+		messages = append(messages, &schema.Message{Role: schema.System, Content: c.systemPrompt})
+	}
+	messages = append(messages, &schema.Message{Role: schema.User, MultiContent: parts})
 
 	opts := []model.Option{model.WithMaxTokens(maxTokens)}
 	// 请求级额外字段会整体替换配置级额外字段，因此每次请求把供应商的额外字段
@@ -157,7 +169,7 @@ func (c *Client) generate(ctx context.Context, images [][]byte, prompt string, m
 	}
 
 	start := time.Now()
-	out, err := c.chat.Generate(ctx, []*schema.Message{message}, opts...)
+	out, err := c.chat.Generate(ctx, messages, opts...)
 	elapsed := time.Since(start)
 	if err != nil {
 		return llm.Result{Elapsed: elapsed}, classify(err)

@@ -118,3 +118,43 @@ func TestSessionModeRules(t *testing.T) {
 		t.Fatalf("未认证档案不能 verify: %v", apiErr)
 	}
 }
+
+func TestEmbedSessionValidateChallenge(t *testing.T) {
+	now := time.Now().UTC()
+	expires := now.Add(time.Minute)
+	base := EmbedSession{
+		ChallengeID: "ch_1", ChallengeNonce: "nonce-1",
+		ChallengeActions:         []string{LivenessActionStraight, LivenessActionTurnLeft, LivenessActionMouthOpen},
+		ChallengeFramesPerAction: 5, ChallengeFrameCount: 15, ChallengeExpiresAt: &expires,
+	}
+	if apiErr := base.ValidateChallenge("ch_1", "nonce-1", now); apiErr != nil {
+		t.Fatalf("有效挑战被拒: %v", apiErr)
+	}
+	if got := base.ExpectedFrameCount(); got != 15 {
+		t.Fatalf("应期待 15 帧: %d", got)
+	}
+	for name, tc := range map[string]struct {
+		id, nonce string
+		mutate    func(*EmbedSession)
+		want      string
+	}{
+		"编号不符":    {"ch_2", "nonce-1", nil, "LIVENESS_CHALLENGE_INVALID"},
+		"nonce不符": {"ch_1", "wrong", nil, "LIVENESS_CHALLENGE_INVALID"},
+		"已消费":     {"ch_1", "nonce-1", func(s *EmbedSession) { s.ChallengeConsumedAt = &now }, "LIVENESS_CHALLENGE_INVALID"},
+		"已过期":     {"ch_1", "nonce-1", func(s *EmbedSession) { old := now; s.ChallengeExpiresAt = &old }, "LIVENESS_CHALLENGE_EXPIRED"},
+		"缺挑战":     {"", "", func(s *EmbedSession) { s.ChallengeID = "" }, "LIVENESS_CHALLENGE_INVALID"},
+	} {
+		session := base
+		if tc.mutate != nil {
+			tc.mutate(&session)
+		}
+		apiErr := session.ValidateChallenge(tc.id, tc.nonce, now)
+		if apiErr == nil || apiErr.Code != tc.want {
+			t.Fatalf("%s: want %s got %v", name, tc.want, apiErr)
+		}
+	}
+	empty := EmbedSession{}
+	if empty.ExpectedFrameCount() != 0 {
+		t.Fatal("无挑战时应期待 0 帧")
+	}
+}

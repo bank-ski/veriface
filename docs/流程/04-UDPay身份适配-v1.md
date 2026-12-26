@@ -26,6 +26,7 @@
 - `public.identity_profiles` 原地使用 IDSW v1 信封加密（scrypt(`ENCRYPTION_KEY`) + 双层 AES-256-GCM，作用域 `developer_id:profile_id:kind`），支持 `ENCRYPTION_KEY_PREVIOUS` 读取回退；
 - 证件号指纹采用 `HMAC-SHA256(API_KEY_SECRET, "identity-document-number:v1:" + normalized)`，由部分唯一索引 `identity_profiles_document_number_unique` 保证全库唯一（忽略 `NULL`）；
 - `identity_profiles` 保存证件提取的人脸照片（独立列 `face_portrait_base64`，简单 base64）与人脸向量（独立列 `face_embedding`，明文 JSON 数组），不保存证件字段 JSON、证件正反面完整照片、认证自拍与三相抓拍；旧档案保留原证件字段 JSON 与完整照片并按旧路径读取；
+- `embed_sessions` 保存会话令牌哈希与一次性活体挑战（`challenge_id`、`challenge_actions`、`challenge_frames_per_action`、`challenge_frame_count`、`challenge_nonce`、`challenge_expires_at`、`challenge_consumed_at`）；
 - 认证比对优先使用档案保存的人脸向量；旧档案没有向量时解密证件图/参考照实时提取嵌入，其中 `authenticate` 场景会在首次比对时把提取的证件人脸照片与向量回填到 `face_portrait_base64`、`face_embedding`（按生命周期版本条件更新、不轮换版本），后续直接使用新字段；原有旧密文保留兼容。
 
 ## 证件建档流程
@@ -115,18 +116,22 @@ sequenceDiagram
 
     U->>A: POST /sessions（user_id, mode, parent_origin, callback_host?）
     A->>A: 校验 parent_origin 同源与 callback_host（SSRF/私网限制）
-    A->>P: 校验档案认证状态 + 创建 embed_sessions（token 哈希）
+    A->>P: 校验档案认证状态 + 创建 embed_sessions（token 哈希 + 服务端多步动作挑战）
     A-->>U: 201 embed_url + session
 
-    U->>A: POST /capture（X-Face-Embed-Token + selfie + liveness_metadata）
-    A->>P: 校验 token、过期、状态与档案 revision，置 processing
-    A->>E: AnalyzeLiveCapture（head_turn 动作复核 + MiniFASNet 投票 + ExtractLargest）
-    E-->>A: liveness_passed / score / embedding
-    A->>A: 服务层校验 liveness_passed 且 score ≥ LIVENESS_THRESHOLD(0.50)
+    U->>A: POST /session-info（X-Face-Embed-Token）
+    A->>P: 按 token_hash 查会话与最近 result
+    A-->>U: 200 session + result + challenge（challenge_id/actions/frames_per_action/frame_count/nonce/expires_at）
+
+    U->>A: POST /capture（X-Face-Embed-Token + challenge_id + nonce + 按动作排序的 frames）
+    A->>P: 校验 token、过期、状态、档案 revision 与挑战字段，原子消费 challenge 并置 processing
+    A->>E: AnalyzeLiveCapture（多步动作复核 + MiniFASNet 投票 + straight 段嵌入）
+    E-->>A: liveness_passed / action_passed / score / embedding
+    A->>A: 要求动作全部通过且 liveness_passed 且 score ≥ LIVENESS_THRESHOLD(0.50)
 
     opt authenticate（全部证件类型）或 verify
         A->>P: 读取档案人脸向量（旧档案无向量时解密参考照：authenticate=证件人像/证件正面，verify=认证人脸）
-        A->>E: 旧档案 ExtractFaceEmbedding（实时抽参考向量；取不到参考向量则认证失败，不跳过比对）
+        A->>E: 旧档案 ExtractFaceEmbedding / ExtractFacePortrait（取不到参考向量则认证失败，不跳过比对）
         A->>A: CompareEmbeddings（余弦 ≥ 0.65 且欧氏 ≤ 0.90；authenticate 不匹配返回 IDENTITY_DOCUMENT_FACE_MISMATCH）
     end
 
@@ -153,18 +158,21 @@ sequenceDiagram
             A->>P: 写 identity_history（passed）
             A-->>U: 200 matched=true
         end
-    else 未通过（非人证不匹配，如纯活体失败或 verify 不一致）
+    else 未通过（动作/活体失败、无人脸或 verify 不一致）
         A->>P: 会话置 completed + 写 identity_history（failed，不发回调）
-        A-->>U: 200 matched=false
+        A-->>U: 200 matched=false + failure_code
     end
 ```
 
 动作与活体细则：
 
-- `liveness_metadata` 必填 `challenge_type=head_turn`、`challenge_direction=left|right`、`frames` 5–12 帧（每帧 base64 ≤200 KB，相位属 `turn_start`/`turn_peak`/`turn_return` 或 `turn1_*`）；
-- `CoreEngine.verifyHeadTurn` 在服务端复核相位齐全、峰值幅度（`≥0.20`）与方向、回正（`≤0.15`）、时间戳单调、挑战时长（2–90s，兼容毫秒/秒）及人脸框面积离散度（`CV < 0.35`）；
-- 静默活体：`CoreEngine` 使用 MiniFASNetV2 多帧投票（默认单帧 `0.85`、`live_ratio=0.5`），服务层额外要求 `min_score ≥ LIVENESS_THRESHOLD`（默认 `0.50`）；
-- 回调照片仅保留 3 张动作帧（`turn_start`/`turn_peak`/`turn_return`），历史归档包含 `reference` 自拍与 3 张动作帧；
+- 挑战下发：`POST /sessions` 创建会话时由服务端生成一次性多步动作挑战；动作序列首项固定 `straight`，其余从 `turn_left`/`turn_right`/`mouth_open` 洗牌取前 `LIVENESS_ACTIONS_COUNT-1` 个，且每个动作后都追加一个 `straight` 回正动作（默认 3 个基础动作生成 5 段：`straight, 动作1, straight, 动作2, straight`）；每段要求 `LIVENESS_FRAMES_PER_ACTION` 帧（默认 5，总帧数上限 25）；挑战过期时间为会话过期时间与 5 分钟取早；`session-info` 在会话 active 且挑战未消费时返回 `challenge`（`challenge_id`/`actions`/`frames_per_action`/`frame_count`/`nonce`/`expires_at`）；
+- 采集页本地超时：单动作段 10 秒未完成或总挑战超过 60 秒时失败并提示重试，重试复用同一未消费挑战并从第一段重新开始；服务端以挑战过期时间兜底；
+- 挑战消费：`POST /capture` multipart 只接受表单字段 `challenge_id`、`nonce` 与重复文件字段 `frames`（按 `challenge.actions` 顺序提交，数量必须等于 `frame_count`，单个 JPEG/PNG ≤10MB，最多 25 帧）；其他字段（含 `liveness_metadata`）一律返回 `400 IDENTITY_INVALID`；服务端校验挑战编号、nonce、未过期、未消费与帧数后，通过 `challenge_consumed_at IS NULL` 条件更新原子消费挑战并置 `processing`；重复/并发返回 `409 FACE_EMBED_BUSY` 或 `409 LIVENESS_CHALLENGE_INVALID`，过期返回 `410 LIVENESS_CHALLENGE_EXPIRED`；
+- 多步动作复核：`CoreEngine.AnalyzeLiveCapture` 对有序帧按动作分段校验，`straight` 要求 `|YawRatio| ≤ 0.15`，`turn_left` 要求 `YawRatio ≥ 0.20`，`turn_right` 要求 `YawRatio ≤ -0.20`（未镜像图像：用户向自己左侧转头为正），`mouth_open` 要求相对 `straight` 段最小 `MouthRatio` 达到 1.08 倍；每段达到 `ceil(frames_per_action × LIVENESS_ACTION_PASS_RATIO)` 帧（默认 0.5）且任一段无脸即失败；动作失败结果 `matched=false`、`failure_code=LIVENESS_ACTION_MISMATCH`；
+- 静默活体：`CoreEngine` 使用 MiniFASNetV2 对所有有序帧多帧投票（默认单帧 `0.85`、`live_ratio=0.5`），服务层额外要求 `min_score ≥ LIVENESS_THRESHOLD`（默认 `0.50`）；活体失败 `failure_code=FACE_DEMO_LIVENESS_FAILED`；无人脸 `FACE_DEMO_NO_FACE`；人证比对嵌入取自 `straight` 段人脸面积最大帧；
+- 回调照片按动作帧选出 3 张代表帧（`straight` 首帧、首个非 `straight` 动作的中间帧、末帧），类型仍为 `turn_start`/`turn_peak`/`turn_return`，每张附带实际动作 `action`（`straight`/`turn_left`/`turn_right`/`mouth_open`）；历史归档包含 `reference` 自拍与这 3 张动作帧；
+- `failed_mismatch` 会话重提交空 multipart 时回放上次结果并补发 `failed` 回调，不重新校验挑战；
 - 人证比对：`authenticate` 会话对所有已绑定证件类型（含护照、外国身份证）强制与档案已录入的证件人像/人脸向量比对，取不到参考向量时失败；比对不通过返回 `IDENTITY_DOCUMENT_FACE_MISMATCH` 并发失败回调；比对通过即完成人脸认证，不因证件审核来源转人脸人工审核。
 
 ## 档案状态机
@@ -201,7 +209,6 @@ flowchart LR
 | 场景 | 错误码 | HTTP |
 | --- | --- | ---: |
 | 参数 / 图片 / Header 格式无效 | `IDENTITY_INVALID` | 400 |
-| 活体元数据非法 | `LIVENESS_METADATA_INVALID` | 400 |
 | 缺证件背面 | `IDENTITY_DOCUMENT_BACK_REQUIRED` | 400 |
 | 回调主机非法 | `IDENTITY_CALLBACK_HOST_INVALID` | 400 |
 | 缺少 API Key | `AUTH_REQUIRED_API_KEY` | 401 |
@@ -213,11 +220,14 @@ flowchart LR
 | 已认证 / 未认证模式冲突 | `IDENTITY_ALREADY_AUTHENTICATED` / `IDENTITY_NOT_AUTHENTICATED` | 409 |
 | 核验票据无效或与提交不匹配 | `IDENTITY_VERIFICATION_INVALID` | 409 |
 | 会话已完成 / 处理中 | `IDENTITY_SESSION_USED` / `FACE_EMBED_BUSY` | 409 |
+| 活体挑战无效、已消费或编号/nonce 不匹配 | `LIVENESS_CHALLENGE_INVALID` | 409 |
 | 核验票据已过期 | `IDENTITY_VERIFICATION_EXPIRED` | 410 |
+| 活体挑战已过期 | `LIVENESS_CHALLENGE_EXPIRED` | 410 |
 | 档案并发变化或条件删除不匹配 | `IDENTITY_CHANGED` | 412 |
 | 正反面字节相同 | `IDENTITY_DOCUMENT_DUPLICATE_SIDES` | 422 |
 | 证件签发国家/类型与所选不符 | `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH` | 422 |
 | 证件无人像 / 护照无效 | `IDENTITY_DOCUMENT_NO_FACE` / `IDENTITY_PASSPORT_INVALID` | 422 |
+| 活体动作未按要求完成 / 静默活体失败 | `LIVENESS_ACTION_MISMATCH` / `FACE_DEMO_LIVENESS_FAILED` | 422 |
 | 证件 / 护照已过期 | `IDENTITY_DOCUMENT_EXPIRED` / `IDENTITY_PASSPORT_EXPIRED` | 422 |
 | 号码缺失 / 非法 / 字段不可读 | `IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID` / `IDENTITY_DOCUMENT_FIELDS_UNREADABLE` | 422 |
 | 活体帧无人脸 | `FACE_DEMO_NO_FACE` | 422 |

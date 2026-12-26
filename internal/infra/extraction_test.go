@@ -77,12 +77,15 @@ func TestParseExtraction(t *testing.T) {
 }
 
 func TestCallbackPhotosExcludeReference(t *testing.T) {
-	photos := []domain.FacePhoto{{Type: "reference"}, {Type: "turn_start"},
-		{Type: "turn_peak"}, {Type: "turn_return"}}
+	photos := []domain.FacePhoto{{Type: "reference"}, {Type: "turn_start", Action: "straight"},
+		{Type: "turn_peak", Action: "mouth_open"}, {Type: "turn_return", Action: "straight"}}
 	kept := callbackPhotos(photos)
 	if len(kept) != 3 || kept[0].Type != "turn_start" ||
 		kept[1].Type != "turn_peak" || kept[2].Type != "turn_return" {
 		t.Fatalf("回调只应带三相帧: %+v", kept)
+	}
+	if kept[1].Action != "mouth_open" {
+		t.Fatalf("回调应保留抓拍动作: %+v", kept)
 	}
 }
 

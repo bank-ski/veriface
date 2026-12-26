@@ -94,12 +94,42 @@ type EmbedSession struct {
 	CallbackHost    *string
 	ProfileRevision int64
 	// ProfileRevisionUUID 保存档案的 UUID 生命周期版本。
-	ProfileRevisionUUID string
-	Status              string
-	ResultJSON          *string
-	MismatchPhotosEnc   *string
-	ExpiresAt           time.Time
-	CreatedAt           time.Time
+	ProfileRevisionUUID      string
+	Status                   string
+	ResultJSON               *string
+	MismatchPhotosEnc        *string
+	ChallengeID              string
+	ChallengeActions         []string
+	ChallengeFramesPerAction int
+	ChallengeFrameCount      int
+	ChallengeNonce           string
+	ChallengeExpiresAt       *time.Time
+	ChallengeConsumedAt      *time.Time
+	ExpiresAt                time.Time
+	CreatedAt                time.Time
+}
+
+// ValidateChallenge 校验客户端提交的一次性挑战编号、nonce 与时效。
+func (s *EmbedSession) ValidateChallenge(challengeID, nonce string, now time.Time) *APIError {
+	if s == nil || s.ChallengeID == "" || s.ChallengeNonce == "" ||
+		len(s.ChallengeActions) == 0 || s.ChallengeFramesPerAction <= 0 {
+		return NewError("LIVENESS_CHALLENGE_INVALID")
+	}
+	if challengeID != s.ChallengeID || nonce != s.ChallengeNonce || s.ChallengeConsumedAt != nil {
+		return NewError("LIVENESS_CHALLENGE_INVALID")
+	}
+	if s.ChallengeExpiresAt == nil || !s.ChallengeExpiresAt.After(now) {
+		return NewError("LIVENESS_CHALLENGE_EXPIRED")
+	}
+	return nil
+}
+
+// ExpectedFrameCount 返回本次挑战要求的有序帧总数。
+func (s *EmbedSession) ExpectedFrameCount() int {
+	if s == nil || len(s.ChallengeActions) == 0 || s.ChallengeFramesPerAction <= 0 {
+		return 0
+	}
+	return len(s.ChallengeActions) * s.ChallengeFramesPerAction
 }
 
 // IdentityHistory 是认证历史实体。

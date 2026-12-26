@@ -131,9 +131,13 @@ var fieldRules = map[string]string{
 	"issue_date":      "签发日期；与出生日期、有效期区分。",
 }
 
+func promptIsCloud(template string) bool {
+	return strings.EqualFold(strings.TrimSpace(template), llm.PromptTemplateCloud)
+}
+
 // basePrompt 按提示词模板返回通用 KIE 模板；未识别的模板按 MiniCPM 处理。
 func basePrompt(template string) string {
-	if strings.EqualFold(strings.TrimSpace(template), llm.PromptTemplateCloud) {
+	if promptIsCloud(template) {
 		return cloudPrompt
 	}
 	return minicpmPrompt
@@ -143,7 +147,7 @@ func basePrompt(template string) string {
 func outputExample(fields []string) string {
 	parts := make([]string, len(fields))
 	for i, field := range fields {
-		parts[i] = strconv.Quote(field) + `: "<value or ###>"`
+		parts[i] = strconv.Quote(field) + `: "<字段值，无法辨认留空>"`
 	}
 	return "{" + strings.Join(parts, ", ") + "}"
 }
@@ -166,8 +170,8 @@ func Prompt(fields []string, template string) string {
 		quoted[i] = `"` + field + `"`
 	}
 	base := strings.ReplaceAll(basePrompt(template), "{{fields}}", strings.Join(quoted, ", "))
-	if strings.EqualFold(strings.TrimSpace(template), llm.PromptTemplateCloud) {
-		base += "\n\nExample output: " + outputExample(fields)
+	if promptIsCloud(template) {
+		base += "\n\n示例输出：" + outputExample(fields)
 	}
 	rules := promptFieldRules(fields)
 	if len(rules) == 0 {
@@ -181,16 +185,34 @@ func MultiImagePrompt(fields []string, imageCount int, template string) string {
 	if imageCount <= 0 {
 		imageCount = 1
 	}
-	return multiImageRoles(imageCount) + "\n\n" + Prompt(fields, template)
+	return multiImageRoles(imageCount, template) + "\n\n" + Prompt(fields, template)
 }
 
 // multiImageRoles 生成多图角色说明：2 张固定为正面/背面，多张按顺序编号。
-func multiImageRoles(imageCount int) string {
+func multiImageRoles(imageCount int, template string) string {
+	cloud := promptIsCloud(template)
+	if imageCount == 1 {
+		if cloud {
+			return "提供 1 张图片：图片 1 = 正面。"
+		}
+		return "1 image is provided: image 1 = front side."
+	}
 	if imageCount == 2 {
+		if cloud {
+			return "提供 2 张图片：图片 1 = 正面，图片 2 = 反面。优先使用图片 1；仅当图片 1 中字段缺失或无法辨认时使用图片 2；不要覆盖图片 1 中已识别到的值。"
+		}
 		return "2 images are provided: image 1 = front side, image 2 = back side. Prefer image 1; use image 2 only for fields missing or unreadable in image 1; do not overwrite values found in image 1."
 	}
 	labels := make([]string, 0, imageCount)
 	for i := 1; i <= imageCount; i++ {
+		if cloud {
+			if i == 2 {
+				labels = append(labels, "图片 2 = 反面")
+			} else {
+				labels = append(labels, fmt.Sprintf("图片 %d", i))
+			}
+			continue
+		}
 		switch i {
 		case 1:
 			labels = append(labels, "image 1 = front side")
@@ -199,6 +221,13 @@ func multiImageRoles(imageCount int) string {
 		default:
 			labels = append(labels, fmt.Sprintf("image %d", i))
 		}
+	}
+	if cloud {
+		if len(labels) > 0 && !strings.Contains(labels[0], "正面") {
+			labels[0] = "图片 1 = 正面"
+		}
+		return fmt.Sprintf("提供 %d 张图片：%s。优先使用图片 1；仅当后续图片中字段缺失或无法辨认时使用后续图片；不要覆盖图片 1 中已识别到的值。",
+			imageCount, strings.Join(labels, "，"))
 	}
 	return fmt.Sprintf("%d images are provided: %s. Prefer image 1; use later images only for fields missing or unreadable in image 1; do not overwrite values found in image 1.",
 		imageCount, strings.Join(labels, ", "))

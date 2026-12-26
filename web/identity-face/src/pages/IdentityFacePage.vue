@@ -4,7 +4,7 @@ import ActiveLivenessCapture from '../components/ActiveLivenessCapture.vue'
 import { ApiError, identityCapture, identitySessionInfo } from '../lib/api'
 import { requestLivenessCamera } from '../lib/camera'
 import { getLocale, identityErrorKey, t } from '../lib/locale'
-import type { IdentityEvent, IdentitySessionResult, LivenessMetadata } from '../lib/types'
+import type { IdentityEvent, IdentitySessionResult } from '../lib/types'
 
 const locale = getLocale()
 const token = new URLSearchParams(window.location.hash.slice(1)).get('token') || ''
@@ -26,6 +26,10 @@ const emit = (data: IdentityEvent, target: string) => {
 
 function startCapture() {
   if (busy.value || expired.value) return
+  if (!info.value?.challenge) {
+    error.value = t('identityFace.sessionExpired')
+    return
+  }
   error.value = null
   // 同步发起摄像头请求，保留用户手势上下文（iOS WebView 要求）。
   const stream = requestLivenessCamera(navigator.mediaDevices, window.isSecureContext)
@@ -43,14 +47,15 @@ function fallbackCapture() {
   error.value = t('identityFace.cameraRequired')
 }
 
-async function complete(blob: Blob, metadata: LivenessMetadata) {
-  if (!info.value || pending || expired.value) return
+async function complete(frames: Blob[]) {
+  const challenge = info.value?.challenge
+  if (!info.value || !challenge || pending || expired.value) return
   const controller = new AbortController()
   pending = controller
   busy.value = true
   error.value = null
   try {
-    const value = await identityCapture(blob, metadata, {
+    const value = await identityCapture(frames, challenge, {
       token,
       locale,
       signal: controller.signal,
@@ -70,7 +75,8 @@ async function complete(blob: Blob, metadata: LivenessMetadata) {
     if (!controller.signal.aborted && info.value) {
       error.value = t(identityErrorKey(err instanceof ApiError ? err.code : undefined))
       const code = err instanceof ApiError ? err.code || 'IDENTITY_UNAVAILABLE' : 'IDENTITY_UNAVAILABLE'
-      if (code === 'FACE_EMBED_EXPIRED' || code === 'IDENTITY_SESSION_USED') expired.value = true
+      if (code === 'FACE_EMBED_EXPIRED' || code === 'IDENTITY_SESSION_USED' ||
+          code === 'LIVENESS_CHALLENGE_INVALID' || code === 'LIVENESS_CHALLENGE_EXPIRED') expired.value = true
       emit({
         source: 'idswyft-identity',
         version: 1,
@@ -221,6 +227,8 @@ const tips = [
         <ActiveLivenessCapture
           :initial-stream="cameraStream"
           :is-processing="busy"
+          :actions="info?.challenge?.actions ?? []"
+          :frames-per-action="info?.challenge?.frames_per_action ?? 0"
           @complete="complete"
           @cancel="cancelCapture"
           @fallback="fallbackCapture"

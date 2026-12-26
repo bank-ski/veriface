@@ -1,6 +1,6 @@
-Extract the {{fields}} from the document image. Also verify the uploaded document against the expected country and document type. Format the output as a JSON object with keys: {{fields}}. If an extracted field is not in the image, use "###".
+Extract the {{fields}} from the document image and verify the document against the expected type and issuing country. Format the output as a JSON object with keys: {{fields}}. Use "###" if a value is missing or unreadable, and "yes"/"no" for country_matches and document_type_matches.
 {{image_roles}}
 Expected document: {{expected_document}}
 Expected country: {{expected_country}}
 {{country_rule}}
-Set "document_type_matches" to "yes" only if the document matches the expected document type; otherwise "no". Always output "yes" or "no" for country_matches and document_type_matches.
+Set "document_type_matches" to "yes" only if the document matches the expected type; otherwise "no".

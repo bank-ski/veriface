@@ -33,6 +33,7 @@ type SnapshotFrame struct {
 // FacePhoto 复刻 C# IdentityFacePhotoDto。
 type FacePhoto struct {
 	Type      string `json:"type"`
+	Action    string `json:"action,omitempty"`
 	MimeType  string `json:"mime_type"`
 	Timestamp int64  `json:"timestamp"`
 	Base64    string `json:"base64"`
@@ -72,21 +73,7 @@ type LiveCaptureOutcome struct {
 	ErrorCode      string
 	LivenessPassed bool
 	LivenessScore  float64
+	ActionPassed   bool
+	ActionReason   string
 	FaceEmbedding  []float32
-}
-
-// LivenessMetadata 复刻 C# LivenessMetadataDto（head_turn 挑战元数据）。
-type LivenessMetadata struct {
-	ChallengeType      string          `json:"challenge_type"`
-	ChallengeDirection string          `json:"challenge_direction"`
-	Frames             []ChallengeMeta `json:"frames"`
-	StartTimestamp     float64         `json:"start_timestamp"`
-	EndTimestamp       float64         `json:"end_timestamp"`
-}
-
-// ChallengeMeta 是单帧挑战数据。
-type ChallengeMeta struct {
-	FrameBase64 string  `json:"frame_base64"`
-	Timestamp   float64 `json:"timestamp"`
-	Phase       string  `json:"phase"`
 }

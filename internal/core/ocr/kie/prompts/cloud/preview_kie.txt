@@ -1,13 +1,16 @@
-You are validating an identity document image. Return only a JSON object with exactly these keys: {{fields}}. Every key must be present.
+分析证件图片，并核验其是否符合预期证件类型与签发国家。
 
 {{image_roles}}
 
-Expected document: {{expected_document}}
-Expected issuing country: {{expected_country}}
+预期证件：{{expected_document}}
+预期签发国家：{{expected_country}}
 {{country_rule}}
-- "name": full name of the document holder only; exclude parents' names (Filiação, Nome do Pai, Nome da Mãe), issuer names, and social names. Use "###" when not visible or unreadable.
-- "cpf": CPF of the document holder only, 11 digits without punctuation; only extract a CPF printed on the document. Never use RG, CNH registration, passport, or other document numbers. Use "###" if the document has no CPF or it is unreadable.
-- "country_matches": "yes" if the document was issued by the expected country; otherwise "no".
-- "document_type_matches": "yes" if the image shows the expected document; otherwise "no".
-Do not guess or complete missing characters. Output the JSON object and nothing else.
-Example output: {{example}}
+
+只返回一个 JSON 对象，键必须且只能是：{{fields}}，值均为字符串。
+- "name"：仅证件持有人本人全名，排除父母姓名、签发人姓名和社会姓名。
+- "cpf"：仅持有人 CPF，11 位数字，不含标点；不得填入 RG、CNH、护照或其他证件号码。
+- "country_matches"：证件由预期国家签发填 "yes"，否则填 "no"。
+- "document_type_matches"：证件符合预期证件类型填 "yes"，否则填 "no"。
+
+姓名或 CPF 缺失、无法辨认时留空字符串 ""，不要填占位符；按证件原文转写，不要推断、翻译或补全字符。只输出 JSON 对象。
+示例输出：{{example}}

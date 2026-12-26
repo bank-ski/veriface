@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { ApiError, identityCapture, identitySessionInfo } from './api'
-import type { LivenessMetadata } from './types'
+import type { LivenessChallenge } from './types'
 
 const realFetch = globalThis.fetch
 
@@ -8,8 +8,17 @@ afterEach(() => {
   globalThis.fetch = realFetch
 })
 
+const challenge: LivenessChallenge = {
+  challenge_id: 'ch_synthetic',
+  actions: ['straight', 'turn_left', 'mouth_open'],
+  frames_per_action: 5,
+  frame_count: 15,
+  nonce: 'nonce-synthetic',
+  expires_at: '2030-01-01T00:00:00.000Z',
+}
+
 describe('identity capture transport', () => {
-  it('uses scoped headers, and never sends a user-selectable identity or API key', async () => {
+  it('uses scoped headers and submits the server challenge with ordered frames', async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = []
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), init })
@@ -17,7 +26,7 @@ describe('identity capture transport', () => {
     }) as unknown as typeof fetch
     const options = { token: 'synthetic-token', locale: 'zh-CN', signal: new AbortController().signal, errorMessage: 'failed' }
     await identitySessionInfo(options)
-    await identityCapture(new Blob(['synthetic capture']), { frames: [] } as unknown as LivenessMetadata, options)
+    await identityCapture([new Blob(['frame-0']), new Blob(['frame-1'])], challenge, options)
 
     expect(calls[0].url).toBe('/api/v2/identities/session-info')
     expect(calls[0].init?.headers).toEqual({
@@ -27,8 +36,12 @@ describe('identity capture transport', () => {
     expect(calls[1].url).toBe('/api/v2/identities/capture')
     expect(calls[1].init?.headers).toEqual({ 'X-Face-Embed-Token': 'synthetic-token', 'Accept-Language': 'zh-CN' })
     const body = calls[1].init?.body as FormData
-    expect([...body.keys()]).toEqual(['selfie', 'liveness_metadata'])
+    expect([...body.keys()]).toEqual(['challenge_id', 'nonce', 'frames', 'frames'])
+    expect(body.get('challenge_id')).toBe('ch_synthetic')
+    expect(body.get('nonce')).toBe('nonce-synthetic')
+    expect(body.getAll('frames')).toHaveLength(2)
     expect(body.has('user_id')).toBe(false)
+    expect(body.has('liveness_metadata')).toBe(false)
   })
 
   it('preserves server error codes and localized messages', async () => {

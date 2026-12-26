@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"veriface/internal/core/llm"
 )
 
 // capturedRequest 记录桩服务收到的请求。
@@ -94,6 +96,7 @@ func TestChatJSONSendsSchema(t *testing.T) {
 	if captured.Method != http.MethodPost || captured.Path != "/v1/chat/completions" {
 		t.Fatalf("request: %s %s", captured.Method, captured.Path)
 	}
+	assertSystemMessage(t, captured.Body, llm.DefaultSystemPrompt)
 	if _, has := captured.Header["Authorization"]; has {
 		t.Fatalf("local provider must not send credentials: %v", captured.Header)
 	}
@@ -134,8 +137,9 @@ func TestChatSendsMultipleImages(t *testing.T) {
 	if _, has := captured.Body["response_format"]; has {
 		t.Fatalf("普通文本识别不应约束 JSON: %v", captured.Body)
 	}
+	assertSystemMessage(t, captured.Body, llm.DefaultSystemPrompt)
 	messages := captured.Body["messages"].([]any)
-	content := messages[0].(map[string]any)["content"].([]any)
+	content := messages[1].(map[string]any)["content"].([]any)
 	if len(content) != 3 {
 		t.Fatalf("expected 2 images + text, got %d items", len(content))
 	}
@@ -189,6 +193,40 @@ func TestChatSendsExtraFieldsWithoutJSON(t *testing.T) {
 	if thinking["type"] != "disabled" {
 		t.Fatalf("thinking: %v", captured.Body["thinking"])
 	}
+}
+
+func assertSystemMessage(t *testing.T, body map[string]any, want string) {
+	t.Helper()
+	messages, _ := body["messages"].([]any)
+	if len(messages) != 2 {
+		t.Fatalf("expected system + user messages, got %d", len(messages))
+	}
+	system, _ := messages[0].(map[string]any)
+	if system["role"] != "system" || system["content"] != want {
+		t.Fatalf("system message: %v", system)
+	}
+	user, _ := messages[1].(map[string]any)
+	if user["role"] != "user" {
+		t.Fatalf("user message role: %v", user)
+	}
+}
+
+func TestSystemPromptOverride(t *testing.T) {
+	server, captured := stubServer(t, http.StatusOK, completion(`{"name":"MARIA"}`, "stop"))
+	provider, err := LookupProvider("local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewClient(context.Background(), Config{
+		Provider: provider, BaseURL: server.URL + "/v1", SystemPrompt: "custom system prompt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ChatJSON(context.Background(), [][]byte{testPNG(t)}, "extract", 32, []string{"name"}); err != nil {
+		t.Fatal(err)
+	}
+	assertSystemMessage(t, captured.Body, "custom system prompt")
 }
 
 func TestChatReportsTruncation(t *testing.T) {

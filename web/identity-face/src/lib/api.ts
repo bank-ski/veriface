@@ -1,4 +1,4 @@
-import type { IdentitySessionResult, LivenessMetadata } from './types'
+import type { IdentitySessionResult, LivenessChallenge } from './types'
 
 const apiBaseUrl = (): string => (import.meta.env.VITE_API_URL as string | undefined) || ''
 
@@ -33,10 +33,11 @@ async function request(action: string, body: BodyInit, options: IdentityOptions,
 
 export const identitySessionInfo = (options: IdentityOptions) => request('session-info', '{}', options, true)
 
-export function identityCapture(image: Blob, metadata: LivenessMetadata, options: IdentityOptions) {
+export function identityCapture(frames: Blob[], challenge: LivenessChallenge, options: IdentityOptions) {
   const body = new FormData()
-  body.append('selfie', image, 'live-capture.jpg')
-  body.append('liveness_metadata', JSON.stringify(metadata))
-  // 用户与操作只来自服务端绑定的嵌入令牌。
+  body.append('challenge_id', challenge.challenge_id)
+  body.append('nonce', challenge.nonce)
+  frames.forEach((frame, index) => body.append('frames', frame, `frame-${index}.jpg`))
+  // 用户与操作只来自服务端绑定的嵌入令牌与一次性挑战。
   return request('capture', body, options)
 }

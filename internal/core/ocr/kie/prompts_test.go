@@ -142,8 +142,16 @@ func TestPromptCloudTemplate(t *testing.T) {
 	if !strings.Contains(got, `"name", "cpf"`) || strings.Contains(got, "{{fields}}") {
 		t.Fatalf("cloud template fields not substituted: %s", got)
 	}
-	if want := `Example output: {"name": "<value or ###>", "cpf": "<value or ###>"}`; !strings.Contains(got, want) {
+	if want := `示例输出：{"name": "<字段值，无法辨认留空>", "cpf": "<字段值，无法辨认留空>"}`; !strings.Contains(got, want) {
 		t.Fatalf("cloud prompt missing example %q: %s", want, got)
+	}
+	if strings.Contains(got, "###") {
+		t.Fatalf("cloud prompt should use empty string instead of ###: %s", got)
+	}
+	for _, want := range []string{"从证件图片中提取指定字段", "需要提取的字段：", `留空字符串 ""`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("cloud prompt missing %q: %s", want, got)
+		}
 	}
 	for _, want := range []string{"字段规则：", "- name：", "- cpf："} {
 		if !strings.Contains(got, want) {
@@ -171,7 +179,7 @@ func TestMultiImagePrompt(t *testing.T) {
 		t.Fatalf("multi prompt missing role sentence: %s", got)
 	}
 	cloud := MultiImagePrompt([]string{"name", "cpf"}, 2, llm.PromptTemplateCloud)
-	if !strings.HasPrefix(cloud, "2 images are provided") || !strings.Contains(cloud, "Example output:") {
+	if !strings.HasPrefix(cloud, "提供 2 张图片") || !strings.Contains(cloud, "图片 1 = 正面") || !strings.Contains(cloud, "示例输出：") {
 		t.Fatalf("cloud multi prompt should combine roles and cloud KIE prompt: %s", cloud)
 	}
 	three := MultiImagePrompt([]string{"store_name"}, 3, llm.PromptTemplateMiniCPM)
@@ -183,7 +191,7 @@ func TestMultiImagePrompt(t *testing.T) {
 	if strings.Contains(three, "image 4") {
 		t.Fatalf("3-image prompt should not mention image 4: %s", three)
 	}
-	if one := MultiImagePrompt([]string{"store_name"}, 0, llm.PromptTemplateMiniCPM); !strings.HasPrefix(one, "1 images are provided: image 1 = front side.") {
+	if one := MultiImagePrompt([]string{"store_name"}, 0, llm.PromptTemplateMiniCPM); !strings.HasPrefix(one, "1 image is provided: image 1 = front side.") {
 		t.Fatalf("non-positive imageCount should normalize to 1: %s", one)
 	}
 }
@@ -240,10 +248,11 @@ func TestPreviewPrompt(t *testing.T) {
 	prompt := PreviewPrompt("br_cin", "BR", 2, llm.PromptTemplateMiniCPM)
 	for _, want := range []string{
 		`Extract the "name", "cpf", "country_matches", "document_type_matches" from`,
-		"2 images are provided: image 1 = front side, image 2 = back side.",
+		"2 images are provided: image 1 = front side, image 2 = back side",
 		"Brazil CIN (Carteira de Identidade Nacional",
+		`"Registro Geral - CPF / Personal Number"`,
 		"Expected issuing country: Brazil (BR)",
-		"NOT a Brazil RG",
+		"NOT an older RG",
 		`Set "document_type_matches" to "yes"`,
 	} {
 		if !strings.Contains(prompt, want) {
@@ -255,12 +264,24 @@ func TestPreviewPrompt(t *testing.T) {
 			t.Fatalf("preview prompt should not contain %q: %s", unwanted, prompt)
 		}
 	}
+	rgPrompt := PreviewPrompt("br_rg", "BR", 2, llm.PromptTemplateCloud)
+	for _, want := range []string{
+		"巴西 RG（Registro Geral）",
+		"不是新版 CIN",
+		"不是 11 位 CPF",
+		"顺序可能颠倒",
+		"预期证件：",
+	} {
+		if !strings.Contains(rgPrompt, want) {
+			t.Fatalf("rg preview prompt missing %q: %s", want, rgPrompt)
+		}
+	}
 	cloud := PreviewPrompt("national_id", "US", 1, llm.PromptTemplateCloud)
 	for _, want := range []string{
-		"United States (US)",
-		"national identity card",
-		"1 image is provided: image 1 = front side.",
-		"Example output:",
+		"美国 (US)",
+		"政府身份证件",
+		"提供 1 张图片：图片 1 = 正面。",
+		"示例输出：",
 		`"country_matches": "yes"`,
 	} {
 		if !strings.Contains(cloud, want) {
@@ -269,6 +290,9 @@ func TestPreviewPrompt(t *testing.T) {
 	}
 	if strings.Contains(cloud, "{{") {
 		t.Fatalf("cloud preview prompt placeholder not replaced: %s", cloud)
+	}
+	if strings.Contains(cloud, "###") || !strings.Contains(cloud, `留空字符串 ""`) {
+		t.Fatalf("cloud preview prompt should require empty string for missing values: %s", cloud)
 	}
 	noCountry := PreviewPrompt("passport", "", 1, llm.PromptTemplateMiniCPM)
 	if !strings.Contains(noCountry, "not specified (any country)") ||
@@ -387,7 +411,7 @@ func TestVerifyPrompt(t *testing.T) {
 		"Brazil CIN (Carteira de Identidade Nacional",
 		"Expected country: Brazil (BR)",
 		`Set "document_type_matches" to "yes"`,
-		"2 images are provided: image 1 = front side, image 2 = back side.",
+		"2 images are provided: image 1 = front side, image 2 = back side",
 		"字段规则：", "- cpf：",
 	} {
 		if !strings.Contains(prompt, want) {
@@ -398,13 +422,16 @@ func TestVerifyPrompt(t *testing.T) {
 		t.Fatalf("verify prompt placeholder not replaced: %s", prompt)
 	}
 	cloud := VerifyPrompt("passport", "US", 1, llm.PromptTemplateCloud)
-	for _, want := range []string{"United States (US)", "passport_number", "Return only a JSON object", "- passport_number："} {
+	for _, want := range []string{"美国 (US)", "护照资料页", "passport_number", "只返回一个 JSON 对象", "- passport_number："} {
 		if !strings.Contains(cloud, want) {
 			t.Fatalf("cloud verify prompt missing %q: %s", want, cloud)
 		}
 	}
 	if strings.Contains(cloud, "{{") {
 		t.Fatalf("cloud verify prompt placeholder not replaced: %s", cloud)
+	}
+	if strings.Contains(cloud, "###") || !strings.Contains(cloud, `留空字符串 ""`) {
+		t.Fatalf("cloud verify prompt should require empty string for missing values: %s", cloud)
 	}
 	noCountry := VerifyPrompt("passport", "", 1, llm.PromptTemplateMiniCPM)
 	if !strings.Contains(noCountry, "not specified (any country)") ||

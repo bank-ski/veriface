@@ -28,6 +28,26 @@ type Config struct {
 	SimilarityThreshold        float64       // 0.65
 	EuclideanDistanceThreshold float64       // 0.90
 	LivenessThreshold          float64       // 0.50
+	LivenessActionsCount       int           // 默认 3：基础动作数，下发为首项 straight + 每个随机动作后回正
+	LivenessFramesPerAction    int           // 默认 5：每个动作提交的连续帧数
+	LivenessActionPassRatio    float64       // 默认 0.5：每个动作段通过帧占比
+}
+
+// LivenessSettings 返回生效的活体多步动作配置；零值按默认配置处理。
+func (c Config) LivenessSettings() (actionsCount, framesPerAction int, actionPassRatio float64) {
+	actionsCount = c.LivenessActionsCount
+	if actionsCount <= 0 {
+		actionsCount = domain.LivenessDefaultActionsCount
+	}
+	framesPerAction = c.LivenessFramesPerAction
+	if framesPerAction <= 0 {
+		framesPerAction = domain.LivenessDefaultFramesPerAction
+	}
+	actionPassRatio = c.LivenessActionPassRatio
+	if actionPassRatio <= 0 {
+		actionPassRatio = domain.LivenessDefaultActionPassRatio
+	}
+	return actionsCount, framesPerAction, actionPassRatio
 }
 
 // EmbedSessionTTLClamped 复刻 C# Math.Clamp(30, 3600)。
@@ -61,8 +81,8 @@ type Engine interface {
 	// 不要求证件人像，用于预识别回填。
 	ExtractPreview(ctx context.Context, documentType, issuingCountry string,
 		front []byte, frontContentType string, back []byte, backContentType string) (*domain.DocumentPreviewOutcome, error)
-	AnalyzeLiveCapture(ctx context.Context, selfie []byte,
-		contentType string, metadata *domain.LivenessMetadata) (*domain.LiveCaptureOutcome, error)
+	AnalyzeLiveCapture(ctx context.Context, frames [][]byte,
+		actions []string, framesPerAction int, actionPassRatio float64) (*domain.LiveCaptureOutcome, error)
 	// ExtractFaceEmbedding 从单张图片抽取人脸嵌入；旧档案没有保存人脸向量时
 	// 用于解密参考照后实时比对。
 	ExtractFaceEmbedding(ctx context.Context, image []byte) ([]float32, error)

@@ -1,8 +1,6 @@
-import type { ChallengeDirection } from './turnCapture'
-
 export type IdentityMode = 'authenticate' | 'verify'
-export type LivenessPhase = 'ready' | 'turn' | 'return_center' | 'capturing' | 'completed' | 'failed'
-export type AnalysisFramePhase = 'turn1_start' | 'turn1_peak' | 'turn1_return' | 'turn_start' | 'turn_peak' | 'turn_return'
+export type LivenessAction = 'straight' | 'turn_left' | 'turn_right' | 'mouth_open'
+export type LivenessPhase = 'ready' | 'action' | 'capturing' | 'completed' | 'failed'
 
 export interface FaceMatchResult {
   similarity_score: number
@@ -22,6 +20,15 @@ export interface FaceDemoVerification {
   face_match: FaceMatchResult | null
 }
 
+export interface LivenessChallenge {
+  challenge_id: string
+  actions: LivenessAction[]
+  frames_per_action: number
+  frame_count: number
+  nonce: string
+  expires_at: string
+}
+
 export interface IdentitySessionResult {
   embed_session_id: string
   parent_origin: string
@@ -29,6 +36,7 @@ export interface IdentitySessionResult {
   profile_id: string
   user_id: string
   mode: IdentityMode
+  challenge?: LivenessChallenge | null
   result: FaceDemoVerification | null
 }
 
@@ -37,20 +45,3 @@ export type IdentityEvent = { source: 'idswyft-identity'; version: 1; embed_sess
   | { type: 'result'; payload: IdentitySessionResult }
   | { type: 'error'; payload: { code: string } }
 )
-
-export interface AnalysisFrame {
-  frame_base64: string
-  timestamp: number
-  phase: AnalysisFramePhase
-}
-
-export interface LivenessMetadata {
-  challenge_type: 'head_turn'
-  challenge_direction: ChallengeDirection
-  frames: AnalysisFrame[]
-  start_timestamp: number
-  end_timestamp: number
-  screen_width?: number
-  screen_height?: number
-  virtual_camera_check?: { label: string; suspected_virtual: boolean }
-}

@@ -2,21 +2,22 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { mapCameraError, requestLivenessCamera, type CameraErrorInfo } from '../lib/camera'
 import { getLocale, t } from '../lib/locale'
-import { opposite } from '../lib/turnCapture'
-import type { LivenessMetadata } from '../lib/types'
+import type { LivenessAction } from '../lib/types'
 import { useActiveLiveness } from '../lib/useActiveLiveness'
 import { playVoicePrompt, preloadVoicePrompts, stopVoicePrompt } from '../lib/voicePrompts'
 
 const props = withDefaults(defineProps<{
   initialStream?: Promise<MediaStream> | null
   isProcessing?: boolean
+  actions: LivenessAction[]
+  framesPerAction: number
 }>(), {
   initialStream: null,
   isProcessing: false,
 })
 
 const emit = defineEmits<{
-  complete: [blob: Blob, metadata: LivenessMetadata]
+  complete: [frames: Blob[]]
   cancel: []
   fallback: []
 }>()
@@ -139,34 +140,43 @@ function requestCamera() {
   startCameraPromise(requestLivenessCamera(navigator.mediaDevices, window.isSecureContext))
 }
 
-function handleComplete(blob: Blob, metadata: LivenessMetadata) {
+function handleComplete(frames: Blob[]) {
   stopStream()
-  emit('complete', blob, metadata)
+  emit('complete', frames)
 }
 
-const { phase, step, firstDirection, feedback, error, retry } = useActiveLiveness({
+const actionsRef = computed(() => props.actions)
+const framesPerActionRef = computed(() => props.framesPerAction)
+const { phase, step, totalSteps, feedback, error, retry } = useActiveLiveness({
   video: videoEl,
   canvas: canvasEl,
   enabled: streamReady,
+  actions: actionsRef,
+  framesPerAction: framesPerActionRef,
   onComplete: handleComplete,
 })
 
-const turnDirection = computed(() => (step.value === 1 ? firstDirection.value : opposite(firstDirection.value)))
-const steps = computed(() => [
-  'stepAlign',
-  firstDirection.value === 'left' ? 'stepLeft' : 'stepRight',
-  'stepCenter',
-  firstDirection.value === 'left' ? 'stepRight' : 'stepLeft',
-  'stepCenter',
-])
-const progress = computed(() => step.value / steps.value.length)
+const actionStepKey: Record<LivenessAction, string> = {
+  straight: 'stepAlign',
+  turn_left: 'stepLeft',
+  turn_right: 'stepRight',
+  mouth_open: 'stepMouth',
+}
+const steps = computed(() => props.actions.map((action, index) => action === 'straight' && index > 0 ? 'stepCenter' : actionStepKey[action]))
+const currentAction = computed<LivenessAction>(() => props.actions[Math.min(step.value, Math.max(0, props.actions.length - 1))] ?? 'straight')
+const turnDirection = computed(() => {
+  if (currentAction.value === 'turn_left') return 'left'
+  if (currentAction.value === 'turn_right') return 'right'
+  return null
+})
+const progress = computed(() => (totalSteps.value > 0 ? Math.min(1, step.value / totalSteps.value) : 0))
 const borderState = computed(() => {
   if (phase.value === 'failed') return 'fail'
   if (phase.value === 'completed') return 'success'
-  return phase.value === 'turn' || phase.value === 'return_center' ? 'active' : 'idle'
+  return phase.value === 'action' || phase.value === 'capturing' ? 'active' : 'idle'
 })
 const showScanLine = computed(() => phase.value !== 'completed' && phase.value !== 'failed')
-const challengeActive = computed(() => phase.value === 'turn' || phase.value === 'return_center')
+const challengeActive = computed(() => phase.value === 'action')
 const ovalStroke = computed(() => {
   if (borderState.value === 'fail') return '#ff3b5c'
   if (borderState.value === 'success') return '#00d4b4'
@@ -174,10 +184,14 @@ const ovalStroke = computed(() => {
 })
 const instructionText = computed(() => {
   if (phase.value === 'ready') return t('liveness.instructionReady')
-  if (phase.value === 'turn') {
-    return turnDirection.value === 'left' ? t('liveness.instructionTurnLeft') : t('liveness.instructionTurnRight')
+  if (phase.value === 'action') {
+    switch (currentAction.value) {
+      case 'straight': return t('liveness.instructionReturn')
+      case 'turn_left': return t('liveness.instructionTurnLeft')
+      case 'turn_right': return t('liveness.instructionTurnRight')
+      case 'mouth_open': return t('liveness.instructionMouthOpen')
+    }
   }
-  if (phase.value === 'return_center') return t('liveness.instructionReturn')
   if (phase.value === 'capturing') return t('liveness.instructionCapturing')
   if (phase.value === 'completed') return t('liveness.instructionCaptured')
   return t('liveness.instructionFailed')
@@ -190,6 +204,7 @@ const instructionColor = computed(() => {
 const showPoseFeedback = computed(
   () => streamReady.value && !['failed', 'capturing', 'completed'].includes(phase.value),
 )
+const showArrow = computed(() => phase.value === 'action' && turnDirection.value !== null)
 const arrowStyle = computed(() => ({
   position: 'absolute' as const,
   top: '42%',
@@ -206,15 +221,19 @@ const feedbackText = computed(() => t(`liveness.${feedback.value}`))
 const errorText = computed(() => (error.value ? t(error.value) : ''))
 
 onMounted(() => {
-  preloadVoicePrompts(locale, ['align', 'turn_left', 'turn_right', 'retry', 'complete'])
+  preloadVoicePrompts(locale, ['align', 'turn_left', 'turn_right', 'mouth_open', 'retry', 'complete'])
   if (props.initialStream) startCameraPromise(props.initialStream)
 })
 
-watch([streamReady, phase, turnDirection], () => {
+watch([streamReady, phase, currentAction], () => {
   if (!streamReady.value) return
   if (phase.value === 'ready') playVoicePrompt(locale, 'align')
-  else if (phase.value === 'turn') playVoicePrompt(locale, turnDirection.value === 'left' ? 'turn_left' : 'turn_right')
-  else if (phase.value === 'return_center') playVoicePrompt(locale, 'align')
+  else if (phase.value === 'action') {
+    if (currentAction.value === 'turn_left') playVoicePrompt(locale, 'turn_left')
+    else if (currentAction.value === 'turn_right') playVoicePrompt(locale, 'turn_right')
+    else if (currentAction.value === 'mouth_open') playVoicePrompt(locale, 'mouth_open')
+    else playVoicePrompt(locale, 'align')
+  }
   else if (phase.value === 'failed') playVoicePrompt(locale, 'retry')
   else if (phase.value === 'completed') playVoicePrompt(locale, 'complete')
 })
@@ -280,7 +299,7 @@ onBeforeUnmount(() => {
 
       <div v-if="showScanLine" :class="['lv-scan', { 'lv-scan--fast': challengeActive }]"></div>
 
-      <div v-if="phase === 'turn'" :style="arrowStyle">
+      <div v-if="showArrow" :style="arrowStyle">
         <div class="lv-arrow-pulse">
           <svg width="52" height="52" viewBox="0 0 24 24" fill="none">
             <path

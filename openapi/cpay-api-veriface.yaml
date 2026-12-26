@@ -228,6 +228,7 @@ paths:
         - `Content-Type: application/json` 且 URL 不能带 query；
         - 请求体最多 8MiB+16KiB，未知字段拒绝；
         - `photos` 若提供必须为 3 张（类型分别为 `turn_start` / `turn_peak` / `turn_return` 各一次），
+          每张可带可选 `action`（`straight` / `turn_left` / `turn_right` / `mouth_open`），
           每张 base64 ≤2MiB、可解码 JPEG/PNG、像素 ≤16,000,000；
         - 可选请求头 `X-Identity-Client-IP`（合法 IP 且无 zone）记录提交 IP。
         成功 `data` 为 `{id, stat}`；人脸比对通过后直接自动通过，失败 HTTP 200 + 业务 code。
@@ -261,7 +262,7 @@ paths:
       description: |
         由 veriface/身份服务回调的失败事件，不使用用户 JWT。鉴权与请求体限制同上；
         `event_id` 必须为 UUID，`occurred_at` 不能晚于服务器当前时间 2 分钟以上，
-        `failure_code` 固定为 `IDENTITY_DOCUMENT_FACE_MISMATCH`，`photos` 必须为 3 张抓拍。
+        `failure_code` 固定为 `IDENTITY_DOCUMENT_FACE_MISMATCH`，`photos` 必须为 3 张抓拍（每张可带可选 `action`）。
         成功返回 `{code:200,msg:"成功",data:null}`。
       security:
         - FaceWebhookApiKey: []
@@ -480,6 +481,10 @@ components:
         type:
           type: string
           enum: [turn_start, turn_peak, turn_return]
+        action:
+          type: string
+          enum: [straight, turn_left, turn_right, mouth_open]
+          description: 抓拍对应的实际活体动作（可选；历史数据缺省时按 type 展示）
         mime_type:
           type: string
           enum: [image/jpeg, image/png]

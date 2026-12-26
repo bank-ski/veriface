@@ -72,11 +72,35 @@ func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 		slog.Error("生成人脸会话令牌失败", "err", tokenErr)
 		return nil, "", domain.NewError("INTERNAL_ERROR")
 	}
+	actionsCount, framesPerAction, _ := s.Config.LivenessSettings()
+	actions, actionErr := buildLivenessActions(actionsCount)
+	if actionErr != nil {
+		slog.Error("生成活体动作挑战失败", "err", actionErr)
+		return nil, "", domain.NewError("INTERNAL_ERROR")
+	}
+	challengeID, challengeErr := randomTokenHex(16)
+	if challengeErr != nil {
+		slog.Error("生成活体挑战编号失败", "err", challengeErr)
+		return nil, "", domain.NewError("INTERNAL_ERROR")
+	}
+	challengeNonce, nonceErr := randomTokenHex(8)
+	if nonceErr != nil {
+		slog.Error("生成活体挑战 nonce 失败", "err", nonceErr)
+		return nil, "", domain.NewError("INTERNAL_ERROR")
+	}
+	sessionExpires := now.Add(s.Config.EmbedSessionTTLClamped())
+	challengeExpires := now.Add(livenessChallengeTTL)
+	if sessionExpires.Before(challengeExpires) {
+		challengeExpires = sessionExpires
+	}
 	session := domain.EmbedSession{
 		ID: uuid.New(), TenantID: tenantID, ProfileID: row.ID, UserID: userID,
 		Mode: mode, TokenHash: domain.SHA256HexString(rawToken), ParentOrigin: normalizedParentOrigin,
 		CallbackHost: normalizedCallbackHost, ProfileRevisionUUID: row.Revision(),
-		Status: "active", ExpiresAt: now.Add(s.Config.EmbedSessionTTLClamped()), CreatedAt: now,
+		Status: "active", ChallengeID: "ch_" + challengeID, ChallengeActions: actions,
+		ChallengeFramesPerAction: framesPerAction, ChallengeFrameCount: len(actions) * framesPerAction,
+		ChallengeNonce: challengeNonce, ChallengeExpiresAt: &challengeExpires,
+		ExpiresAt: sessionExpires, CreatedAt: now,
 	}
 	if createErr := s.Repos.Sessions.Create(ctx, &session); createErr != nil {
 		slog.Error("创建人脸会话失败", "err", createErr, "user_id", userID)

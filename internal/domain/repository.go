@@ -55,6 +55,9 @@ type SessionRepository interface {
 	Create(ctx context.Context, session *EmbedSession) error
 	SetStatus(ctx context.Context, id uuid.UUID, status string) error
 	Update(ctx context.Context, id uuid.UUID, update SessionUpdate) error
+	// ConsumeChallenge 原子消费会话挑战并将 active 会话推进到 processing；
+	// 条件不满足（并发、重放、过期）返回 false。
+	ConsumeChallenge(ctx context.Context, id uuid.UUID, challengeID, nonce string, now time.Time) (bool, error)
 }
 
 // HistoryRepository 是认证历史的仓储接口。

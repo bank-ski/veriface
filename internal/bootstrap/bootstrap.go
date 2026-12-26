@@ -22,6 +22,7 @@ import (
 	"veriface/internal/core/llm/openai"
 	"veriface/internal/core/ocr/direction"
 	ocrengine "veriface/internal/core/ocr/onnx"
+	"veriface/internal/domain"
 	"veriface/internal/infra"
 )
 
@@ -140,6 +141,9 @@ func validateSecrets(cfg infra.Config) error {
 	}
 	if strings.TrimSpace(cfg.App.APIKeySecret) == "" {
 		return fmt.Errorf("证件号指纹需要 API_KEY_SECRET")
+	}
+	if err := domain.ValidateLivenessSettings(cfg.App.LivenessActionsCount, cfg.App.LivenessFramesPerAction, cfg.App.LivenessActionPassRatio); err != nil {
+		return fmt.Errorf("活体动作配置无效: %w", err)
 	}
 	return nil
 }

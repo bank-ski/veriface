@@ -16,7 +16,7 @@
     "secure": "Secure identity check",
     "unavailable": "Verification unavailable",
     "loadingTitle": "Getting ready",
-    "captureHint": "Face the camera and slowly turn as instructed.",
+    "captureHint": "Face the camera and follow the on-screen actions.",
     "light": "Good lighting",
     "uncovered": "Face uncovered",
     "turn": "Follow the prompts",
@@ -53,8 +53,8 @@
     "tipCompleted": "Capture complete",
     "tipVisible": "Keep your face visible throughout",
     "instructionReady": "Position your face in the oval",
-    "instructionTurnLeft": "Slowly turn your head left and hold until prompted",
-    "instructionTurnRight": "Slowly turn your head right and hold until prompted",
+    "instructionTurnLeft": "Slowly turn your head left and hold still",
+    "instructionTurnRight": "Slowly turn your head right and hold still",
     "instructionReturn": "Look straight ahead and hold still",
     "instructionCapturing": "Hold still — capturing...",
     "instructionCaptured": "Capture complete. Waiting for verification…",
@@ -76,9 +76,14 @@
     "holdStill": "Hold this position.",
     "poseUnavailable": "Face detection could not start. Try again.",
     "challengeTimeout": "Challenge timed out. Please try again.",
+    "actionTimeout": "Action timed out. Please try again.",
     "canvasUnavailable": "Canvas not available for capture",
     "canvasContextUnavailable": "Canvas context not available",
-    "frameCaptureFailed": "Frame capture failed"
+    "frameCaptureFailed": "Frame capture failed",
+    "instructionMouthOpen": "Open your mouth and hold still",
+    "stepMouth": "Open mouth",
+    "openMouth": "Open your mouth",
+    "challengeUnavailable": "The liveness challenge is unavailable. Return to the app to start again."
   },
   "identityErrors": {
     "busy": "A check is already in progress. Please wait.",
@@ -87,11 +92,12 @@
     "alreadyAuthenticated": "This person's information has already been registered. If you have any questions, please contact customer support.",
     "notAuthenticated": "Complete your first face verification in the app before continuing.",
     "noFace": "No clear face was detected. Face the camera in good lighting and try again.",
-    "livenessFailed": "Liveness check failed. Follow the head-turn instructions and try again.",
+    "livenessFailed": "Liveness check failed. Follow the on-screen actions and try again.",
     "captureInvalid": "The capture could not be used. Please try again.",
     "rateLimited": "Too many attempts. Please wait and try again.",
     "callbackFailed": "Business confirmation failed. This face authentication was not completed. Return to the app to start a new session.",
     "documentFaceMismatch": "Your live face did not match the ID portrait. Check the document and start a new session.",
-    "captureFaceInconsistent": "One of the turn photos did not match the final selfie. Keep your face centered, turn slowly, then look straight ahead until capture finishes."
+    "captureFaceInconsistent": "The action capture did not match the final front-facing photo. Keep your face centered and follow the actions.",
+    "livenessActionMismatch": "The requested face actions were not completed. Return to the app to try again."
   }
 }

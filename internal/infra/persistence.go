@@ -1,6 +1,7 @@
 package infra
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -110,12 +111,19 @@ type EmbedSessionRow struct {
 	ProfileRevision int64     `gorm:"column:profile_revision;type:bigint;not null"`
 	// ProfileRevisionUUID 保存 idswyft 档案的 UUID 生命周期版本（直连档案使用）；
 	// 旧 profile_revision 列保留以满足既有库的非空约束。
-	ProfileRevisionUUID string    `gorm:"column:profile_revision_uuid;type:varchar(36);not null;default:''"`
-	Status              string    `gorm:"column:status;type:varchar(32);not null;default:'active'"`
-	ResultJSON          *string   `gorm:"column:result_json;type:text"`
-	MismatchPhotosEnc   *string   `gorm:"column:mismatch_photos_enc;type:text"`
-	ExpiresAt           time.Time `gorm:"column:expires_at;type:timestamptz;not null"`
-	CreatedAt           time.Time `gorm:"column:created_at;type:timestamptz;not null;autoCreateTime:false"`
+	ProfileRevisionUUID      string     `gorm:"column:profile_revision_uuid;type:varchar(36);not null;default:''"`
+	Status                   string     `gorm:"column:status;type:varchar(32);not null;default:'active'"`
+	ResultJSON               *string    `gorm:"column:result_json;type:text"`
+	MismatchPhotosEnc        *string    `gorm:"column:mismatch_photos_enc;type:text"`
+	ChallengeID              string     `gorm:"column:challenge_id;type:varchar(64);not null;default:''"`
+	ChallengeActions         *string    `gorm:"column:challenge_actions;type:text"`
+	ChallengeFramesPerAction int        `gorm:"column:challenge_frames_per_action;type:integer;not null;default:0"`
+	ChallengeFrameCount      int        `gorm:"column:challenge_frame_count;type:integer;not null;default:0"`
+	ChallengeNonce           string     `gorm:"column:challenge_nonce;type:varchar(64);not null;default:''"`
+	ChallengeExpiresAt       *time.Time `gorm:"column:challenge_expires_at;type:timestamptz"`
+	ChallengeConsumedAt      *time.Time `gorm:"column:challenge_consumed_at;type:timestamptz"`
+	ExpiresAt                time.Time  `gorm:"column:expires_at;type:timestamptz;not null"`
+	CreatedAt                time.Time  `gorm:"column:created_at;type:timestamptz;not null;autoCreateTime:false"`
 }
 
 func (EmbedSessionRow) TableName() string { return "embed_sessions" }
@@ -124,24 +132,43 @@ func sessionToEntity(row *EmbedSessionRow) *domain.EmbedSession {
 	if row == nil {
 		return nil
 	}
+	var actions []string
+	if row.ChallengeActions != nil && *row.ChallengeActions != "" {
+		_ = json.Unmarshal([]byte(*row.ChallengeActions), &actions)
+	}
 	return &domain.EmbedSession{
 		ID: row.ID, TenantID: row.TenantID, ProfileID: row.ProfileID, UserID: row.UserID,
 		Mode: row.Mode, TokenHash: row.TokenHash, ParentOrigin: row.ParentOrigin,
 		CallbackHost: row.CallbackHost, ProfileRevision: row.ProfileRevision,
 		ProfileRevisionUUID: row.ProfileRevisionUUID, Status: row.Status,
 		ResultJSON: row.ResultJSON, MismatchPhotosEnc: row.MismatchPhotosEnc,
-		ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt,
+		ChallengeID: row.ChallengeID, ChallengeActions: actions,
+		ChallengeFramesPerAction: row.ChallengeFramesPerAction, ChallengeFrameCount: row.ChallengeFrameCount,
+		ChallengeNonce: row.ChallengeNonce, ChallengeExpiresAt: row.ChallengeExpiresAt,
+		ChallengeConsumedAt: row.ChallengeConsumedAt,
+		ExpiresAt:           row.ExpiresAt, CreatedAt: row.CreatedAt,
 	}
 }
 
 func sessionFromEntity(session *domain.EmbedSession) *EmbedSessionRow {
+	var actions *string
+	if len(session.ChallengeActions) > 0 {
+		if encoded, err := json.Marshal(session.ChallengeActions); err == nil {
+			value := string(encoded)
+			actions = &value
+		}
+	}
 	return &EmbedSessionRow{
 		ID: session.ID, TenantID: session.TenantID, ProfileID: session.ProfileID, UserID: session.UserID,
 		Mode: session.Mode, TokenHash: session.TokenHash, ParentOrigin: session.ParentOrigin,
 		CallbackHost: session.CallbackHost, ProfileRevision: session.ProfileRevision,
 		ProfileRevisionUUID: session.ProfileRevisionUUID, Status: session.Status,
 		ResultJSON: session.ResultJSON, MismatchPhotosEnc: session.MismatchPhotosEnc,
-		ExpiresAt: session.ExpiresAt, CreatedAt: session.CreatedAt,
+		ChallengeID: session.ChallengeID, ChallengeActions: actions,
+		ChallengeFramesPerAction: session.ChallengeFramesPerAction, ChallengeFrameCount: session.ChallengeFrameCount,
+		ChallengeNonce: session.ChallengeNonce, ChallengeExpiresAt: session.ChallengeExpiresAt,
+		ChallengeConsumedAt: session.ChallengeConsumedAt,
+		ExpiresAt:           session.ExpiresAt, CreatedAt: session.CreatedAt,
 	}
 }
 

@@ -7,8 +7,6 @@ import (
 
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
-
-	"veriface/internal/core/llm"
 )
 
 const (
@@ -40,14 +38,15 @@ func PreviewPrompt(documentType, issuingCountry string, imageCount int, template
 	for i, field := range previewFields {
 		fields[i] = strconv.Quote(field)
 	}
-	expectedDocument, expectedCountry, countryRule := previewExpectation(documentType, issuingCountry)
+	cloud := promptIsCloud(template)
+	expectedDocument, expectedCountry, countryRule := documentExpectationFor(template, documentType, issuingCountry)
 	replacements := [][2]string{
 		{"{{fields}}", strings.Join(fields, ", ")},
-		{"{{image_roles}}", previewImageRoles(imageCount)},
+		{"{{image_roles}}", documentImageRolesFor(imageCount, cloud)},
 		{"{{expected_document}}", expectedDocument},
 		{"{{expected_country}}", expectedCountry},
 		{"{{country_rule}}", countryRule},
-		{"{{example}}", previewOutputExample()},
+		{"{{example}}", previewOutputExampleFor(cloud)},
 	}
 	out := previewBasePrompt(template)
 	for _, pair := range replacements {
@@ -71,10 +70,10 @@ func VerifyPrompt(documentType, issuingCountry string, imageCount int, template 
 	for i, field := range fields {
 		quoted[i] = strconv.Quote(field)
 	}
-	expectedDocument, expectedCountry, countryRule := documentExpectation(documentType, issuingCountry)
+	expectedDocument, expectedCountry, countryRule := documentExpectationFor(template, documentType, issuingCountry)
 	replacements := [][2]string{
 		{"{{fields}}", strings.Join(quoted, ", ")},
-		{"{{image_roles}}", documentImageRoles(imageCount)},
+		{"{{image_roles}}", documentImageRolesFor(imageCount, promptIsCloud(template))},
 		{"{{expected_document}}", expectedDocument},
 		{"{{expected_country}}", expectedCountry},
 		{"{{country_rule}}", countryRule},
@@ -92,32 +91,90 @@ func VerifyPrompt(documentType, issuingCountry string, imageCount int, template 
 }
 
 func previewBasePrompt(template string) string {
-	if strings.EqualFold(strings.TrimSpace(template), llm.PromptTemplateCloud) {
+	if promptIsCloud(template) {
 		return cloudPreviewPrompt
 	}
 	return minicpmPreviewPrompt
 }
 
 func verifyBasePrompt(template string) string {
-	if strings.EqualFold(strings.TrimSpace(template), llm.PromptTemplateCloud) {
+	if promptIsCloud(template) {
 		return cloudVerifyPrompt
 	}
 	return minicpmVerifyPrompt
 }
 
-func previewOutputExample() string {
+func previewOutputExampleFor(cloud bool) string {
+	if cloud {
+		return `{"name": "<持证人全名，无法辨认留空>", "cpf": "<11 位 CPF，无法辨认留空>", "country_matches": "yes", "document_type_matches": "yes"}`
+	}
 	return `{"name": "<holder full name or ###>", "cpf": "<11 digits or ###>", "country_matches": "yes", "document_type_matches": "yes"}`
 }
 
-func previewImageRoles(imageCount int) string {
-	return documentImageRoles(imageCount)
-}
-
-func documentImageRoles(imageCount int) string {
+func documentImageRolesFor(imageCount int, cloud bool) string {
+	if cloud {
+		if imageCount <= 1 {
+			return "提供 1 张图片：图片 1 = 正面。"
+		}
+		return "提供 2 张图片：图片 1 = 正面，图片 2 = 反面（顺序可能颠倒）。结合正反面核验签发国家与证件类型；仅当图片 1 中姓名或 CPF 缺失或无法辨认时使用图片 2。"
+	}
 	if imageCount <= 1 {
 		return "1 image is provided: image 1 = front side."
 	}
-	return "2 images are provided: image 1 = front side, image 2 = back side. Use image 1 to verify the expected country and document type; use image 2 only for the name or CPF when it is missing or unreadable in image 1."
+	return "2 images are provided: image 1 = front side, image 2 = back side (order may be reversed). Verify country and document type from both sides; use image 2 for the name or CPF only when missing or unreadable in image 1."
+}
+
+func documentExpectationFor(template, documentType, issuingCountry string) (expectedDocument, expectedCountry, countryRule string) {
+	if promptIsCloud(template) {
+		return documentExpectationZH(documentType, issuingCountry)
+	}
+	return documentExpectation(documentType, issuingCountry)
+}
+
+func documentExpectationZH(documentType, issuingCountry string) (expectedDocument, expectedCountry, countryRule string) {
+	base := DocumentBase(documentType)
+	switch base {
+	case "br_cin":
+		return `巴西 CIN（Carteira de Identidade Nacional），国家身份证；其 Registro Geral 为持证人的 11 位 CPF（印有 "Registro Geral - CPF / Personal Number"），并有 "Validade / Expiry" 和 "Nacionalidade / Nationality"；不是旧版 RG（州 RG 短号）、CNH 或护照。`,
+			"巴西 (BR)",
+			`仅当证件由巴西签发时将 "country_matches" 设为 "yes"，否则设为 "no"。`
+	case "br_rg":
+		return `巴西 RG（Registro Geral），旧版州签发身份证；其 Registro Geral 为州 RG 短号（不是 11 位 CPF），且没有 CIN 的 "Validade / Expiry" 和 "Nacionalidade / Nationality" 字段；不是新版 CIN、CNH 或护照。`,
+			"巴西 (BR)",
+			`仅当证件由巴西签发时将 "country_matches" 设为 "yes"，否则设为 "no"。`
+	case "br_cnh":
+		return `巴西 CNH（Carteira Nacional de Habilitação），巴西驾照；不是巴西身份证（CIN/RG）或护照。`,
+			"巴西 (BR)",
+			`仅当证件由巴西签发时将 "country_matches" 设为 "yes"，否则设为 "no"。`
+	case "cn_resident_id":
+		return `中国居民身份证`,
+			"中国 (CN)",
+			`仅当证件由中国签发时将 "country_matches" 设为 "yes"，否则设为 "no"。`
+	case "passport":
+		label, ok := previewCountryLabelZH(issuingCountry)
+		if !ok {
+			return `任一国家签发的护照资料页`,
+				"未指定（任何国家）",
+				`未指定签发国家，将 "country_matches" 设为 "yes"。`
+		}
+		return fmt.Sprintf("由%s签发的护照资料页", label),
+			label,
+			fmt.Sprintf(`仅当护照由%s签发时将 "country_matches" 设为 "yes"，否则设为 "no"。`, label)
+	case "national_id":
+		label, ok := previewCountryLabelZH(issuingCountry)
+		if !ok {
+			return `任一国家签发的政府身份证件`,
+				"未指定（任何国家）",
+				`未指定签发国家，将 "country_matches" 设为 "yes"。`
+		}
+		return fmt.Sprintf("由%s签发的政府身份证件", label),
+			label,
+			fmt.Sprintf(`仅当身份证件由%s签发时将 "country_matches" 设为 "yes"，否则设为 "no"。`, label)
+	default:
+		return documentType,
+			"未指定（任何国家）",
+			`未指定签发国家，将 "country_matches" 设为 "yes"。`
+	}
 }
 
 // previewExpectation 生成模型可直接判断的预期证件描述、国家与匹配规则。
@@ -129,39 +186,39 @@ func documentExpectation(documentType, issuingCountry string) (expectedDocument,
 	base := DocumentBase(documentType)
 	switch base {
 	case "br_cin":
-		return "Brazil CIN (Carteira de Identidade Nacional), the new unified Brazilian identity card, typically titled \"Carteira de Identidade Nacional\" or \"CIN\" (a legacy RG title is NOT a CIN). It is NOT a Brazil RG (Registro Geral), NOT a Brazil CNH (driver's license), and NOT a passport.",
+		return "Brazil CIN (Carteira de Identidade Nacional), the national identity card whose Registro Geral is the holder's 11-digit CPF (\"Registro Geral - CPF / Personal Number\"), with \"Validade / Expiry\" and \"Nacionalidade / Nationality\"; NOT an older RG (short state RG number), CNH, or passport.",
 			"Brazil (BR)",
 			`Set "country_matches" to "yes" only if the document is Brazilian; otherwise "no".`
 	case "br_rg":
-		return "Brazil RG (Registro Geral), the older Brazilian identity card, typically titled \"Registro Geral\" or \"RG\" (NOT \"Carteira de Identidade Nacional\"/CIN). It is NOT a Brazil CIN (Carteira de Identidade Nacional), NOT a Brazil CNH (driver's license), and NOT a passport.",
+		return "Brazil RG (Registro Geral), the older state-issued identity card whose Registro Geral is a short state RG number (NOT an 11-digit CPF) and which lacks the CIN \"Validade / Expiry\" and \"Nacionalidade / Nationality\" fields; NOT the new CIN, CNH, or passport.",
 			"Brazil (BR)",
 			`Set "country_matches" to "yes" only if the document is Brazilian; otherwise "no".`
 	case "br_cnh":
-		return "Brazil CNH (Carteira Nacional de Habilitação), the Brazilian driver's license, typically titled \"Carteira Nacional de Habilitação\" or \"CNH\" (with \"PERMISSÃO\" or \"CAT. HAB.\"). It is NOT a Brazil CIN/RG identity card and NOT a passport.",
+		return "Brazil CNH (Carteira Nacional de Habilitação), the Brazilian driver's license; NOT a Brazilian identity card (CIN/RG) or passport.",
 			"Brazil (BR)",
 			`Set "country_matches" to "yes" only if the document is Brazilian; otherwise "no".`
 	case "cn_resident_id":
-		return "China Resident Identity Card (居民身份证). It is NOT a passport and NOT a foreign identity card.",
+		return "China Resident Identity Card (居民身份证)",
 			"China (CN)",
 			`Set "country_matches" to "yes" only if the document is Chinese; otherwise "no".`
 	case "passport":
 		label, ok := previewCountryLabel(issuingCountry)
 		if !ok {
-			return "a passport biographical data page issued by any country, typically titled \"PASSPORT\"/\"PASSAPORTE\" with a machine-readable zone starting \"P<\". It is NOT a national ID card, driver's license, or other document.",
+			return "a passport biographical data page issued by any country",
 				"not specified (any country)",
 				`No issuing country was specified; set "country_matches" to "yes".`
 		}
-		return fmt.Sprintf("a passport biographical data page issued by %s, typically titled \"PASSPORT\"/\"PASSAPORTE\" with a machine-readable zone starting \"P<\". It is NOT a national ID card, driver's license, or other document.", label),
+		return fmt.Sprintf("a passport biographical data page issued by %s", label),
 			label,
 			fmt.Sprintf(`Set "country_matches" to "yes" only if the passport was issued by %s; otherwise "no".`, label)
 	case "national_id":
 		label, ok := previewCountryLabel(issuingCountry)
 		if !ok {
-			return "a government-issued national identity card from any country. It is NOT a passport and NOT a Brazilian CIN/RG/CNH.",
+			return "a government-issued national identity card from any country",
 				"not specified (any country)",
 				`No issuing country was specified; set "country_matches" to "yes".`
 		}
-		return fmt.Sprintf("a government-issued national identity card issued by %s. It is NOT a passport and NOT a Brazilian CIN/RG/CNH.", label),
+		return fmt.Sprintf("a government-issued national identity card issued by %s", label),
 			label,
 			fmt.Sprintf(`Set "country_matches" to "yes" only if the identity card was issued by %s; otherwise "no".`, label)
 	default:
@@ -174,6 +231,14 @@ func documentExpectation(documentType, issuingCountry string) (expectedDocument,
 // previewCountryLabel 把 ISO 3166-1 alpha-2 国家码转成模型易识别的英文国家名；
 // 空值或格式无效时返回 ok=false。
 func previewCountryLabel(issuingCountry string) (string, bool) {
+	return previewCountryLabelWith(issuingCountry, display.English)
+}
+
+func previewCountryLabelZH(issuingCountry string) (string, bool) {
+	return previewCountryLabelWith(issuingCountry, display.SimplifiedChinese)
+}
+
+func previewCountryLabelWith(issuingCountry string, dict *display.Dictionary) (string, bool) {
 	code := strings.ToUpper(strings.TrimSpace(issuingCountry))
 	if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
 		return "", false
@@ -182,7 +247,7 @@ func previewCountryLabel(issuingCountry string) (string, bool) {
 	if err != nil {
 		return code, true
 	}
-	name := strings.TrimSpace(display.English.Regions().Name(region))
+	name := strings.TrimSpace(dict.Regions().Name(region))
 	if name == "" || name == code {
 		return code, true
 	}

@@ -112,6 +112,17 @@ func (r *sessionRepository) SetStatus(ctx context.Context, id uuid.UUID, status 
 		Where("id = ?", id).Update("status", status).Error
 }
 
+func (r *sessionRepository) ConsumeChallenge(ctx context.Context, id uuid.UUID, challengeID, nonce string, now time.Time) (bool, error) {
+	result := r.db.WithContext(ctx).Model(&EmbedSessionRow{}).
+		Where("id = ? AND status = ? AND challenge_consumed_at IS NULL AND challenge_id = ? AND challenge_nonce = ? AND challenge_expires_at > ?",
+			id, "active", challengeID, nonce, now).
+		Updates(map[string]any{"status": "processing", "challenge_consumed_at": now})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (r *sessionRepository) Update(ctx context.Context, id uuid.UUID, update domain.SessionUpdate) error {
 	updates := map[string]any{"status": update.Status}
 	if update.ResultJSON != nil {

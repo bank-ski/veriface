@@ -27,7 +27,7 @@ func (s stubEngine) ExtractPreview(context.Context, string, string, []byte, stri
 	return s.preview, s.previewErr
 }
 
-func (s stubEngine) AnalyzeLiveCapture(context.Context, []byte, string, *domain.LivenessMetadata) (*domain.LiveCaptureOutcome, error) {
+func (s stubEngine) AnalyzeLiveCapture(context.Context, [][]byte, []string, int, float64) (*domain.LiveCaptureOutcome, error) {
 	return &domain.LiveCaptureOutcome{}, nil
 }
 func (s stubEngine) ExtractFaceEmbedding(context.Context, []byte) ([]float32, error) {
@@ -70,7 +70,7 @@ func (e *countingEngine) ExtractPreview(_ context.Context, documentType, issuing
 	return e.preview, nil
 }
 
-func (e *countingEngine) AnalyzeLiveCapture(context.Context, []byte, string, *domain.LivenessMetadata) (*domain.LiveCaptureOutcome, error) {
+func (e *countingEngine) AnalyzeLiveCapture(context.Context, [][]byte, []string, int, float64) (*domain.LiveCaptureOutcome, error) {
 	return &domain.LiveCaptureOutcome{}, nil
 }
 

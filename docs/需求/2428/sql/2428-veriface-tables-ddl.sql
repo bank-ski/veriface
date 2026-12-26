@@ -37,6 +37,13 @@ CREATE TABLE public.embed_sessions (
     status character varying(32) DEFAULT 'active'::character varying NOT NULL,
     result_json text,
     mismatch_photos_enc text,
+    challenge_id character varying(64) DEFAULT ''::character varying NOT NULL,
+    challenge_actions text,
+    challenge_frames_per_action integer DEFAULT 0 NOT NULL,
+    challenge_frame_count integer DEFAULT 0 NOT NULL,
+    challenge_nonce character varying(64) DEFAULT ''::character varying NOT NULL,
+    challenge_expires_at timestamp with time zone,
+    challenge_consumed_at timestamp with time zone,
     expires_at timestamp with time zone NOT NULL,
     created_at timestamp with time zone NOT NULL,
     CONSTRAINT embed_sessions_pkey PRIMARY KEY (id)

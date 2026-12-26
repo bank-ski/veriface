@@ -2,11 +2,9 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,11 +38,10 @@ func (s *Service) SessionInfo(ctx context.Context, rawEmbedToken string) (*Sessi
 	return sessionResponse(session, prev), nil
 }
 
-// Capture 复刻 CaptureAsync：嵌入令牌校验 → 状态机（active/processing/completed/
-// failed_mismatch）→ 引擎活体 → 阈值比对 → 回调链（approved prepare/saved、failed）→
-// 档案绑定与历史。
-func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []byte,
-	selfieContentType string, metadata *domain.LivenessMetadata) (*SessionResponse, *domain.APIError) {
+// Capture 执行服务端多步动作挑战：嵌入令牌校验 → 一次性挑战校验与原子消费 →
+// 引擎静默活体 + 多步动作复核 → 阈值比对 → 回调链 → 档案绑定与历史。
+func (s *Service) Capture(ctx context.Context, rawEmbedToken, challengeID, nonce string,
+	frames [][]byte, frameContentTypes []string) (*SessionResponse, *domain.APIError) {
 	if rawEmbedToken == "" {
 		return nil, domain.NewError("FACE_EMBED_EXPIRED")
 	}
@@ -72,7 +69,7 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 		return nil, domain.NewError("IDENTITY_CHANGED")
 	}
 
-	// failed_mismatch 重提交：仅补发失败回调并回放上次结果。
+	// failed_mismatch 重提交：仅补发失败回调并回放上次结果，不重新消费挑战。
 	if session.IsMismatchReplay() {
 		if session.CallbackHost != nil && *session.CallbackHost != "" {
 			savedPhotos := s.decryptPhotos(session.TenantID, session.MismatchPhotosEnc)
@@ -87,36 +84,94 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 		return sessionResponse(session, prev), nil
 	}
 
-	if err := s.Repos.Sessions.SetStatus(ctx, session.ID, "processing"); err != nil {
-		slog.Error("更新人脸会话为处理中状态失败", "err", err, "session_id", session.ID.String())
+	if apiErr := session.ValidateChallenge(challengeID, nonce, now); apiErr != nil {
+		return nil, apiErr
+	}
+	expectedFrames := session.ExpectedFrameCount()
+	if expectedFrames == 0 || len(frames) != expectedFrames {
+		return nil, domain.NewError("LIVENESS_ACTION_MISMATCH")
+	}
+	for _, frame := range frames {
+		if len(frame) == 0 {
+			return nil, domain.NewError("LIVENESS_ACTION_MISMATCH")
+		}
+	}
+	if len(frameContentTypes) != len(frames) {
+		frameContentTypes = make([]string, len(frames))
+		for i := range frameContentTypes {
+			frameContentTypes[i] = "image/jpeg"
+		}
+	}
+
+	consumed, consumeErr := s.Repos.Sessions.ConsumeChallenge(ctx, session.ID, challengeID, nonce, now)
+	if consumeErr != nil {
+		slog.Error("消费人脸活体挑战失败", "err", consumeErr, "session_id", session.ID.String())
 		return nil, domain.NewError("IDENTITY_UNAVAILABLE")
 	}
+	if !consumed {
+		fresh, freshErr := s.Repos.Sessions.FindByID(ctx, session.TenantID, session.ID)
+		if freshErr != nil {
+			if !errors.Is(freshErr, domain.ErrNotFound) {
+				slog.Error("回读会话挑战状态失败", "err", freshErr, "session_id", session.ID.String())
+			}
+			return nil, domain.NewError("FACE_EMBED_EXPIRED")
+		}
+		if apiErr := fresh.EnsureCapturable(now); apiErr != nil {
+			return nil, apiErr
+		}
+		if apiErr := fresh.ValidateChallenge(challengeID, nonce, now); apiErr != nil {
+			return nil, apiErr
+		}
+		return nil, domain.NewError("FACE_EMBED_BUSY")
+	}
+	session.Status = "processing"
+	session.ChallengeConsumedAt = &now
 
-	live, engineErr := s.Engine.AnalyzeLiveCapture(ctx, selfie, selfieContentType, metadata)
+	capturedPhotos := buildCapturedPhotos(frames, frameContentTypes, session.ChallengeActions,
+		session.ChallengeFramesPerAction, now)
+	selfie := frames[0]
+
+	_, _, passRatio := s.Config.LivenessSettings()
+	live, engineErr := s.Engine.AnalyzeLiveCapture(ctx, frames, session.ChallengeActions,
+		session.ChallengeFramesPerAction, passRatio)
 	if engineErr != nil {
 		slog.Error("活体采集分析失败", "err", engineErr, "session_id", session.ID.String())
-		s.resetSession(ctx, session.ID, "active")
-		return nil, domain.NewError("FACE_DEMO_UNAVAILABLE")
+		return nil, s.failCapture(ctx, session, "FACE_DEMO_UNAVAILABLE", 0, nil, capturedPhotos, now)
 	}
-	if !live.Success || len(live.FaceEmbedding) == 0 {
-		s.resetSession(ctx, session.ID, "active")
-		return nil, domain.NewError(live.ErrorCode)
+	if live == nil {
+		live = &domain.LiveCaptureOutcome{Success: false, ErrorCode: "FACE_DEMO_NO_FACE"}
 	}
 
-	livenessPassed := domain.LivenessPassed(live, s.Config.LivenessThreshold)
-	liveness := LivenessResult{Passed: livenessPassed, Score: domain.Round4(live.LivenessScore)}
-	capturedPhotos := buildCapturedPhotos(selfie, selfieContentType, metadata, now)
-
-	var faceMatch *FaceMatchResult
-	matched := livenessPassed
+	livenessPassed := false
 	var failureCode *string
+	liveScore := live.LivenessScore
+	if !live.Success || len(live.FaceEmbedding) == 0 {
+		code := live.ErrorCode
+		if code == "" {
+			code = "FACE_DEMO_NO_FACE"
+		}
+		failureCode = &code
+	} else {
+		livenessPassed = domain.LivenessPassed(live, s.Config.LivenessThreshold)
+		if !livenessPassed {
+			code := "FACE_DEMO_LIVENESS_FAILED"
+			if !live.ActionPassed {
+				code = "LIVENESS_ACTION_MISMATCH"
+			}
+			failureCode = &code
+		}
+	}
+	liveness := LivenessResult{Passed: livenessPassed, Score: domain.Round4(liveScore)}
+	matched := livenessPassed
+	var faceMatch *FaceMatchResult
 
 	// 人脸认证必须与已录入的证件人像比对：新档案直接读取独立保存的人脸向量，
-	// 旧档案没有向量时解密证件正面密文/认证参考照后实时抽取；取不到参考向量则本次认证失败，不能跳过比对。
+	// 旧档案没有向量时解密证件正面密文/认证参考照后实时抽取；旧档案首次人证比对
+	// 提取成功后回填独立字段。取不到参考向量时本次认证失败，不跳过比对。
 	var referenceEmbedding []float32
 	var legacyDocumentPortrait []byte
 	compareDocument := session.Mode == "authenticate"
-	if compareDocument || session.Mode == "verify" {
+	if (compareDocument || session.Mode == "verify") && live.Success && len(live.FaceEmbedding) > 0 {
 		embedding, embErr := s.Repos.Profiles.OpenFaceEmbedding(row)
 		if embErr == nil && len(embedding) > 0 {
 			referenceEmbedding = embedding
@@ -137,31 +192,30 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 			}
 			if refErr != nil {
 				slog.Error("提取档案证件人像人脸特征失败", "err", refErr, "profile_id", session.ProfileID.String())
-				s.resetSession(ctx, session.ID, "active")
-				return nil, domain.NewError("FACE_DEMO_UNAVAILABLE")
+				return nil, s.failCapture(ctx, session, "FACE_DEMO_UNAVAILABLE", liveScore, nil, capturedPhotos, now)
 			}
 		}
-	}
-	if compareDocument && len(legacyDocumentPortrait) > 0 && len(referenceEmbedding) > 0 {
-		if _, backfillErr := s.Repos.Profiles.BackfillFacePortrait(ctx, row, legacyDocumentPortrait, referenceEmbedding); backfillErr != nil {
-			slog.Warn("回填旧档案证件人像与向量失败", "err", backfillErr, "profile_id", session.ProfileID.String())
+		if compareDocument && len(legacyDocumentPortrait) > 0 && len(referenceEmbedding) > 0 {
+			if _, backfillErr := s.Repos.Profiles.BackfillFacePortrait(ctx, row, legacyDocumentPortrait, referenceEmbedding); backfillErr != nil {
+				slog.Warn("回填旧档案证件人像与向量失败", "err", backfillErr, "profile_id", session.ProfileID.String())
+			}
 		}
-	}
-	if referenceEmbedding != nil {
-		sim, dist := domain.CompareEmbeddings(referenceEmbedding, live.FaceEmbedding)
-		pairPassed, pairReason := domain.EvaluateFaceMatch(sim, dist, s.Config.SimilarityThreshold, s.Config.EuclideanDistanceThreshold)
-		faceMatch = &FaceMatchResult{
-			SimilarityScore: sim, Passed: pairPassed,
-			ThresholdUsed:         s.Config.SimilarityThreshold,
-			ComparisonMetric:      "euclidean_and_cosine",
-			EuclideanDistance:     dist,
-			DistanceThresholdUsed: s.Config.EuclideanDistanceThreshold,
-			FailureReason:         pairReason, // 空串在存储格式中省略（C# WhenWritingNull）。
-		}
-		if !pairPassed {
-			matched = false
-			code := domain.FaceMismatchCode(session.Mode)
-			failureCode = &code
+		if referenceEmbedding != nil && livenessPassed {
+			sim, dist := domain.CompareEmbeddings(referenceEmbedding, live.FaceEmbedding)
+			pairPassed, pairReason := domain.EvaluateFaceMatch(sim, dist, s.Config.SimilarityThreshold, s.Config.EuclideanDistanceThreshold)
+			faceMatch = &FaceMatchResult{
+				SimilarityScore: sim, Passed: pairPassed,
+				ThresholdUsed:         s.Config.SimilarityThreshold,
+				ComparisonMetric:      "euclidean_and_cosine",
+				EuclideanDistance:     dist,
+				DistanceThresholdUsed: s.Config.EuclideanDistanceThreshold,
+				FailureReason:         pairReason,
+			}
+			if !pairPassed {
+				matched = false
+				code := domain.FaceMismatchCode(session.Mode)
+				failureCode = &code
+			}
 		}
 	}
 
@@ -172,15 +226,15 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 			slog.Warn("复核会话档案版本失败", "err", freshErr, "session_id", session.ID.String())
 		}
 	} else if !session.MatchesProfileRevision(fresh) {
-		s.resetSession(ctx, session.ID, "active")
-		return nil, domain.NewError("IDENTITY_CHANGED")
+		slog.Warn("会话处理期间档案版本发生变化", "session_id", session.ID.String())
+		return nil, s.failCapture(ctx, session, "IDENTITY_CHANGED", liveScore, nil, capturedPhotos, now)
 	}
 
 	buildResult := func(matched bool, code *string) *CaptureOutcome {
 		result := &CaptureOutcome{
 			Matched: matched, ExpiresAt: formatO(session.ExpiresAt), Liveness: liveness,
 		}
-		if code != nil { // 空串在存储格式中省略（C# WhenWritingNull）。
+		if code != nil {
 			result.FailureCode = *code
 		}
 		if faceMatch != nil {
@@ -206,7 +260,7 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 		if session.CallbackHost != nil && *session.CallbackHost != "" {
 			s.deliverFailedWebhook(ctx, session, capturedPhotos, now)
 		}
-		s.recordHistory(ctx, session, false, *failureCode, live.LivenessScore, distanceOf(faceMatch), capturedPhotos, now)
+		s.recordHistory(ctx, session, false, *failureCode, liveScore, distanceOf(faceMatch), capturedPhotos, now)
 		return sessionResponse(session, mismatchResult), nil
 	}
 
@@ -226,7 +280,7 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 				slog.Error("更新回调失败会话结果失败", "err", err, "session_id", session.ID.String())
 				return nil, domain.NewError("IDENTITY_UNAVAILABLE")
 			}
-			s.recordHistory(ctx, session, false, "IDENTITY_CALLBACK_FAILED", live.LivenessScore,
+			s.recordHistory(ctx, session, false, "IDENTITY_CALLBACK_FAILED", liveScore,
 				distanceOf(faceMatch), capturedPhotos, now)
 			return sessionResponse(session, failedResult), nil
 		}
@@ -234,11 +288,11 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	}
 
 	if matched && session.Mode == "authenticate" {
-		snapshots := snapshotsFromMetadata(metadata)
+		snapshots := snapshotsFromFrames(frames, session.ChallengeActions,
+			session.ChallengeFramesPerAction, now)
 		if len(snapshots) != 3 {
 			slog.Warn("认证抓拍帧不完整", "count", len(snapshots), "session_id", session.ID.String())
-			s.resetSession(ctx, session.ID, "active")
-			return nil, domain.NewError("FACE_DEMO_UNAVAILABLE")
+			return nil, s.failCapture(ctx, session, "FACE_DEMO_UNAVAILABLE", liveScore, nil, capturedPhotos, now)
 		}
 		certified, certErr := s.Repos.Profiles.Certify(ctx, row, selfie,
 			[3]domain.SnapshotFrame{snapshots[0], snapshots[1], snapshots[2]})
@@ -246,10 +300,8 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 			certAPIErr := apiError(certErr, "IDENTITY_UNAVAILABLE")
 			slog.Error("写入认证人脸与抓拍失败", "code", certAPIErr.Code, "status", certAPIErr.Status,
 				"session_id", session.ID.String())
-			s.resetSession(ctx, session.ID, "active")
-			return nil, certAPIErr
+			return nil, s.failCapture(ctx, session, certAPIErr.Code, liveScore, nil, capturedPhotos, now)
 		}
-		// 认证会轮换档案 revision；同步到会话，结果查询不能再用旧版本判定冲突。
 		session.ProfileRevisionUUID = certified.Revision()
 	}
 
@@ -275,7 +327,7 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken string, selfie []by
 	if failureCode != nil {
 		codeForHistory = *failureCode
 	}
-	s.recordHistory(ctx, session, matched, codeForHistory, live.LivenessScore,
+	s.recordHistory(ctx, session, matched, codeForHistory, liveScore,
 		distanceOf(faceMatch), capturedPhotos, now)
 	return sessionResponse(session, finalResult), nil
 }
@@ -412,62 +464,115 @@ func (s *Service) completeEvent(ctx context.Context, event *domain.CallbackEvent
 	}
 }
 
-// buildCapturedPhotos 复刻 BuildCapturedPhotos：reference 自拍 + turn 三相帧。
-func buildCapturedPhotos(selfie []byte, contentType string, metadata *domain.LivenessMetadata, now time.Time) []domain.FacePhoto {
-	photos := []domain.FacePhoto{
-		{Type: "reference", MimeType: contentType, Timestamp: now.UnixMilli(), Base64: base64Std(selfie)},
+// failCapture 在挑战消费后发生不可恢复错误时结束会话并写入失败结果，避免会话卡在 processing。
+func (s *Service) failCapture(ctx context.Context, session *domain.EmbedSession, code string,
+	liveScore float64, faceDistance *float64, photos []domain.FacePhoto, now time.Time) *domain.APIError {
+	result := &CaptureOutcome{
+		Matched: false, ExpiresAt: formatO(session.ExpiresAt),
+		Liveness:    LivenessResult{Passed: false, Score: domain.Round4(liveScore)},
+		FailureCode: code,
 	}
-	if metadata == nil {
-		return photos
+	resultJSON := jsonString(mustJSON(result))
+	if err := s.Repos.Sessions.Update(ctx, session.ID, domain.SessionUpdate{
+		Status: "completed", ResultJSON: &resultJSON,
+	}); err != nil {
+		slog.Error("写入抓拍失败结果失败", "err", err, "session_id", session.ID.String())
 	}
-	for _, phase := range []string{"turn_start", "turn_peak", "turn_return"} {
-		for _, frame := range metadata.Frames {
-			if frame.Phase == phase || frame.Phase == strings.Replace(phase, "turn_", "turn1_", 1) {
-				if strings.TrimSpace(frame.FrameBase64) != "" {
-					photos = append(photos, domain.FacePhoto{
-						Type: phase, MimeType: "image/jpeg",
-						Timestamp: int64(frame.Timestamp), Base64: frame.FrameBase64,
-					})
-				}
-				break
-			}
+	s.recordHistory(ctx, session, false, code, liveScore, faceDistance, photos, now)
+	return domain.NewError(code)
+}
+
+// pickActionFrameIndices 从有序动作帧中选三张代表帧供回调与旧档案抓拍：
+// straight 首帧作为起点、首个非 straight 动作的中间帧作为峰值、末帧作为回正。
+func pickActionFrameIndices(actions []string, framesPerAction, total int) [3]int {
+	if total <= 0 {
+		return [3]int{}
+	}
+	peak := total / 2
+	for i := 1; i < len(actions) && framesPerAction > 0; i++ {
+		if !domain.ValidLivenessAction(actions[i]) {
+			continue
 		}
+		candidate := i*framesPerAction + framesPerAction/2
+		if candidate < total {
+			peak = candidate
+			break
+		}
+	}
+	start := 0
+	last := total - 1
+	if peak < start {
+		peak = start
+	}
+	if peak > last {
+		peak = last
+	}
+	return [3]int{start, peak, last}
+}
+
+// buildCapturedPhotos 从多步动作帧生成 reference 自拍与三张动作代表帧。
+func buildCapturedPhotos(frames [][]byte, contentTypes []string, actions []string,
+	framesPerAction int, now time.Time) []domain.FacePhoto {
+	if len(frames) == 0 {
+		return []domain.FacePhoto{}
+	}
+	mimeAt := func(index int) string {
+		if index >= 0 && index < len(contentTypes) && contentTypes[index] != "" {
+			return contentTypes[index]
+		}
+		return "image/jpeg"
+	}
+	photos := []domain.FacePhoto{
+		{Type: "reference", MimeType: mimeAt(0), Timestamp: now.UnixMilli(), Base64: base64Std(frames[0])},
+	}
+	actionAt := func(index int) string {
+		if framesPerAction <= 0 || len(actions) == 0 {
+			return ""
+		}
+		segment := index / framesPerAction
+		if segment >= len(actions) {
+			segment = len(actions) - 1
+		}
+		action := actions[segment]
+		if !domain.ValidLivenessAction(action) {
+			return ""
+		}
+		return action
+	}
+	selection := pickActionFrameIndices(actions, framesPerAction, len(frames))
+	for i, phase := range []string{"turn_start", "turn_peak", "turn_return"} {
+		index := selection[i]
+		photos = append(photos, domain.FacePhoto{
+			Type: phase, Action: actionAt(index), MimeType: mimeAt(index),
+			Timestamp: now.UnixMilli() - int64(len(frames)-1-index)*100,
+			Base64:    base64Std(frames[index]),
+		})
 	}
 	return photos
 }
 
-// snapshotsFromMetadata 取三相帧并规范化 base64；缺帧或格式非法时返回不足三帧。
-func snapshotsFromMetadata(metadata *domain.LivenessMetadata) []domain.SnapshotFrame {
-	if metadata == nil {
+// snapshotsFromFrames 生成旧档案认证路径需要的三张抓拍快照；新档案不持久化抓拍。
+func snapshotsFromFrames(frames [][]byte, actions []string,
+	framesPerAction int, now time.Time) []domain.SnapshotFrame {
+	if len(frames) == 0 {
 		return nil
 	}
-	frames := make([]domain.SnapshotFrame, 0, 3)
-	for _, phase := range []string{"turn_start", "turn_peak", "turn_return"} {
-		for _, frame := range metadata.Frames {
-			if frame.Phase != phase && frame.Phase != strings.Replace(phase, "turn_", "turn1_", 1) {
-				continue
-			}
-			raw := strings.TrimSpace(frame.FrameBase64)
-			if idx := strings.Index(raw, ";base64,"); idx >= 0 {
-				raw = raw[idx+len(";base64,"):]
-			}
-			image, err := base64.StdEncoding.DecodeString(raw)
-			if err != nil {
-				slog.Warn("抓拍帧 base64 解析失败", "err", err, "phase", frame.Phase)
-				break
-			}
-			if _, ok := domain.DetectStoredImageMime(image); !ok {
-				slog.Warn("抓拍帧图片格式非法", "phase", frame.Phase)
-				break
-			}
-			frames = append(frames, domain.SnapshotFrame{
-				Phase: phase, Timestamp: int64(frame.Timestamp),
-				ImageBase64: base64.StdEncoding.EncodeToString(image),
-			})
-			break
+	selection := pickActionFrameIndices(actions, framesPerAction, len(frames))
+	phases := []string{"turn_start", "turn_peak", "turn_return"}
+	snapshots := make([]domain.SnapshotFrame, 0, 3)
+	for i, phase := range phases {
+		index := selection[i]
+		data := frames[index]
+		if _, ok := domain.DetectStoredImageMime(data); !ok {
+			slog.Warn("抓拍帧图片格式非法", "phase", phase)
+			continue
 		}
+		snapshots = append(snapshots, domain.SnapshotFrame{
+			Phase: phase, Timestamp: now.UnixMilli() - int64(len(frames)-1-index)*100,
+			ImageBase64: base64Std(data),
+		})
 	}
-	return frames
+	return snapshots
 }
 
 func distanceOf(faceMatch *FaceMatchResult) *float64 {

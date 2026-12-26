@@ -298,9 +298,9 @@ paths:
   /api/v2/identities/session-info:
     post:
       tags: [Capture]
-      summary: 采集页查询会话与已有结果
+      summary: 采集页查询会话、活体挑战与已有结果
       operationId: sessionInfo
-      description: 使用 `X-Face-Embed-Token`（采集页 URL #token= 里的原始令牌）鉴权，返回会话信息与最近一次结果。
+      description: 使用 `X-Face-Embed-Token`（采集页 URL #token= 里的原始令牌）鉴权，返回会话信息与最近一次结果；会话为 active 且挑战未消费时同时返回服务端一次性多步活体挑战 `challenge`，采集页据此完成动作并回传有序帧。
       security:
         - EmbedToken: []
       responses:
@@ -317,14 +317,16 @@ paths:
   /api/v2/identities/capture:
     post:
       tags: [Capture]
-      summary: 提交活体帧并执行认证
+      summary: 提交多步活体帧并执行认证
       operationId: capture
       description: |
         使用 `X-Face-Embed-Token` 鉴权，multipart/form-data：
-        - 文件字段 `selfie`（JPEG/PNG，≤10MB）；
-        - 表单字段 `liveness_metadata`（JSON 字符串，必须为 head_turn 挑战帧格式）；
-        - 其他表单字段一律拒绝（IDENTITY_INVALID）。
-        服务端执行动作挑战复核、静默活体、人脸 1:1 比对、同步回调及档案认证，返回会话结果。
+        - 表单字段 `challenge_id`、`nonce`（来自 session-info 下发的 challenge）；
+        - 多文件字段 `frames`：按 `challenge.actions` 顺序排列的有序帧，数量等于 `challenge.frame_count`
+          （默认 3 个基础动作加回正共 5 段 × 每段 5 帧 = 25 帧，单帧 JPEG/PNG ≤10MB）；
+        - 其他表单/文件字段（含 `liveness_metadata`）一律拒绝（IDENTITY_INVALID）。
+        服务端校验 challenge 归属、时效与一次性消费后，执行多步动作复核、静默活体、人脸 1:1 比对、
+        同步回调及档案认证，返回会话结果。failed_mismatch 会话重提交可只发空 multipart 以补发失败回调。
       security:
         - EmbedToken: []
       requestBody:
@@ -333,20 +335,20 @@ paths:
           multipart/form-data:
             schema:
               type: object
-              required: [selfie, liveness_metadata]
+              required: [challenge_id, nonce, frames]
               properties:
-                selfie:
+                challenge_id:
                   type: string
-                  format: binary
-                  description: 最终抓拍自拍图（JPEG/PNG，≤10MB）
-                liveness_metadata:
+                  description: session-info 返回的 challenge.challenge_id
+                nonce:
                   type: string
-                  description: |
-                    JSON 字符串，字段：
-                    `challenge_type`（必须为 `head_turn`）、`challenge_direction`（`left`/`right`）、
-                    `frames`（5–12 帧，每帧 `{frame_base64,timestamp,phase}`，`phase` 取
-                    `turn1_start`/`turn1_peak`/`turn1_return`/`turn_start`/`turn_peak`/`turn_return`，
-                    `frame_base64` 长度 ≤200000）、`start_timestamp`、`end_timestamp`（≥start_timestamp）。
+                  description: session-info 返回的 challenge.nonce
+                frames:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                  description: 按 challenge.actions 顺序排列的连续帧，数量必须等于 challenge.frame_count（最多 25 帧）
       responses:
         '200':
           description: 抓拍处理结果（matched 等）
@@ -523,15 +525,15 @@ components:
       type: object
       description: |
         错误目录（code/status）：
-        400 IDENTITY_INVALID、LIVENESS_METADATA_INVALID、IDENTITY_DOCUMENT_BACK_REQUIRED、IDENTITY_CALLBACK_HOST_INVALID；
+        400 IDENTITY_INVALID、IDENTITY_DOCUMENT_BACK_REQUIRED、IDENTITY_CALLBACK_HOST_INVALID；
         401 AUTH_REQUIRED_API_KEY、FACE_EMBED_EXPIRED；403 IDENTITY_DOCUMENT_FIELDS_FORBIDDEN；
         404 IDENTITY_NOT_FOUND、IDENTITY_HISTORY_NOT_FOUND、IDENTITY_CALLBACK_NOT_FOUND、NOT_FOUND；
         409 IDENTITY_EXISTS、IDENTITY_DOCUMENT_ALREADY_RECORDED、IDENTITY_ALREADY_AUTHENTICATED、IDENTITY_NOT_AUTHENTICATED、
-        IDENTITY_VERIFICATION_INVALID、IDENTITY_SESSION_USED、FACE_EMBED_BUSY；
-        410 IDENTITY_VERIFICATION_EXPIRED；412 IDENTITY_CHANGED；
+        IDENTITY_VERIFICATION_INVALID、IDENTITY_SESSION_USED、FACE_EMBED_BUSY、LIVENESS_CHALLENGE_INVALID；
+        410 IDENTITY_VERIFICATION_EXPIRED、LIVENESS_CHALLENGE_EXPIRED；412 IDENTITY_CHANGED；
         422 IDENTITY_DOCUMENT_MISMATCH、IDENTITY_DOCUMENT_COUNTRY_MISMATCH、IDENTITY_DOCUMENT_TYPE_MISMATCH、IDENTITY_DOCUMENT_DUPLICATE_SIDES、IDENTITY_DOCUMENT_NO_FACE、IDENTITY_DOCUMENT_EXPIRED、
         IDENTITY_DOCUMENT_NUMBER_REQUIRED、IDENTITY_DOCUMENT_NUMBER_INVALID、IDENTITY_DOCUMENT_FIELDS_UNREADABLE、
-        IDENTITY_PASSPORT_INVALID、IDENTITY_PASSPORT_EXPIRED、FACE_DEMO_NO_FACE；
+        IDENTITY_PASSPORT_INVALID、IDENTITY_PASSPORT_EXPIRED、FACE_DEMO_NO_FACE、FACE_DEMO_LIVENESS_FAILED、LIVENESS_ACTION_MISMATCH；
         429 RATE_LIMIT_EXCEEDED；500 INTERNAL_ERROR；502 IDENTITY_CALLBACK_FAILED；
         503 IDENTITY_UNAVAILABLE、FACE_DEMO_UNAVAILABLE、IDENTITY_CALLBACK_UNAVAILABLE、IDENTITY_CALLBACK_NOT_CONFIGURED。
       required: [status, message, code, requestId]
@@ -754,9 +756,33 @@ components:
           $ref: '#/components/schemas/LivenessSummary'
         failure_code:
           type: string
-          description: 失败时返回，如 IDENTITY_CALLBACK_FAILED
+          description: 失败时返回，如 IDENTITY_CALLBACK_FAILED、IDENTITY_DOCUMENT_FACE_MISMATCH、LIVENESS_ACTION_MISMATCH、FACE_DEMO_LIVENESS_FAILED、FACE_DEMO_NO_FACE
         face_match:
           $ref: '#/components/schemas/FaceMatchResult'
+    LivenessChallenge:
+      type: object
+      required: [challenge_id, actions, frames_per_action, frame_count, nonce, expires_at]
+      properties:
+        challenge_id:
+          type: string
+          example: ch_0123456789abcdef0123456789abcdef
+        actions:
+          type: array
+          items:
+            type: string
+            enum: [straight, turn_left, turn_right, mouth_open]
+          description: 服务端生成的多步动作序列：首项固定 straight，其余从 turn_left/turn_right/mouth_open 随机取前 actions-1 个，每个选中动作后追加 straight 回正
+        frames_per_action:
+          type: integer
+          example: 5
+        frame_count:
+          type: integer
+          example: 25
+        nonce:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
     SessionResponse:
       type: object
       required: [embed_session_id, parent_origin, expires_at, profile_id, user_id, mode, result]
@@ -778,6 +804,8 @@ components:
         mode:
           type: string
           enum: [authenticate, verify]
+        challenge:
+          $ref: '#/components/schemas/LivenessChallenge'
         result:
           type: object
           nullable: true

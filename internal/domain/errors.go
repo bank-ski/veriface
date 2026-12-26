@@ -11,7 +11,6 @@ var ErrorCatalog = map[string]struct {
 	Message string
 }{
 	"IDENTITY_INVALID":                    {400, "请提供有效的业务用户 ID 及所需图片或会话字段。"},
-	"LIVENESS_METADATA_INVALID":           {400, "liveness_metadata 无效：应为包含 frames 数组的 head_turn 挑战格式。"},
 	"IDENTITY_DOCUMENT_BACK_REQUIRED":     {400, "请上传身份证的正面和反面图片。"},
 	"IDENTITY_CALLBACK_HOST_INVALID":      {400, "回调主机格式或协议无效，或解析到了不允许的地址。请只填写协议、域名和端口。"},
 	"AUTH_REQUIRED_API_KEY":               {401, "缺少 API Key，请携带 X-API-Key 请求头。"},
@@ -27,7 +26,9 @@ var ErrorCatalog = map[string]struct {
 	"IDENTITY_NOT_AUTHENTICATED":          {409, "请先完成该用户的人脸录入。"},
 	"IDENTITY_VERIFICATION_INVALID":       {409, "核验票据无效或与本次提交不一致，请重新提交。"},
 	"IDENTITY_VERIFICATION_EXPIRED":       {410, "核验票据已过期，请重新提交。"},
+	"LIVENESS_CHALLENGE_EXPIRED":          {410, "人脸活体挑战已过期，请重新创建会话。"},
 	"IDENTITY_SESSION_USED":               {409, "此会话已完成，如需再次验证请创建新会话。"},
+	"LIVENESS_CHALLENGE_INVALID":          {409, "人脸活体挑战无效或已使用，请重新创建会话。"},
 	"FACE_EMBED_BUSY":                     {409, "正在处理一次人脸采集，请等待完成。"},
 	"IDENTITY_CHANGED":                    {412, "处理期间身份档案发生变化，请重新创建会话。"},
 	"IDENTITY_DOCUMENT_MISMATCH":          {422, "证件两面或机读信息不一致，请上传同一张身份证的两面。"},
@@ -42,6 +43,8 @@ var ErrorCatalog = map[string]struct {
 	"IDENTITY_PASSPORT_INVALID":           {422, "请上传完整清晰的护照资料页，确保机读码有效且能识别人像。"},
 	"IDENTITY_PASSPORT_EXPIRED":           {422, "护照已过期，请上传有效护照。"},
 	"FACE_DEMO_NO_FACE":                   {422, "未提取到可用人脸，请正对摄像头、保持光线充足后重试。"},
+	"FACE_DEMO_LIVENESS_FAILED":           {422, "人脸活体检测未通过，请按要求完成动作后重试。"},
+	"LIVENESS_ACTION_MISMATCH":            {422, "未按要求完成人脸动作，请重新认证。"},
 	"RATE_LIMIT_EXCEEDED":                 {429, "请求过于频繁，请稍后重试。"},
 	"INTERNAL_ERROR":                      {500, "服务内部错误。"},
 	"IDENTITY_CALLBACK_FAILED":            {502, "回调确认失败，本次人脸认证未通过。"},

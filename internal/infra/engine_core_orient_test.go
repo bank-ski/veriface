@@ -51,19 +51,28 @@ func captureOCRSizes(t *testing.T) (*httptest.Server, *[]image.Point) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
 			Messages []struct {
-				Content []struct {
-					Type     string `json:"type"`
-					ImageURL struct {
-						URL string `json:"url"`
-					} `json:"image_url"`
-				} `json:"content"`
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
 			} `json:"messages"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Errorf("解析 OCR 请求失败: %v", err)
 		}
 		for _, msg := range payload.Messages {
-			for _, part := range msg.Content {
+			if msg.Role == "system" {
+				continue
+			}
+			var parts []struct {
+				Type     string `json:"type"`
+				ImageURL struct {
+					URL string `json:"url"`
+				} `json:"image_url"`
+			}
+			if err := json.Unmarshal(msg.Content, &parts); err != nil {
+				t.Errorf("解析用户消息失败: %v", err)
+				continue
+			}
+			for _, part := range parts {
 				if part.Type != "image_url" {
 					continue
 				}

@@ -73,6 +73,16 @@ type CaptureOutcome struct {
 	FaceMatch   *FaceMatchResult `json:"face_match,omitempty"`
 }
 
+// LivenessChallengeResult 是服务端下发的一次性多步活体动作挑战。
+type LivenessChallengeResult struct {
+	ChallengeID     string
+	Actions         []string
+	FramesPerAction int
+	FrameCount      int
+	Nonce           string
+	ExpiresAt       string
+}
+
 // SessionResponse 是会话查询与抓拍的结果。
 type SessionResponse struct {
 	EmbedSessionID string
@@ -81,6 +91,7 @@ type SessionResponse struct {
 	ProfileID      string
 	UserID         string
 	Mode           string
+	Challenge      *LivenessChallengeResult
 	Result         *CaptureOutcome
 }
 
@@ -114,9 +125,20 @@ func profileResult(row *domain.IdentityProfile, fields *domain.DocumentFields, r
 
 // sessionResponse 由会话实体与结果构造会话响应。
 func sessionResponse(session *domain.EmbedSession, result *CaptureOutcome) *SessionResponse {
-	return &SessionResponse{
+	response := &SessionResponse{
 		EmbedSessionID: session.ID.String(), ParentOrigin: session.ParentOrigin,
 		ExpiresAt: formatO(session.ExpiresAt), ProfileID: session.ProfileID.String(),
 		UserID: session.UserID, Mode: session.Mode, Result: result,
 	}
+	if session.ChallengeID != "" && session.ChallengeConsumedAt == nil &&
+		len(session.ChallengeActions) > 0 && session.ChallengeExpiresAt != nil {
+		actions := append([]string(nil), session.ChallengeActions...)
+		response.Challenge = &LivenessChallengeResult{
+			ChallengeID: session.ChallengeID, Actions: actions,
+			FramesPerAction: session.ChallengeFramesPerAction,
+			FrameCount:      session.ChallengeFrameCount, Nonce: session.ChallengeNonce,
+			ExpiresAt: formatO(*session.ChallengeExpiresAt),
+		}
+	}
+	return response
 }
