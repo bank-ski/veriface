@@ -74,8 +74,7 @@ COPY --chown=app:app models/ppocr/doc_ori.onnx \
 ENV ORT_LIB_PATH=/opt/onnxruntime \
     FACE_MODEL_DIR=/app/models/face \
     OCR_MODEL_DIR=/app/models/ppocr \
-    PORT=3001 \
-    OCR_BASE_URL=http://ocr:18499/v1
+    PORT=3001
 
 EXPOSE 3001
 USER app
