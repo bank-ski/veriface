@@ -34,7 +34,9 @@
 
 本地 ONNX 还需要 ONNX Runtime 1.32.0 原生库：从 [microsoft/onnxruntime v1.32.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0) 下载对应平台包（macOS arm64 为 `onnxruntime-osx-arm64-1.32.0.tgz`），把 `lib/libonnxruntime*.dylib` 放到 `~/Library/Application Support/onnxruntime/`，或通过 `ORT_LIB_PATH` 指向库文件所在目录。
 
-## 1. 本地 OCR 服务（llama.cpp / MiniCPM）
+## 1. 本地 OCR 服务（llama.cpp / MiniCPM，可选）
+
+> 本地开发默认不再启动 `llama-server`：`OCR_PROVIDER` 默认使用远端大模型 `openrouter`。仅在设置 `OCR_PROVIDER=local` 或使用 `face-server` 的 `/ocr` 时再启动本节服务。
 
 ```bash
 # 下载权重（不入库）
@@ -123,9 +125,10 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 - 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/kie` + `internal/core/ocr/direction`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；另接受巴西证件类型别名（历史版本值：`br_rg_2018`、`br_rg_legacy[_UF]`、`br_cnh_2025`、`br_cnh_legacy*`、`br_cin_2022`），别名归并到基础类型后用于识别、校验与归档。
 
 ```bash
-cp deploy/udpay.env.example deploy/udpay.env   # 填写 DATABASE_URL 与密钥
-./scripts/start_server.sh                      # OCR 后端（18499，大模型版）
+cp deploy/udpay.env.example deploy/udpay.env   # 填写 DATABASE_URL 与密钥（默认 openrouter，须配置 OCR_API_KEY）
 ./scripts/start_udpay.sh                       # 适配层（默认 127.0.0.1:8095）
+# 可选：仅 OCR_PROVIDER=local 时先启动本地 OCR 服务
+./scripts/start_server.sh                      # 本地 OCR 后端（18499，大模型版）
 ```
 
 测试：

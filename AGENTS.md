@@ -49,9 +49,9 @@ CGO_ENABLED=0 go build ./...
 CGO_ENABLED=0 go test ./internal/core/llm/... ./internal/core/ocr/... ./internal/domain ./internal/infra ./internal/app ./internal/api ./internal/bootstrap
 gofmt -w cmd internal
 
-./scripts/start_server.sh     # 18499（llama.cpp 大模型版）
+./scripts/start_server.sh     # 18499（可选，仅 OCR_PROVIDER=local / face-server OCR）
 ./scripts/start_face.sh       # 8092
-./scripts/start_udpay.sh      # 8095
+./scripts/start_udpay.sh      # 8095（默认 OCR 走远端 openrouter）
 ```
 
 集成测试需要独立 Postgres：
