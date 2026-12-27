@@ -219,7 +219,7 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     A["业务后端（X-API-Key）"] --> B{"操作"}
-    B -->|POST /face/unlink| D["清空人脸字段 + 轮换 lifecycle_revision → 204"]
+    B -->|POST /face/unlink| D["清空人脸字段 + 轮换 lifecycle_revision（本来无人脸绑定时不轮换）→ 204"]
     B -->|POST /profile/delete| E{"是否带 If-Match?"}
     E -->|否| F["无条件幂等删除档案 + 清理 operations → 204"]
     E -->|是| G["校验引号 UUID 及可选 X-Identity-Profile-Revision"]

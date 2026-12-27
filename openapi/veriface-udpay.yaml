@@ -229,7 +229,7 @@ paths:
       tags: [Documents]
       summary: 解绑人脸
       operationId: unlinkFace
-      description: 清空该用户档案的人脸密文与抓拍密文、清空 authenticated_at 并轮换生命周期版本；保留证件绑定。
+      description: 清空该用户档案的人脸密文与抓拍密文、清空 authenticated_at 并轮换生命周期版本；保留证件绑定。本来无人脸绑定时直接返回 204，不轮换生命周期版本。
       security:
         - ApiKeyAuth: []
       requestBody:

@@ -733,6 +733,15 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 	if err != nil || unlinked.Status() != "document_saved" || unlinked.FaceBound() {
 		t.Fatalf("after face unlink: %+v %v", unlinked, err)
 	}
+	// 本来无人脸绑定时再次解绑成功且不轮换档案版本，避免无谓让进行中的会话失效。
+	status, _ = g.do(t, http.MethodPost, "/api/v2/identities/face/unlink", map[string]any{"user_id": userID}, nil)
+	if status != 204 {
+		t.Fatalf("face unlink without bound face: %d", status)
+	}
+	unlinkedAgain, err := g.server.Service.Repos.Profiles.Find(t.Context(), tenantID, userID)
+	if err != nil || unlinkedAgain.Revision() != unlinked.Revision() {
+		t.Fatalf("face unlink without bound face changed revision: %+v %v", unlinkedAgain, err)
+	}
 	// If-Match 与档案不匹配 → 412。
 	status, _ = g.do(t, http.MethodPost, "/api/v2/identities/profile/delete",
 		map[string]any{"user_id": userID}, map[string]string{"If-Match": `"` + uuid.NewString() + `"`})

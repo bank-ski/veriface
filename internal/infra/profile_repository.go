@@ -298,10 +298,10 @@ func (r *ProfileRepository) UnlinkDocument(ctx context.Context, developerID uuid
 	return nil
 }
 
-// UnlinkFace 清空人脸绑定并轮换版本（保留证件绑定）。
+// UnlinkFace 清空人脸绑定并轮换版本（保留证件绑定）；本来无人脸绑定时不轮换版本。
 func (r *ProfileRepository) UnlinkFace(ctx context.Context, developerID uuid.UUID, userID string) error {
 	result := r.db.WithContext(ctx).Model(&IdentityProfileRow{}).
-		Where("developer_id = ? AND external_user_id = ?", developerID, userID).
+		Where("developer_id = ? AND external_user_id = ? AND (certified_face_ciphertext IS NOT NULL OR authenticated_at IS NOT NULL)", developerID, userID).
 		Updates(map[string]any{
 			"certified_face_ciphertext": nil, "certified_snapshots_ciphertext": nil,
 			"authenticated_at": nil, "lifecycle_revision": uuid.NewString(),
@@ -310,8 +310,18 @@ func (r *ProfileRepository) UnlinkFace(ctx context.Context, developerID uuid.UUI
 		slog.Error("解除人脸绑定失败", "err", result.Error, "user_id", userID)
 		return domain.NewError("IDENTITY_UNAVAILABLE")
 	}
-	if result.RowsAffected == 0 {
+	if result.RowsAffected > 0 {
+		return nil
+	}
+	var existing struct{ ID uuid.UUID }
+	err := r.db.WithContext(ctx).Model(&IdentityProfileRow{}).Select("id").
+		Where("developer_id = ? AND external_user_id = ?", developerID, userID).Take(&existing).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.NewError("IDENTITY_NOT_FOUND")
+	}
+	if err != nil {
+		slog.Error("查询待解除人脸档案失败", "err", err, "user_id", userID)
+		return domain.NewError("IDENTITY_UNAVAILABLE")
 	}
 	return nil
 }
