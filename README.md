@@ -79,11 +79,12 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 
 | `OCR_PROVIDER` | 默认地址 / 模型 | 结构化输出 | 提示词模板 |
 | --- | --- | --- | --- |
-| `local`（默认） | `http://127.0.0.1:18499/v1` / `minicpm-ocr` | `json_schema` | `minicpm` |
+| `local` | `http://127.0.0.1:18499/v1` / `minicpm-ocr` | `json_schema` | `minicpm` |
 | `deepseek` | `https://api.deepseek.com/v1` / `deepseek-flash` | `json_object`，关闭思考 | `cloud` |
-| `openrouter` | `https://openrouter.ai/api/v1` / `qwen/qwen3.7-flash` | `json_object`，关闭思考 | `cloud` |
+| `openrouter`（默认） | `https://openrouter.ai/api/v1` / `qwen/qwen3.7-flash` | `json_object`，关闭思考 | `cloud` |
 
-- `OCR_BASE_URL`、`OCR_MODEL`、`OCR_TIMEOUT_SECONDS` 覆盖供应商默认值；`deepseek`、`openrouter` 必须配置 `OCR_API_KEY`；未内置的 `OCR_PROVIDER` 启动失败；
+- `OCR_PROVIDER` 未配置时默认使用远端大模型 `openrouter`，必须配置 `OCR_API_KEY`；使用本地模型服务时显式设置 `OCR_PROVIDER=local`；
+- `OCR_BASE_URL`、`OCR_MODEL`、`OCR_TIMEOUT_SECONDS` 覆盖供应商默认值；未内置的 `OCR_PROVIDER` 启动失败；
 - `face-server` 固定使用 `local` 供应商；
 - `deepseek`、`openrouter` 会把证件图片发送给第三方模型服务，使用前须经合规评估。
 

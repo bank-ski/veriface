@@ -13,7 +13,7 @@
 | --- | --- |
 | 调用方 | 浏览器工作台（`web/index.html`）、`face-server`、`udpay CoreEngine` |
 | 核心库 | `internal/core/llm`：`ChatModel` 端口与图片预处理；`internal/core/llm/openai`：OpenAI 兼容客户端与内置供应商；`internal/core/ocr/kie`：提示词模板、证件类型别名与字段预设、JSON 解析、CPF/RG 校验；`internal/core/ocr/direction`：方向归一；`internal/core/ocr/fraud`：双图同源检测核心库（主链路未接入） |
-| 模型服务 | 按 `OCR_PROVIDER` 选择：`local` 为 `llama-server`（`:18499`，加载 `MiniCPM-OCR-1_0-Q4_K_M.gguf` + `mmproj-model-f16-4x.gguf`）；`deepseek`、`openrouter` 为云端 OpenAI 兼容服务 |
+| 模型服务 | 按 `OCR_PROVIDER` 选择，未配置时默认远端 `openrouter`：`local` 为 `llama-server`（`:18499`，加载 `MiniCPM-OCR-1_0-Q4_K_M.gguf` + `mmproj-model-f16-4x.gguf`）；`deepseek`、`openrouter` 为云端 OpenAI 兼容服务 |
 
 前置：`local` 供应商要求 `llama-server` 健康（`GET /health` 返回 200）且已加载主权重与 `mmproj`；云端供应商要求已配置 `OCR_API_KEY`。
 
@@ -23,9 +23,9 @@
 
 | `OCR_PROVIDER` | 默认地址 / 模型 | 结构化输出 | 提示词模板 |
 | --- | --- | --- | --- |
-| `local`（默认） | `http://127.0.0.1:18499/v1` / `minicpm-ocr` | `json_schema`：`response_format=json_schema` 约束键集 | `minicpm` |
+| `local` | `http://127.0.0.1:18499/v1` / `minicpm-ocr` | `json_schema`：`response_format=json_schema` 约束键集 | `minicpm` |
 | `deepseek` | `https://api.deepseek.com/v1` / `deepseek-flash` | `json_object`：只要求合法 JSON 对象，键集由提示词约束；请求体带 `thinking.type=disabled` | `cloud` |
-| `openrouter` | `https://openrouter.ai/api/v1` / `qwen/qwen3.7-flash` | `json_object`；请求体带 `reasoning.effort=none` | `cloud` |
+| `openrouter`（默认） | `https://openrouter.ai/api/v1` / `qwen/qwen3.7-flash` | `json_object`；请求体带 `reasoning.effort=none` | `cloud` |
 
 `OCR_BASE_URL`、`OCR_MODEL`、`OCR_TIMEOUT_SECONDS` 覆盖供应商默认值；`face-server` 固定使用 `local` 供应商。
 
@@ -112,7 +112,7 @@ sequenceDiagram
     F-->>C: {mode, prompt, text, fields?, cpf_valid?, model, elapsed_ms, truncated?, rotation_degrees?}
 ```
 
-### udpay Service + CoreEngine（默认 multi + local）
+### udpay Service + CoreEngine（默认 multi + openrouter）
 
 ```mermaid
 sequenceDiagram

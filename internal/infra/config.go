@@ -26,7 +26,7 @@ type Config struct {
 
 	FaceModelDir string // FACE_MODEL_DIR，默认 models/face
 	OCRModelDir  string // OCR_MODEL_DIR，默认 models/ppocr（doc_ori.onnx 方向分类）
-	// OCRProvider 选择模型服务供应商（OCR_PROVIDER），空值按 local；供应商是否内置由启动校验确认。
+	// OCRProvider 选择模型服务供应商（OCR_PROVIDER），空值按默认远端供应商 openrouter；供应商是否内置由启动校验确认。
 	OCRProvider string
 	// OCRBaseURL / OCRModel / OCRTimeout 覆盖供应商默认值（OCR_BASE_URL / OCR_MODEL /
 	// OCR_TIMEOUT_SECONDS），空值或 0 沿用供应商默认值。
@@ -125,7 +125,7 @@ func LoadConfig() Config {
 		EncryptionKeyPrevious: os.Getenv("ENCRYPTION_KEY_PREVIOUS"),
 		FaceModelDir:          envStr("FACE_MODEL_DIR", "models/face"),
 		OCRModelDir:           envStr("OCR_MODEL_DIR", "models/ppocr"),
-		OCRProvider:           strings.ToLower(strings.TrimSpace(envStr("OCR_PROVIDER", "local"))),
+		OCRProvider:           strings.ToLower(strings.TrimSpace(envStr("OCR_PROVIDER", "openrouter"))),
 		OCRBaseURL:            strings.TrimSpace(os.Getenv("OCR_BASE_URL")),
 		OCRModel:              strings.TrimSpace(os.Getenv("OCR_MODEL")),
 		OCRTimeout:            time.Duration(envInt("OCR_TIMEOUT_SECONDS", 0)) * time.Second,
