@@ -3,6 +3,7 @@
 -- 列约定：face_portrait_base64 单独保存证件提取的人脸照片（简单 base64），
 -- face_embedding 单独保存人脸向量（明文 JSON 数组）；
 -- passport_ciphertext、passport_fields_ciphertext 仅旧档案保留。
+-- 兼容方式：字段只增不减，旧列 face_embedding_ciphertext 若存在则保留不删除，便于回滚旧版本。
 -- 幂等：可重复执行。
 
 BEGIN;
@@ -22,8 +23,6 @@ ALTER TABLE public.identity_profiles
 -- （passport_ciphertext + passport_fields_ciphertext）两种形态。
 ALTER TABLE public.identity_profiles
   DROP CONSTRAINT IF EXISTS identity_profiles_document_binding_check;
-ALTER TABLE public.identity_profiles
-  DROP COLUMN IF EXISTS face_embedding_ciphertext;
 ALTER TABLE public.identity_profiles
   ADD CONSTRAINT identity_profiles_document_binding_check CHECK (
     (passport_digest IS NULL AND passport_ciphertext IS NULL AND passport_fields_ciphertext IS NULL
