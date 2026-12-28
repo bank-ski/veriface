@@ -57,6 +57,7 @@ flowchart TD
 - 支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；`passport` 与 `br_cnh` 允许仅传正面，其余类型缺背面返回 `400 IDENTITY_DOCUMENT_BACK_REQUIRED`；
 - 国家与证件类型：`issuing_country` 与 `document_type` 随请求进入 `CoreEngine.ExtractDocument`，模型抽取字段时一并判断；不符返回 `422 IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`。未传 `issuing_country` 时护照/外国身份证只校验证件类型，巴西证件按巴西校验；带票据建档复用 verify 已校验的结果，并校验签发国与票据一致；
 - 清晰人像：`face.Engine.ExtractPortrait` 以 YuNet 检测置信度阈值、五点关键点有效、人脸区域非空与 SFace 向量有效判定清晰人像；无法提取时返回 `422 IDENTITY_DOCUMENT_NO_FACE`（护照返回 `IDENTITY_PASSPORT_INVALID`）；提取结果包含 512×512 JPEG 人像裁剪图与 128 维向量；
+- 年龄校验：建档与核验要求识别出可解析的 `birth_date` 且申请人已满 18 周岁；缺失或无法解析返回 `422 IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE`，未满 18 周岁返回 `422 IDENTITY_DOCUMENT_UNDERAGE`，预识别不校验年龄；
 - 号码规则：`passport` 与 `national_id` 允许未识别到证件号（跳过查重，指纹写 `NULL`）；其余类型缺失/非法返回 `422 IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID`；
 - 姓名规则：仅在携带 `X-Identity-Include-Document-Fields` 时强校验姓名非空（缺失返回 `422 IDENTITY_DOCUMENT_FIELDS_UNREADABLE`）；
 - 并发首建：事务内再次检查 `operation_id` 快照，发生唯一冲突时回读已提交快照或返回 `409 IDENTITY_EXISTS`。
@@ -90,14 +91,14 @@ flowchart TD
 flowchart TD
     A["POST /documents/verify<br/>X-API-Key + user_id + document_type + issuing_country + front(/back)"] --> B["参数/正反面/字节相同校验"]
     B --> C["CoreEngine.ExtractDocument（OCR + 国家/类型校验 + 清晰人像提取与向量）"]
-    C --> D["校验国家与证件类型 + 清晰人像 + 姓名 + 有效期 + 号码"]
+    C --> D["校验国家与证件类型 + 清晰人像 + 姓名 + 有效期 + 年龄 + 号码"]
     D -->|失败| E["422 打回"]
     D -->|通过| F["检查指纹重复 + 用户是否已绑定"]
     F -->|冲突| G["409 打回"]
     F -->|通过| H["加密保存字段、人像裁剪图与人脸向量至 identity_verifications（TTL 10m）"]
     H --> I["200 返回 verification_id + expires_at + 识别字段"]
     I --> J["POST /documents（带 X-Identity-Verification-ID）"]
-    J --> K["校验租户 / user_id / document_type / 签发国 / 正反面 SHA-256 / 有效期"]
+    J --> K["校验租户 / user_id / document_type / 签发国 / 正反面 SHA-256 / 有效期 / 出生日期与年龄"]
     K -->|不匹配| L["409 IDENTITY_VERIFICATION_INVALID"]
     K -->|过期| M["410 IDENTITY_VERIFICATION_EXPIRED"]
     K -->|通过| N["免推理复用结果，事务内重做查重并建档后删除票据"]
@@ -233,6 +234,7 @@ flowchart LR
 | 证件无人像 / 护照无效 | `IDENTITY_DOCUMENT_NO_FACE` / `IDENTITY_PASSPORT_INVALID` | 422 |
 | 活体动作未按要求完成 / 静默活体失败 | `LIVENESS_ACTION_MISMATCH` / `FACE_DEMO_LIVENESS_FAILED` | 422 |
 | 证件 / 护照已过期 | `IDENTITY_DOCUMENT_EXPIRED` / `IDENTITY_PASSPORT_EXPIRED` | 422 |
+| 出生日期不可读 / 未满 18 周岁 | `IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE` / `IDENTITY_DOCUMENT_UNDERAGE` | 422 |
 | 号码缺失 / 非法 / 字段不可读 | `IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID` / `IDENTITY_DOCUMENT_FIELDS_UNREADABLE` | 422 |
 | 活体帧无人脸 | `FACE_DEMO_NO_FACE` | 422 |
 | 触发限流 | `RATE_LIMIT_EXCEEDED` | 429 |

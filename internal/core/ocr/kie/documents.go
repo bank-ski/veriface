@@ -51,12 +51,12 @@ var PresetFields = map[string][]string{
 // documentPresets 是各业务证件类型的 KIE 字段集，作为 face-server 与
 // udpay CoreEngine 的唯一来源；适配器只做字段取值映射，不各自维护提示词。
 var documentPresets = map[string][]string{
-	"passport":       {"full_name", "passport_number", "expiry_date"},
+	"passport":       {"full_name", "passport_number", "birth_date", "expiry_date"},
 	"br_cin":         PresetFields["br_cin"],
 	"br_rg":          PresetFields["br_rg"],
 	"br_cnh":         PresetFields["br_cnh"],
-	"national_id":    {"name", "document_number", "expiry_date"},
-	"cn_resident_id": {"name", "document_number", "expiry_date"},
+	"national_id":    {"name", "document_number", "birth_date", "expiry_date"},
+	"cn_resident_id": {"name", "document_number", "birth_date", "expiry_date"},
 }
 
 // DocumentPreset 返回证件类型或历史版本别名的 KIE 字段副本。

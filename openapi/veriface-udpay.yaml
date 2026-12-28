@@ -166,7 +166,7 @@ paths:
       summary: 证件只读核验并签发短期票据
       operationId: verifyDocument
       description: |
-        完成建档同等的证件判定（识别、国家与证件类型、清晰人像、姓名、有效期、号码、查重、用户绑定），不写档案；
+        完成建档同等的证件判定（识别、国家与证件类型、清晰人像、姓名、有效期、出生日期与 18 周岁最低年龄、号码、查重、用户绑定），不写档案；
         通过后签发 10 分钟有效的 `verification_id`（加密保存字段、人像裁剪图与人脸向量），供 `/documents` 建档复用；
         证件不符合 `document_type` 与 `issuing_country` 时返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` /
         `IDENTITY_DOCUMENT_TYPE_MISMATCH`。
@@ -513,7 +513,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     Unprocessable:
-      description: 证件内容校验失败（国家/证件类型不符、过期、无清晰人像、不可读、重复面、字段不一致等）
+      description: 证件内容校验失败（国家/证件类型不符、过期、未满 18 周岁、出生日期不可读、无清晰人像、不可读、重复面、字段不一致等）
       content:
         application/json:
           schema:
@@ -554,6 +554,7 @@ components:
         IDENTITY_VERIFICATION_INVALID、IDENTITY_SESSION_USED、FACE_EMBED_BUSY、LIVENESS_CHALLENGE_INVALID；
         410 IDENTITY_VERIFICATION_EXPIRED、LIVENESS_CHALLENGE_EXPIRED；412 IDENTITY_CHANGED；
         422 IDENTITY_DOCUMENT_MISMATCH、IDENTITY_DOCUMENT_COUNTRY_MISMATCH、IDENTITY_DOCUMENT_TYPE_MISMATCH、IDENTITY_DOCUMENT_DUPLICATE_SIDES、IDENTITY_DOCUMENT_NO_FACE、IDENTITY_DOCUMENT_EXPIRED、
+        IDENTITY_DOCUMENT_UNDERAGE、IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE、
         IDENTITY_DOCUMENT_NUMBER_REQUIRED、IDENTITY_DOCUMENT_NUMBER_INVALID、IDENTITY_DOCUMENT_FIELDS_UNREADABLE、
         IDENTITY_PASSPORT_INVALID、IDENTITY_PASSPORT_EXPIRED、FACE_DEMO_NO_FACE、FACE_DEMO_LIVENESS_FAILED、LIVENESS_ACTION_MISMATCH；
         429 RATE_LIMIT_EXCEEDED；500 INTERNAL_ERROR；502 IDENTITY_CALLBACK_FAILED；

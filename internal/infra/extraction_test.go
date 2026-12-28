@@ -13,10 +13,10 @@ func TestParseExtraction(t *testing.T) {
 		t.Fatalf("截断应判为不可读: %+v", truncated)
 	}
 
-	read := parseExtraction(`{"name":"MARIA SOUZA","cpf":"529.982.247-25","valid_until":"20/06/2035"}`,
+	read := parseExtraction(`{"name":"MARIA SOUZA","cpf":"529.982.247-25","birth_date":"01/01/1990","valid_until":"20/06/2035"}`,
 		false, "br_cin")
 	if read.fullName != "MARIA SOUZA" || read.docNumber != "52998224725" ||
-		read.cpf != "52998224725" || read.isExpired {
+		read.cpf != "52998224725" || read.birthDate != "01/01/1990" || read.isExpired {
 		t.Fatalf("unexpected extraction: %+v", read)
 	}
 
@@ -32,10 +32,11 @@ func TestParseExtraction(t *testing.T) {
 		t.Fatalf("无效 CPF 不应回传: %+v", bad)
 	}
 
-	// 护照按预设字段：full_name/passport_number/expiry_date。
-	passport := parseExtraction(`{"full_name":"ANNA MARIA","passport_number":"L898902C3","expiry_date":"2012-04-15"}`,
+	// 护照按预设字段：full_name/passport_number/birth_date/expiry_date。
+	passport := parseExtraction(`{"full_name":"ANNA MARIA","passport_number":"L898902C3","birth_date":"1990-01-01","expiry_date":"2012-04-15"}`,
 		false, "passport")
-	if passport.fullName != "ANNA MARIA" || passport.docNumber != "L898902C3" || !passport.isExpired {
+	if passport.fullName != "ANNA MARIA" || passport.docNumber != "L898902C3" ||
+		passport.birthDate != "1990-01-01" || !passport.isExpired {
 		t.Fatalf("unexpected passport extraction: %+v", passport)
 	}
 

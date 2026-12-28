@@ -201,7 +201,7 @@ func TestVerifyDocumentChecksCountryMismatchAndPortrait(t *testing.T) {
 
 	// 字段可读但缺少清晰人像/向量：在人像校验处阻断，不写票据。
 	engine := &countingEngine{extracted: &domain.DocumentExtractionOutcome{
-		Success: true, FullName: "ANA", DocumentNumber: "52998224725", CPF: "52998224725",
+		Success: true, FullName: "ANA", DocumentNumber: "52998224725", CPF: "52998224725", BirthDate: "01/01/1990",
 	}}
 	service := &Service{Engine: engine}
 	if _, apiErr := service.VerifyDocument(context.Background(), &domain.AuthenticatedCaller{}, "user-1",
@@ -209,7 +209,7 @@ func TestVerifyDocumentChecksCountryMismatchAndPortrait(t *testing.T) {
 		t.Fatalf("缺清晰人像应返回 NO_FACE: %v", apiErr)
 	}
 	engine.extracted = &domain.DocumentExtractionOutcome{
-		Success: true, FullName: "ANA", DocumentNumber: "AB123456",
+		Success: true, FullName: "ANA", DocumentNumber: "AB123456", BirthDate: "01/01/1990",
 	}
 	if _, apiErr := service.VerifyDocument(context.Background(), &domain.AuthenticatedCaller{}, "user-1",
 		"passport", "US", front, "image/png", nil, ""); apiErr == nil || apiErr.Code != "IDENTITY_PASSPORT_INVALID" {

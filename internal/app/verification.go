@@ -19,6 +19,7 @@ type verificationPayload struct {
 	FullName       string    `json:"full_name"`
 	DocumentNumber string    `json:"document_number"`
 	CPF            string    `json:"cpf"`
+	BirthDate      string    `json:"birth_date,omitempty"`
 	Embedding      []float32 `json:"embedding"`
 	Portrait       []byte    `json:"portrait"`
 	IssuingCountry string    `json:"issuing_country,omitempty"`
@@ -119,6 +120,7 @@ func (s *Service) issueVerification(ctx context.Context, tenantID uuid.UUID, use
 	front, back []byte, extracted *domain.DocumentExtractionOutcome, now time.Time) (*domain.IdentityVerification, *domain.APIError) {
 	payload := verificationPayload{FullName: strings.TrimSpace(extracted.FullName),
 		DocumentNumber: strings.TrimSpace(extracted.DocumentNumber), CPF: strings.TrimSpace(extracted.CPF),
+		BirthDate: strings.TrimSpace(extracted.BirthDate),
 		Embedding: extracted.FaceEmbedding, Portrait: extracted.Portrait, IssuingCountry: issuingCountry}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -181,7 +183,7 @@ func (s *Service) loadVerification(ctx context.Context, tenantID uuid.UUID, veri
 	}
 	return &domain.DocumentExtractionOutcome{
 		Success: true, FullName: payload.FullName, DocumentNumber: payload.DocumentNumber,
-		CPF: payload.CPF, FaceEmbedding: payload.Embedding, Portrait: payload.Portrait,
+		CPF: payload.CPF, BirthDate: payload.BirthDate, FaceEmbedding: payload.Embedding, Portrait: payload.Portrait,
 	}, record, nil
 }
 

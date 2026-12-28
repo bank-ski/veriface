@@ -70,6 +70,7 @@ type coreExtraction struct {
 	fullName               string
 	docNumber              string
 	cpf                    string
+	birthDate              string
 	isExpired              bool
 	truncated              bool // finish_reason=length：JSON 可能不完整，按不可读处理
 	countryMatched         bool
@@ -136,6 +137,7 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 		return out
 	}
 	out.fullName = coreField(parsed, "name", "full_name")
+	out.birthDate = coreField(parsed, "birth_date", "birthDate", "date_of_birth")
 	baseType := kie.DocumentBase(documentType)
 	out.cpf = coreCPF(parsed)
 	if baseType == "br_cnh" && out.cpf == "" {
@@ -181,14 +183,14 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType, issuingC
 	if !multi {
 		e.mergeBackFields(ctx, documentType, back, read)
 	}
-	fullName, docNumber, cpf, isExpired := read.fullName, read.docNumber, read.cpf, read.isExpired
+	fullName, docNumber, cpf, birthDate, isExpired := read.fullName, read.docNumber, read.cpf, read.birthDate, read.isExpired
 	if read.countryMatchKnown && !read.countryMatched {
 		return &domain.DocumentExtractionOutcome{Success: false, ErrorCode: "IDENTITY_DOCUMENT_COUNTRY_MISMATCH",
-			FullName: fullName, DocumentNumber: docNumber, CPF: cpf, IsExpired: isExpired}, nil
+			FullName: fullName, DocumentNumber: docNumber, CPF: cpf, BirthDate: birthDate, IsExpired: isExpired}, nil
 	}
 	if read.documentTypeMatchKnown && !read.documentTypeMatched {
 		return &domain.DocumentExtractionOutcome{Success: false, ErrorCode: "IDENTITY_DOCUMENT_TYPE_MISMATCH",
-			FullName: fullName, DocumentNumber: docNumber, CPF: cpf, IsExpired: isExpired}, nil
+			FullName: fullName, DocumentNumber: docNumber, CPF: cpf, BirthDate: birthDate, IsExpired: isExpired}, nil
 	}
 
 	embedding, portrait, _, faceErr := e.Face.ExtractPortrait(front)
@@ -199,12 +201,12 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType, issuingC
 		}
 		return &domain.DocumentExtractionOutcome{
 			Success: false, ErrorCode: code, FullName: fullName,
-			DocumentNumber: docNumber, CPF: cpf, IsExpired: isExpired,
+			DocumentNumber: docNumber, CPF: cpf, BirthDate: birthDate, IsExpired: isExpired,
 		}, nil
 	}
 	return &domain.DocumentExtractionOutcome{
 		Success: true, FullName: fullName, DocumentNumber: docNumber, CPF: cpf,
-		IsExpired: isExpired, FaceEmbedding: embedding, Portrait: portrait,
+		BirthDate: birthDate, IsExpired: isExpired, FaceEmbedding: embedding, Portrait: portrait,
 	}, nil
 }
 
@@ -279,7 +281,7 @@ func (e *CoreEngine) mergeBackFields(ctx context.Context, documentType string, b
 	}
 	baseType := kie.DocumentBase(documentType)
 	brIdentity := baseType == "br_cin" || baseType == "br_rg"
-	complete := read.fullName != "" && read.docNumber != "" && (!brIdentity || read.cpf != "")
+	complete := read.fullName != "" && read.docNumber != "" && read.birthDate != "" && (!brIdentity || read.cpf != "")
 	if !brIdentity || complete {
 		return
 	}
@@ -296,6 +298,9 @@ func (e *CoreEngine) mergeBackFields(ctx context.Context, documentType string, b
 	}
 	if read.docNumber == "" {
 		read.docNumber = backRead.docNumber
+	}
+	if read.birthDate == "" {
+		read.birthDate = backRead.birthDate
 	}
 	if read.cpf == "" {
 		read.cpf = backRead.cpf

@@ -3,10 +3,9 @@ package domain
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
-// TestValidateDocumentExtraction 钉住 verify 与 enroll 共用的字段判定：
-// 非巴西证件号可缺省，姓名在 verify 必须可读。
 func TestValidateDocumentExtraction(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -17,26 +16,35 @@ func TestValidateDocumentExtraction(t *testing.T) {
 		wantCode     string
 	}{
 		{name: "passport without number", documentType: "passport",
-			extracted: &DocumentExtractionOutcome{Success: true, FullName: "ANA"}, requireName: true},
+			extracted: &DocumentExtractionOutcome{Success: true, FullName: "ANA", BirthDate: "01/01/1990"}, requireName: true},
 		{name: "cin without number", documentType: "br_cin",
-			extracted: &DocumentExtractionOutcome{Success: true, FullName: "ANA"}, requireName: true,
+			extracted: &DocumentExtractionOutcome{Success: true, FullName: "ANA", BirthDate: "01/01/1990"}, requireName: true,
 			wantCode: "IDENTITY_DOCUMENT_NUMBER_REQUIRED"},
 		{name: "expired passport", documentType: "passport",
-			extracted: &DocumentExtractionOutcome{Success: true, FullName: "ANA", IsExpired: true},
+			extracted: &DocumentExtractionOutcome{Success: true, FullName: "ANA", BirthDate: "01/01/1990", IsExpired: true},
 			wantCode:  "IDENTITY_PASSPORT_EXPIRED"},
 		{name: "expired document", documentType: "br_cin",
-			extracted: &DocumentExtractionOutcome{Success: true, FullName: "ANA", IsExpired: true},
+			extracted: &DocumentExtractionOutcome{Success: true, FullName: "ANA", BirthDate: "01/01/1990", IsExpired: true},
 			wantCode:  "IDENTITY_DOCUMENT_EXPIRED"},
 		{name: "missing name", documentType: "national_id",
-			extracted: &DocumentExtractionOutcome{Success: true, DocumentNumber: "AB1"}, requireName: true,
+			extracted: &DocumentExtractionOutcome{Success: true, DocumentNumber: "AB1", BirthDate: "01/01/1990"}, requireName: true,
 			wantCode: "IDENTITY_DOCUMENT_FIELDS_UNREADABLE"},
+		{name: "underage", documentType: "br_cin",
+			extracted:   &DocumentExtractionOutcome{Success: true, FullName: "ANA", DocumentNumber: "52998224725", BirthDate: time.Now().AddDate(-17, 0, 0).Format("02/01/2006")},
+			requireName: true, wantCode: "IDENTITY_DOCUMENT_UNDERAGE"},
+		{name: "missing birth date", documentType: "br_cin",
+			extracted:   &DocumentExtractionOutcome{Success: true, FullName: "ANA", DocumentNumber: "52998224725"},
+			requireName: true, wantCode: "IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE"},
+		{name: "invalid birth date", documentType: "passport",
+			extracted:   &DocumentExtractionOutcome{Success: true, FullName: "ANA", BirthDate: "not-a-date"},
+			requireName: true, wantCode: "IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE"},
 		{name: "engine failure", documentType: "br_rg",
 			extracted: &DocumentExtractionOutcome{Success: false, ErrorCode: "IDENTITY_DOCUMENT_NO_FACE"},
 			wantCode:  "IDENTITY_DOCUMENT_NO_FACE"},
 		{name: "nil extraction", documentType: "br_rg",
 			wantCode: "IDENTITY_DOCUMENT_FIELDS_UNREADABLE"},
 		{name: "national id normalized", documentType: "national_id",
-			extracted:   &DocumentExtractionOutcome{Success: true, FullName: "ANA", DocumentNumber: "ab-12"},
+			extracted:   &DocumentExtractionOutcome{Success: true, FullName: "ANA", DocumentNumber: "ab-12", BirthDate: "01/01/1990"},
 			requireName: true, wantNumber: "AB12"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,6 +57,38 @@ func TestValidateDocumentExtraction(t *testing.T) {
 			}
 			if apiErr != nil || number != tc.wantNumber {
 				t.Fatalf("want %q, got %q %v", tc.wantNumber, number, apiErr)
+			}
+		})
+	}
+}
+
+func TestValidateDocumentAge(t *testing.T) {
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		birthDate string
+		wantCode  string
+	}{
+		{"adult exactly 18 today", "28/12/2008", ""},
+		{"turns 18 tomorrow", "29/12/2008", "IDENTITY_DOCUMENT_UNDERAGE"},
+		{"adult year only boundary before birthday", "28/12/2007", ""},
+		{"iso format adult", "1990-01-02", ""},
+		{"month name adult", "15 Jan 1990", ""},
+		{"missing", "", "IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE"},
+		{"placeholder", "###", "IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE"},
+		{"invalid", "32/01/1990", "IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE"},
+		{"future", "01/01/2030", "IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			apiErr := ValidateDocumentAge(tc.birthDate, now)
+			if tc.wantCode == "" {
+				if apiErr != nil {
+					t.Fatalf("want valid, got %+v", apiErr)
+				}
+				return
+			}
+			if apiErr == nil || apiErr.Code != tc.wantCode || apiErr.Status != 422 {
+				t.Fatalf("want %s, got %+v", tc.wantCode, apiErr)
 			}
 		})
 	}

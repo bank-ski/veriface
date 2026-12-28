@@ -52,6 +52,7 @@ type DocumentExtractionOutcome struct {
 	FullName       string
 	DocumentNumber string
 	CPF            string // 卡面印刷且校验位有效的 CPF；无则空
+	BirthDate      string // 卡面出生日期原文；由领域层解析并校验最低年龄
 	IsExpired      bool
 	FaceEmbedding  []float32
 	Portrait       []byte // 证件提取的人像裁剪图（JPEG）

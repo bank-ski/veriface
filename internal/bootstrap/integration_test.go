@@ -52,6 +52,7 @@ type engineStub struct {
 	expired            bool
 	fullName           string
 	docNumber          string
+	birthDate          string
 	noFace             bool
 	documentPortrait   []byte
 	lastIssuingCountry string
@@ -72,7 +73,7 @@ func (e *engineStub) ExtractDocument(_ context.Context, documentType, issuingCou
 	e.extractCalls.Add(1)
 	e.lastDocumentFront, e.lastDocumentBack = front, back
 	e.lastIssuingCountry = issuingCountry
-	out := &domain.DocumentExtractionOutcome{FullName: e.fullName, DocumentNumber: e.docNumber, IsExpired: e.expired}
+	out := &domain.DocumentExtractionOutcome{FullName: e.fullName, DocumentNumber: e.docNumber, BirthDate: e.birthDate, IsExpired: e.expired}
 	if e.noFace {
 		out.ErrorCode = "IDENTITY_DOCUMENT_NO_FACE"
 		if documentType == "passport" {
@@ -234,7 +235,7 @@ func newIntegration(t *testing.T) *integration {
 		documentEmbedding: []float32{1, 0, 0, 0, 0, 0, 0, 0},
 		liveEmbedding:     []float32{1, 0, 0, 0, 0, 0, 0, 0},
 		livenessScore:     0.9, livenessPassed: true,
-		fullName: "MARIA SOUZA", docNumber: "123.456.789-0",
+		fullName: "MARIA SOUZA", docNumber: "123.456.789-0", birthDate: "01/01/1990",
 	}
 	webhook := &webhookStub{approveCode: 200}
 	webhook.start()

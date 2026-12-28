@@ -27,9 +27,9 @@ func TestCoreEngineFieldsForUsesDocumentPreset(t *testing.T) {
 		t.Fatal("fieldsFor 必须返回副本")
 	}
 
-	// 护照按预设抽取 full_name/passport_number/expiry_date。
+	// 护照按预设抽取 full_name/passport_number/birth_date/expiry_date。
 	passport := engine.fieldsFor("passport")
-	if len(passport) != 3 || passport[0] != "full_name" || passport[1] != "passport_number" {
+	if len(passport) != 4 || passport[0] != "full_name" || passport[1] != "passport_number" || passport[2] != "birth_date" {
 		t.Fatalf("passport fields = %v", passport)
 	}
 

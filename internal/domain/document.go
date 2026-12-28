@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 
 	"veriface/internal/core/ocr/kie"
 )
+
+// MinimumDocumentAgeYears 是证件认证允许的最小年龄（周岁）。
+const MinimumDocumentAgeYears = 18
 
 // allowedDocumentTypes / backOptionalDocumentTypes 复刻 C# UdpayValidation。
 var allowedDocumentTypes = map[string]bool{
@@ -107,7 +111,48 @@ func ValidateUserID(raw string) (string, *APIError) {
 	return trimmed, nil
 }
 
-// ValidateDocumentExtraction 对引擎识别结果做成功、过期、号码与姓名判定；verify 与 enroll 共用。
+// ValidateDocumentAge 校验证件出生日期可读且申请人已满最低年龄；缺失或无法解析时 fail closed。
+func ValidateDocumentAge(birthDate string, now time.Time) *APIError {
+	parsed, ok := ParseDocumentBirthDate(birthDate)
+	if !ok {
+		return NewError("IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE")
+	}
+	now = now.UTC()
+	if parsed.After(now) || parsed.Before(now.AddDate(-120, 0, 0)) {
+		return NewError("IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE")
+	}
+	age := now.Year() - parsed.Year()
+	if now.Month() < parsed.Month() || (now.Month() == parsed.Month() && now.Day() < parsed.Day()) {
+		age--
+	}
+	if age < MinimumDocumentAgeYears {
+		return NewError("IDENTITY_DOCUMENT_UNDERAGE")
+	}
+	return nil
+}
+
+// ParseDocumentBirthDate 解析证件上常见的日期格式并返回 UTC 日期零点。
+func ParseDocumentBirthDate(raw string) (time.Time, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" || value == "###" {
+		return time.Time{}, false
+	}
+	layouts := []string{
+		"02/01/2006", "2006-01-02", "02-01-2006", "02.01.2006", "2006/01/02",
+		"2/1/2006", "2-1-2006",
+		"02/01/2006 15:04:05", "2006-01-02 15:04:05",
+		"02 Jan 2006", "2 Jan 2006", "02 January 2006", "2 January 2006",
+		"Jan 02, 2006", "Jan 2, 2006",
+	}
+	for _, layout := range layouts {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, time.UTC), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// ValidateDocumentExtraction 对引擎识别结果做成功、过期、最低年龄、号码与姓名判定；verify 与 enroll 共用。
 func ValidateDocumentExtraction(documentType string, extracted *DocumentExtractionOutcome, requireName bool) (string, *APIError) {
 	if extracted == nil {
 		return "", NewError("IDENTITY_DOCUMENT_FIELDS_UNREADABLE")
@@ -120,6 +165,9 @@ func ValidateDocumentExtraction(documentType string, extracted *DocumentExtracti
 			return "", NewError("IDENTITY_PASSPORT_EXPIRED")
 		}
 		return "", NewError("IDENTITY_DOCUMENT_EXPIRED")
+	}
+	if apiErr := ValidateDocumentAge(extracted.BirthDate, time.Now().UTC()); apiErr != nil {
+		return "", apiErr
 	}
 	normalized, apiErr := ResolveDocumentNumber(documentType, extracted.DocumentNumber)
 	if apiErr != nil {
