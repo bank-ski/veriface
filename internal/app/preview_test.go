@@ -118,6 +118,17 @@ func TestPreviewDocument(t *testing.T) {
 		body.FullName != "" {
 		t.Fatalf("过期应返回空字段: %+v %v", body, apiErr)
 	}
+	// 预识别识别出可解析的出生日期时校验未满 18 周岁；不可读仍保持降级。
+	service.Engine = stubEngine{preview: &domain.DocumentPreviewOutcome{FullName: "X", BirthDate: "29/12/2008"}}
+	if _, apiErr := service.PreviewDocument(context.Background(), "br_cin", "BR", front, "image/png", back, "image/png"); apiErr == nil ||
+		apiErr.Code != "IDENTITY_DOCUMENT_UNDERAGE" || apiErr.Status != 422 {
+		t.Fatalf("未满18周岁预识别应拒绝: %v", apiErr)
+	}
+	service.Engine = stubEngine{preview: &domain.DocumentPreviewOutcome{FullName: "X", BirthDate: "bad-date"}}
+	if body, apiErr := service.PreviewDocument(context.Background(), "br_cin", "BR", front, "image/png", back, "image/png"); apiErr != nil ||
+		body.FullName != "X" {
+		t.Fatalf("出生日期不可读应保持预识别降级: %+v %v", body, apiErr)
+	}
 	// 未知证件类型拒绝。
 	if _, apiErr := service.PreviewDocument(context.Background(), "unknown", "BR", front, "image/png", back, "image/png"); apiErr == nil {
 		t.Fatal("未知类型应拒绝")

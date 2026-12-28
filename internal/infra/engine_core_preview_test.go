@@ -40,6 +40,10 @@ func TestParsePreviewOutcome(t *testing.T) {
 			}
 		})
 	}
+	withBirthDate := parsePreviewOutcome(`{"name":"MARIA","birth_date":"15/03/1990","country_matches":"yes","document_type_matches":"yes"}`, false)
+	if withBirthDate.BirthDate != "15/03/1990" {
+		t.Fatalf("birth_date = %q", withBirthDate.BirthDate)
+	}
 }
 
 func TestCoreEnginePreviewUsesPreviewPromptAndBothSides(t *testing.T) {
@@ -106,7 +110,7 @@ func TestCoreEnginePreviewUsesPreviewPromptAndBothSides(t *testing.T) {
 		t.Fatalf("预识别应同时送出正反面，实际 image=%d", imageCount)
 	}
 	for _, want := range []string{
-		`"name", "cpf", "country_matches", "document_type_matches", "actual_country", "actual_document_type"`,
+		`"name", "cpf", "birth_date", "country_matches", "document_type_matches", "actual_country", "actual_document_type"`,
 		"由美国 (US)签发的护照资料页",
 		"美国 (US)",
 		"document_type_matches",

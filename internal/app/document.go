@@ -334,6 +334,11 @@ func (s *Service) PreviewDocument(ctx context.Context, documentType, issuingCoun
 	if out != nil && out.ErrorCode != "" {
 		return nil, domain.NewDocumentMismatchError(out.ErrorCode, out.SuggestedCountry, out.SuggestedDocumentType)
 	}
+	if out != nil {
+		if apiErr := domain.ValidateDocumentPreviewAge(out.BirthDate, time.Now().UTC()); apiErr != nil {
+			return nil, apiErr
+		}
+	}
 	fields := domain.ResolvePreviewFields(out)
 	return &PreviewResult{
 		FullName:       fields.FullName,

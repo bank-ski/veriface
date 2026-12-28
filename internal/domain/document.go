@@ -207,14 +207,35 @@ func ValidateDocumentAge(birthDate string, now time.Time) *APIError {
 	if parsed.After(now) || parsed.Before(now.AddDate(-120, 0, 0)) {
 		return NewError("IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE")
 	}
-	age := now.Year() - parsed.Year()
-	if now.Month() < parsed.Month() || (now.Month() == parsed.Month() && now.Day() < parsed.Day()) {
-		age--
-	}
-	if age < MinimumDocumentAgeYears {
+	if documentAgeYears(parsed, now) < MinimumDocumentAgeYears {
 		return NewError("IDENTITY_DOCUMENT_UNDERAGE")
 	}
 	return nil
+}
+
+// ValidateDocumentPreviewAge 在预识别阶段对可解析的出生日期校验是否未满 18 周岁；
+// 出生日期缺失或不可解析时不阻断预识别，保持降级语义，提交阶段仍由 ValidateDocumentAge 强校验。
+func ValidateDocumentPreviewAge(birthDate string, now time.Time) *APIError {
+	parsed, ok := ParseDocumentBirthDate(birthDate)
+	if !ok {
+		return nil
+	}
+	now = now.UTC()
+	if parsed.After(now) || parsed.Before(now.AddDate(-120, 0, 0)) {
+		return nil
+	}
+	if documentAgeYears(parsed, now) < MinimumDocumentAgeYears {
+		return NewError("IDENTITY_DOCUMENT_UNDERAGE")
+	}
+	return nil
+}
+
+func documentAgeYears(birth, now time.Time) int {
+	age := now.Year() - birth.Year()
+	if now.Month() < birth.Month() || (now.Month() == birth.Month() && now.Day() < birth.Day()) {
+		age--
+	}
+	return age
 }
 
 // ParseDocumentBirthDate 解析证件上常见的日期格式并返回 UTC 日期零点。

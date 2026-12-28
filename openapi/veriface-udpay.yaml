@@ -201,8 +201,10 @@ paths:
       summary: 证件预识别（不建档、不落库）
       operationId: previewDocument
       description: |
-        只识别姓名与 CPF，返回 `{full_name, document_number, cpf}`（`document_number` 固定空字符串，保留兼容）；
-        不传 `user_id`，不写库。模型同时校验证件是否符合 `document_type` 与 `issuing_country`，
+        只返回识别出的姓名与 CPF（`{full_name, document_number, cpf}`，`document_number` 固定空字符串，保留兼容）；
+        不传 `user_id`，不写库；模型内部同时抽取 `birth_date`，识别出可解析出生日期且未满 18 周岁时返回 422
+        `IDENTITY_DOCUMENT_UNDERAGE`（缺失/不可解析不阻断预识别）。
+        模型同时校验证件是否符合 `document_type` 与 `issuing_country`，
         不符合时返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` 或 `IDENTITY_DOCUMENT_TYPE_MISMATCH`；
         模型能识别实际证件时，错误响应附带 `suggested_country` / `suggested_document_type`，
         `message` 中补充应选择的国家与证件类型。

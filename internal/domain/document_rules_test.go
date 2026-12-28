@@ -94,6 +94,35 @@ func TestValidateDocumentAge(t *testing.T) {
 	}
 }
 
+func TestValidateDocumentPreviewAge(t *testing.T) {
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		birthDate string
+		wantCode  string
+	}{
+		{"adult", "28/12/2008", ""},
+		{"turns 18 tomorrow", "29/12/2008", "IDENTITY_DOCUMENT_UNDERAGE"},
+		{"missing degrades", "", ""},
+		{"invalid degrades", "32/01/1990", ""},
+		{"future degrades", "01/01/2030", ""},
+		{"over 120 years degrades", "01/01/1900", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			apiErr := ValidateDocumentPreviewAge(tc.birthDate, now)
+			if tc.wantCode == "" {
+				if apiErr != nil {
+					t.Fatalf("want nil, got %+v", apiErr)
+				}
+				return
+			}
+			if apiErr == nil || apiErr.Code != tc.wantCode || apiErr.Status != 422 {
+				t.Fatalf("want %s, got %+v", tc.wantCode, apiErr)
+			}
+		})
+	}
+}
+
 func TestValidateDocumentSides(t *testing.T) {
 	back := []byte("back")
 	if apiErr := ValidateDocumentSides("br_rg", back); apiErr != nil {

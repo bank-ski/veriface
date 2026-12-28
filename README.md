@@ -69,9 +69,9 @@
 ### udpay OCR 图片模式
 
 - `OCR_IMAGE_MODE`：`multi`（默认，正反面先各用 doc-ori 判向再单次请求）/ `single`（正面优先 + doc-ori 判向 + `br_cin`/`br_rg` 缺字段补背面）；方向模型由 `OCR_MODEL_DIR`（默认 `models/ppocr`）下的 `doc_ori.onnx` 提供，缺失或低置信时按原图继续；预识别固定把已上传的正反面一起送入模型（单面证件只送正面）；
-- 建档/核验识别字段固定为证件预设（如 CIN：`name`、`cpf`、`birth_date`、`sex`、`nationality`、`naturalidade`、`valid_until`）；预识别只识别姓名与 CPF；
+- 建档/核验识别字段固定为证件预设（如 CIN：`name`、`cpf`、`birth_date`、`sex`、`nationality`、`naturalidade`、`valid_until`）；预识别回填字段为姓名与 CPF，同时内部抽取 `birth_date` 用于未满 18 周岁校验；
 - `document_number`：巴西证件取校验位有效的 CPF，护照取 `passport_number`，其它证件取 `document_number`；
-- 年龄校验：建档与核验要求全部证件识别出可解析的 `birth_date` 且申请人已满 18 周岁；出生日期缺失/不可解析返回 422 `IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE`，未满 18 周岁返回 422 `IDENTITY_DOCUMENT_UNDERAGE`；预识别不校验年龄；
+- 年龄校验：建档与核验要求全部证件识别出可解析的 `birth_date` 且申请人已满 18 周岁；出生日期缺失/不可解析返回 422 `IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE`，未满 18 周岁返回 422 `IDENTITY_DOCUMENT_UNDERAGE`；预识别识别出可解析出生日期且未满 18 周岁时返回 422 `IDENTITY_DOCUMENT_UNDERAGE`，出生日期缺失/不可解析仍按降级返回字段，由提交阶段强校验；
 - 有效期已过的证件：建档与核验返回 422 `IDENTITY_DOCUMENT_EXPIRED`（护照 `IDENTITY_PASSPORT_EXPIRED`）；预识别不校验有效期；
 - 预识别校验证件是否符合所选国家与证件类型，不符返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`，模型能识别实际证件时错误体附带 `suggested_country` / `suggested_document_type`，`message` 中补充应选择的国家与证件类型；CPF 无则留空由用户手填。
 

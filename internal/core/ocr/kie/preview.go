@@ -21,10 +21,10 @@ const (
 var (
 	cloudPreviewPrompt = mustReadPrompt(cloudPreviewPromptFile)
 	cloudVerifyPrompt  = mustReadPrompt(cloudVerifyPromptFile)
-	previewFields      = []string{"name", "cpf", matchCountryField, matchDocumentTypeField, actualCountryField, actualDocumentTypeField}
+	previewFields      = []string{"name", "cpf", "birth_date", matchCountryField, matchDocumentTypeField, actualCountryField, actualDocumentTypeField}
 )
 
-// PreviewFields 返回预识别固定字段副本：姓名、CPF、两项匹配结论与实际证件建议。
+// PreviewFields 返回预识别固定字段副本：姓名、CPF、出生日期、两项匹配结论与实际证件建议。
 func PreviewFields() []string {
 	return append([]string(nil), previewFields...)
 }
@@ -88,7 +88,7 @@ func VerifyPrompt(documentType, issuingCountry string, imageCount int) string {
 }
 
 func previewOutputExample() string {
-	return `{"name": "<持证人全名，无法辨认留空>", "cpf": "<11 位 CPF，无法辨认留空>", "country_matches": "yes", "document_type_matches": "yes", "actual_country": "BR", "actual_document_type": "br_cin"}`
+	return `{"name": "<持证人全名，无法辨认留空>", "cpf": "<11 位 CPF，无法辨认留空>", "birth_date": "<出生日期，无法辨认留空>", "country_matches": "yes", "document_type_matches": "yes", "actual_country": "BR", "actual_document_type": "br_cin"}`
 }
 
 func documentImageRolesFor(imageCount int) string {

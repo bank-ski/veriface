@@ -66,6 +66,7 @@ type DocumentPreviewOutcome struct {
 	FullName              string
 	DocumentNumber        string
 	CPF                   string
+	BirthDate             string // 预识别抽取的出生日期原文，仅用于未满 18 周岁校验
 	IsExpired             bool
 	ErrorCode             string
 	SuggestedCountry      string // 国家/类型不符时模型识别出的实际签发国（ISO 3166-1 alpha-2）

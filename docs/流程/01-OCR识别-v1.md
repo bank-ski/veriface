@@ -54,10 +54,11 @@
 
 ### 识别结果口径（udpay）
 
-- 字段集：建档/核验按证件类型的字段预设（`kie.DocumentPreset`）加 `country_matches`/`document_type_matches`/`actual_country`/`actual_document_type` 抽取，并让模型同时校验证件是否符合所选国家与证件类型（`kie.VerifyPrompt`）；预识别只抽取姓名与 CPF，并由模型校验是否匹配所选国家与证件类型（`kie.PreviewPrompt`，已上传的正反面一起送入模型，不按 `OCR_IMAGE_MODE` 拆分）；不匹配返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`，错误体附带模型识别的 `suggested_country`/`suggested_document_type`（对应 cpay-app 证件认证页选项），`message` 追加应选择的国家与证件类型；
+- 字段集：建档/核验按证件类型的字段预设（`kie.DocumentPreset`）加 `country_matches`/`document_type_matches`/`actual_country`/`actual_document_type` 抽取，并让模型同时校验证件是否符合所选国家与证件类型（`kie.VerifyPrompt`）；预识别返回姓名与 CPF 回填字段，同时抽取 `birth_date` 用于未满 18 周岁校验，并由模型校验是否匹配所选国家与证件类型（`kie.PreviewPrompt`，已上传的正反面一起送入模型，不按 `OCR_IMAGE_MODE` 拆分）；不匹配返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`，错误体附带模型识别的 `suggested_country`/`suggested_document_type`（对应 cpay-app 证件认证页选项），`message` 追加应选择的国家与证件类型；
 - 人像：建档/核验从方向归一后的证件图提取清晰人像与 128 维人脸向量，返回给上层保存人像裁剪图（512×512 JPEG 质量 90）与向量；无有效人像返回 `IDENTITY_DOCUMENT_NO_FACE`（护照 `IDENTITY_PASSPORT_INVALID`）；
 - `document_number`：巴西证件取校验位有效的 CPF，护照取 `passport_number`，其它证件取 `document_number`；预识别固定返回空字符串（保留字段兼容）；
 - `cpf`：只回传校验位有效的 11 位 CPF；旋转 CNH 把 CPF 放进 `register_number` 时，按形状与校验位恢复；预识别无 CPF 时为空字符串，由用户手动填写；
+- 年龄：建档/核验要求出生日期可读且申请人已满 18 周岁（缺失/不可解析返回 422 `IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE`，未满 18 周岁返回 422 `IDENTITY_DOCUMENT_UNDERAGE`）；预识别同样抽取 `birth_date`，识别出可解析出生日期且未满 18 周岁时返回 422 `IDENTITY_DOCUMENT_UNDERAGE`，缺失/不可解析保持预识别降级语义；
 - 有效期：按 `valid_until`/`expiry_date` 判断，已过期时建档与核验返回 `IDENTITY_DOCUMENT_EXPIRED`（护照 `IDENTITY_PASSPORT_EXPIRED`）；预识别不校验有效期，输出截断或解析失败时返回空字段。
 
 ## 流程图

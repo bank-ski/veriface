@@ -189,9 +189,9 @@ func TestResolveDocumentBaseAndDocumentBase(t *testing.T) {
 
 func TestPreviewPrompt(t *testing.T) {
 	fields := PreviewFields()
-	if len(fields) != 6 || fields[0] != "name" || fields[1] != "cpf" ||
-		fields[2] != "country_matches" || fields[3] != "document_type_matches" ||
-		fields[4] != "actual_country" || fields[5] != "actual_document_type" {
+	if len(fields) != 7 || fields[0] != "name" || fields[1] != "cpf" || fields[2] != "birth_date" ||
+		fields[3] != "country_matches" || fields[4] != "document_type_matches" ||
+		fields[5] != "actual_country" || fields[6] != "actual_document_type" {
 		t.Fatalf("PreviewFields = %v", fields)
 	}
 	fields[0] = "mutated"
@@ -200,12 +200,13 @@ func TestPreviewPrompt(t *testing.T) {
 	}
 	prompt := PreviewPrompt("br_cin", "BR", 2)
 	for _, want := range []string{
-		`"name", "cpf", "country_matches", "document_type_matches", "actual_country", "actual_document_type"`,
+		`"name", "cpf", "birth_date", "country_matches", "document_type_matches", "actual_country", "actual_document_type"`,
 		"提供 2 张图片：图片 1 = 正面，图片 2 = 反面（顺序可能颠倒）",
 		"巴西 CIN（Carteira de Identidade Nacional",
 		`"Registro Geral - CPF / Personal Number"`,
 		"预期签发国家：巴西 (BR)",
 		"不是旧版 RG",
+		`"birth_date"：证件持有人出生日期`,
 		`"document_type_matches"：证件符合预期证件类型填 "yes"`,
 		`"actual_country"`,
 		`"actual_document_type"`,
@@ -245,6 +246,7 @@ func TestPreviewPrompt(t *testing.T) {
 		"政府身份证件",
 		"提供 1 张图片：图片 1 = 正面。",
 		"示例输出：",
+		`"birth_date": "<出生日期，无法辨认留空>"`,
 		`"country_matches": "yes"`,
 		`"actual_country": "BR"`,
 		`"actual_document_type": "br_cin"`,

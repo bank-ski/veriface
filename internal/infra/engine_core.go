@@ -217,8 +217,8 @@ func (e *CoreEngine) normalizeSides(front, back []byte) ([]byte, []byte) {
 	return f.Bytes, b.Bytes
 }
 
-// ExtractPreview 预识别只提取姓名与 CPF，并由模型校验证件是否符合所选国家
-// 与证件类型；不符合时通过 ErrorCode 返回对应错误，不因不可读返回错误。
+// ExtractPreview 预识别提取姓名与 CPF，供用户回填；同时提取出生日期用于 18 周岁校验，
+// 并由模型校验证件是否符合所选国家与证件类型；不符合时通过 ErrorCode 返回对应错误，不因不可读返回错误。
 func (e *CoreEngine) ExtractPreview(ctx context.Context, documentType, issuingCountry string,
 	front []byte, _ string, back []byte, _ string) (*domain.DocumentPreviewOutcome, error) {
 	front, back = e.normalizeSides(front, back)
@@ -246,8 +246,9 @@ func parsePreviewOutcome(text string, truncated bool) *domain.DocumentPreviewOut
 		return &domain.DocumentPreviewOutcome{}
 	}
 	out := &domain.DocumentPreviewOutcome{
-		FullName: coreField(parsed, "name", "full_name"),
-		CPF:      coreCPF(parsed),
+		FullName:  coreField(parsed, "name", "full_name"),
+		CPF:       coreCPF(parsed),
+		BirthDate: coreField(parsed, "birth_date", "birthDate", "date_of_birth"),
 	}
 	countryMatched, countryKnown := parsePreviewMatch(coreField(parsed, "country_matches"))
 	typeMatched, typeKnown := parsePreviewMatch(coreField(parsed, "document_type_matches"))
