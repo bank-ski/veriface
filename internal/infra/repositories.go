@@ -112,6 +112,16 @@ func (r *sessionRepository) SetStatus(ctx context.Context, id uuid.UUID, status 
 		Where("id = ?", id).Update("status", status).Error
 }
 
+func (r *sessionRepository) RotateTokenHash(ctx context.Context, id uuid.UUID, oldHash, newHash string) (bool, error) {
+	result := r.db.WithContext(ctx).Model(&EmbedSessionRow{}).
+		Where("id = ? AND token_hash = ?", id, oldHash).
+		Update("token_hash", newHash)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (r *sessionRepository) ConsumeChallenge(ctx context.Context, id uuid.UUID, challengeID, nonce string, now time.Time) (bool, error) {
 	result := r.db.WithContext(ctx).Model(&EmbedSessionRow{}).
 		Where("id = ? AND status = ? AND challenge_consumed_at IS NULL AND challenge_id = ? AND challenge_nonce = ? AND challenge_expires_at > ?",

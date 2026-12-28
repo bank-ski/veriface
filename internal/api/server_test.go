@@ -40,7 +40,7 @@ func TestCORSAllowRequestIDHeader(t *testing.T) {
 		t.Fatalf("Access-Control-Allow-Origin = %q，期望白名单来源", got)
 	}
 	allow := strings.ToLower(rec.Header().Get("Access-Control-Allow-Headers"))
-	for _, header := range []string{"content-type", "x-api-key", "x-request-id"} {
+	for _, header := range []string{"content-type", "x-api-key", "x-request-id", "x-face-embed-token", "accept-language"} {
 		if !strings.Contains(allow, header) {
 			t.Fatalf("Access-Control-Allow-Headers = %q，缺少 %s", allow, header)
 		}

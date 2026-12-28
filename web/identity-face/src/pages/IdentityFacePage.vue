@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ActiveLivenessCapture from '../components/ActiveLivenessCapture.vue'
-import { ApiError, identityCapture, identitySessionInfo } from '../lib/api'
+import { ApiError, identityCapture, identityExchange } from '../lib/api'
 import { requestLivenessCamera } from '../lib/camera'
 import { getLocale, identityErrorKey, t } from '../lib/locale'
 import type { IdentityEvent, IdentitySessionResult } from '../lib/types'
 
 const locale = getLocale()
-const token = new URLSearchParams(window.location.hash.slice(1)).get('token') || ''
+let embedToken = new URLSearchParams(window.location.hash.slice(1)).get('token') || ''
 
 const info = ref<IdentitySessionResult | null>(null)
 const capture = ref(false)
@@ -56,7 +56,7 @@ async function complete(frames: Blob[]) {
   error.value = null
   try {
     const value = await identityCapture(frames, challenge, {
-      token,
+      token: embedToken,
       locale,
       signal: controller.signal,
       errorMessage: t('identityFace.failed'),
@@ -96,13 +96,17 @@ async function complete(frames: Blob[]) {
 
 onMounted(() => {
   window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
-  if (!token) {
+  if (!embedToken) {
     error.value = t('identityFace.missingSession')
     return
   }
   const controller = new AbortController()
   initialController = controller
-  identitySessionInfo({ token, locale, signal: controller.signal, errorMessage: t('identityFace.failed') })
+  identityExchange({token: embedToken, locale, signal: controller.signal, errorMessage: t('identityFace.failed')})
+    .then(exchanged => {
+      embedToken = exchanged.token
+      return exchanged.session
+    })
     .then(value => {
       if (controller.signal.aborted) return
       info.value = value

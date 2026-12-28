@@ -4,7 +4,7 @@ veriface 对外 HTTP 接口的 OpenAPI 3.0.3 规格，可直接导入 Apifox / P
 
 | 文件 | 覆盖服务 | 本地地址 | 鉴权 |
 | --- | --- | --- | --- |
-| [`veriface-udpay.yaml`](veriface-udpay.yaml) | `udpay` 身份适配层：8 个业务端点 + 6 个健康探针 | `http://127.0.0.1:8095`（容器 `:3001`） | 业务端点 `X-API-Key`（`DEFAULT_API_KEY`）；`session-info`/`capture` 用 `X-Face-Embed-Token` |
+| [`veriface-udpay.yaml`](veriface-udpay.yaml) | `udpay` 身份适配层：9 个业务端点 + 6 个健康探针 | `http://127.0.0.1:8095`（容器 `:3001`） | 业务端点 `X-API-Key`（`DEFAULT_API_KEY`）；`session-exchange`/`session-info`/`capture` 用 `X-Face-Embed-Token` |
 | [`veriface-face-server.yaml`](veriface-face-server.yaml) | `face-server`：5 个业务端点 + `/health` + `/api` | `http://127.0.0.1:8092` | 无（仅本机回环） |
 | [`cpay-api-veriface.yaml`](cpay-api-veriface.yaml) | `cpay-api` 涉及 veriface 的接口：`oss/policy_token`、`user/kyc/ocr`、`user/kyc`、`user/kyc/query`、`webhooks/face-kyc/approved|failed` | `http://127.0.0.1:11180` | 用户 JWT（`Authorization`）；webhook 用 `X-API-Key`（`identity.face_webhook_api_key`） |
 | [`cpay-admin-veriface.yaml`](cpay-admin-veriface.yaml) | `cpay-admin` 触发 veriface 远端清理的接口：`PUT /qUserKyc/unbind`、`PUT /qUserFaceKyc/unbind` | `http://127.0.0.1:9999`（前端代理 `http://localhost:8083/api`） | 管理员 JWT（`x-token`） |
@@ -50,10 +50,10 @@ curl -s -X POST http://127.0.0.1:8095/api/v2/identities/sessions \
 
 注意：
 
-- 除 `session-info` / `capture` 外，POST JSON 类接口都要求**非空合法 JSON 对象**，同时必须带 `X-API-Key`。
+- 除 `session-exchange` / `session-info` / `capture` 外，POST JSON 类接口都要求**非空合法 JSON 对象**，同时必须带 `X-API-Key`。
 - `documents` / `documents/verify` / `documents/preview` / `capture` 使用 `multipart/form-data`；图片为 JPEG/PNG、单张 ≤10MB。
 - 错误统一返回 `{status:"error", message, code, requestId}`，错误码目录写在规格的 `ErrorResponse` schema 描述里。
-- 采集页链路：`POST /api/v2/identities/sessions` 拿到 `embed_url`，页面用 `X-Face-Embed-Token` 调 `session-info` / `capture`；`<id>` 为 `embed_session_id`（UUID）。
+- 采集页链路：`POST /api/v2/identities/sessions` 拿到 `embed_url`，页面先用 URL 原始令牌调用 `session-exchange` 换取新令牌，再用新令牌调 `session-info` / `capture`；`<id>` 为 `embed_session_id`（UUID）。
 
 ### face-server 示例
 

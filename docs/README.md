@@ -26,7 +26,7 @@
 ## 统计口径
 
 - 仅统计已注册且可达的路由（来源：`cmd/face-server/main.go`、`internal/api/server.go`）；
-- 接口规模：`face-server` 5 个业务 API、`udpay` 8 个业务端点、`llama-server` 1 个推理端点。
+- 接口规模：`face-server` 5 个业务 API、`udpay` 9 个业务端点、`llama-server` 1 个推理端点。
 
 ## 文档索引
 

@@ -29,13 +29,51 @@ func (s *Service) SessionInfo(ctx context.Context, rawEmbedToken string) (*Sessi
 	if apiErr := session.EnsureActive(time.Now().UTC()); apiErr != nil {
 		return nil, apiErr
 	}
+	return s.sessionResponseFor(session), nil
+}
+
+// ExchangeEmbedToken 用 URL 中的一次性嵌入令牌换取新的会话令牌：
+// 旧令牌立即失效，新令牌仅在采集页同源脚本内存中使用，父页面与 URL 日志不再持有有效令牌。
+func (s *Service) ExchangeEmbedToken(ctx context.Context, rawEmbedToken string) (*SessionResponse, string, *domain.APIError) {
+	if rawEmbedToken == "" {
+		return nil, "", domain.NewError("FACE_EMBED_EXPIRED")
+	}
+	oldHash := domain.SHA256HexString(trimSpace(rawEmbedToken))
+	session, err := s.Repos.Sessions.FindByTokenHash(ctx, oldHash)
+	if err != nil {
+		if !errors.Is(err, domain.ErrNotFound) {
+			slog.Error("按嵌入令牌查询人脸会话失败", "err", err)
+		}
+		return nil, "", domain.NewError("FACE_EMBED_EXPIRED")
+	}
+	if apiErr := session.EnsureActive(time.Now().UTC()); apiErr != nil {
+		return nil, "", apiErr
+	}
+	newToken, tokenErr := randomTokenHex(32)
+	if tokenErr != nil {
+		slog.Error("生成人脸会话令牌失败", "err", tokenErr)
+		return nil, "", domain.NewError("INTERNAL_ERROR")
+	}
+	rotated, rotateErr := s.Repos.Sessions.RotateTokenHash(ctx, session.ID, oldHash, domain.SHA256HexString(newToken))
+	if rotateErr != nil {
+		slog.Error("轮换人脸会话嵌入令牌失败", "err", rotateErr, "session_id", session.ID.String())
+		return nil, "", domain.NewError("IDENTITY_UNAVAILABLE")
+	}
+	if !rotated {
+		return nil, "", domain.NewError("FACE_EMBED_EXPIRED")
+	}
+	return s.sessionResponseFor(session), newToken, nil
+}
+
+// sessionResponseFor 组装会话响应及最近一次采集结果。
+func (s *Service) sessionResponseFor(session *domain.EmbedSession) *SessionResponse {
 	var prev *CaptureOutcome
 	if session.ResultJSON != nil {
 		if err := json.Unmarshal([]byte(*session.ResultJSON), &prev); err != nil {
 			slog.Warn("解析会话上次结果失败", "err", err)
 		}
 	}
-	return sessionResponse(session, prev), nil
+	return sessionResponse(session, prev)
 }
 
 // Capture 执行服务端多步动作挑战：嵌入令牌校验 → 一次性挑战校验与原子消费 →

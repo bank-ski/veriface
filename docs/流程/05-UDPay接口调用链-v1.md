@@ -12,7 +12,7 @@
 | 参与方 | 说明 |
 | --- | --- |
 | 业务后端 | 携带 `X-API-Key` 调用预识别、核验、建档、人脸解绑、删除与会话管理，接收同步 webhook |
-| 采集页前端 | `veriface-frontend`（`/identity/face`），携带 `X-Face-Embed-Token` 调用 `/session-info` 与 `/capture` |
+| 采集页前端 | `veriface-frontend`（`/identity/face`），启动时调 `/session-exchange` 轮换令牌，随后携带 `X-Face-Embed-Token` 调用 `/session-info` 与 `/capture` |
 | `udpay` | `cmd/udpay` + `internal/bootstrap` + `internal/{api,app,domain,infra}`（`/api/v2/identities/*`） |
 | `CoreEngine` | 进程内 `internal/core/face`（ONNX）+ `internal/core/ocr/kie` + `internal/core/ocr/direction` |
 | `llama-server` | MiniCPM-OCR 推理服务（`OCR_BASE_URL`，默认 `:18499`） |
@@ -139,7 +139,9 @@ flowchart TD
     D --> E["写 public.embed_sessions（token SHA-256）"]
     E --> F["201 embed_url + session"]
 
-    A --> G["POST /session-info（X-Face-Embed-Token）"]
+    A --> X["POST /session-exchange（X-Face-Embed-Token=URL 旧令牌）"]
+    X --> Y["原子轮换 token_hash，旧令牌失效；返回新 token + session"]
+    Y --> G["POST /session-info（X-Face-Embed-Token=新令牌）"]
     G --> E
 ```
 
@@ -154,7 +156,10 @@ sequenceDiagram
     C->>U: POST /api/v2/identities/sessions（X-API-Key）
     U->>P: 查/建档案，写入 embed_sessions
     U-->>C: 201 embed_url / embed_session_id
-    FE->>U: POST /api/v2/identities/session-info（X-Face-Embed-Token）
+    FE->>U: POST /api/v2/identities/session-exchange（X-Face-Embed-Token=URL 旧令牌）
+    U->>P: 原子轮换 token_hash（旧令牌失效）
+    U-->>FE: 200 新 token + session（新 token 保存在采集页脚本内存）
+    FE->>U: POST /api/v2/identities/session-info（X-Face-Embed-Token=新 token）
     U->>P: 按 token_hash 查会话与最近 result
     U-->>FE: 200 session + challenge（active 且挑战未消费）+ result
 ```

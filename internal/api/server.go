@@ -131,6 +131,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v2/identities/documents/preview", s.withError(s.handleDocumentsPreview))
 	mux.HandleFunc("POST /api/v2/identities/face/unlink", s.withError(s.authJSON(s.handleFaceUnlink)))
 	mux.HandleFunc("POST /api/v2/identities/sessions", s.withError(s.authJSON(s.handleCreateSession)))
+	mux.HandleFunc("POST /api/v2/identities/session-exchange", s.withError(s.handleSessionExchange))
 	mux.HandleFunc("POST /api/v2/identities/session-info", s.withError(s.handleSessionInfo))
 	mux.HandleFunc("POST /api/v2/identities/capture", s.withError(s.handleCapture))
 	mux.HandleFunc("POST /api/v2/identities/profile/delete", s.withError(s.authJSON(s.handleProfileDelete)))
@@ -186,7 +187,7 @@ func (r *statusRecorder) WriteHeader(status int) {
 
 // withCors 为 Web 端直连提供跨域支持：仅放行 CORS_ORIGINS 白名单来源，
 // 预检 OPTIONS 直接 204；未配置白名单时不注入任何跨域头（纯服务端调用保持原行为）。
-// 放行头覆盖 CPay 出站契约（X-API-Key / X-Request-Id / X-Identity-Operation-ID / Include-Fields / If-Match）。
+// 放行头覆盖 CPay 出站契约与采集页参数头（X-Face-Embed-Token / Accept-Language）。
 func (s *Server) withCors(next http.Handler) http.Handler {
 	allowed := s.Config.CorsAllowOrigins
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +197,7 @@ func (s *Server) withCors(next http.Handler) http.Handler {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 					w.Header().Add("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-					w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-API-Key, X-Request-Id, X-Identity-Operation-ID, X-Identity-Include-Document-Fields, If-Match")
+					w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept-Language, X-API-Key, X-Request-Id, X-Face-Embed-Token, X-Identity-Operation-ID, X-Identity-Include-Document-Fields, If-Match")
 					w.Header().Set("Access-Control-Max-Age", "600")
 					break
 				}
@@ -509,6 +510,16 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request, cal
 		return apiErr
 	}
 	writeJSONStatus(w, http.StatusCreated, createSessionResponseFrom(response))
+	return nil
+}
+
+// handleSessionExchange 采集页启动时用 URL 一次性令牌换取新的会话令牌；旧令牌立即失效。
+func (s *Server) handleSessionExchange(w http.ResponseWriter, r *http.Request) *domain.APIError {
+	response, token, apiErr := s.Service.ExchangeEmbedToken(r.Context(), r.Header.Get("X-Face-Embed-Token"))
+	if apiErr != nil {
+		return apiErr
+	}
+	writeJSONStatus(w, http.StatusOK, map[string]any{"token": token, "session": sessionResponseFrom(response)})
 	return nil
 }
 

@@ -7,7 +7,7 @@ info:
 
     - 默认本地地址：`http://127.0.0.1:8095`；容器/生产地址通常为 `http://127.0.0.1:3001`。
     - 鉴权：除健康探针外，大部分接口要求请求头 `X-API-Key`（等于服务端 `DEFAULT_API_KEY`）；
-      采集页使用的 `session-info` / `capture` 使用 `X-Face-Embed-Token`。
+      采集页使用的 `session-exchange` / `session-info` / `capture` 使用 `X-Face-Embed-Token`。
     - 错误响应统一为 `{status:"error", message, code, requestId}`，状态码与错误码目录见 `ErrorResponse`。
     - 限流：默认每 IP 每分钟 120 次（`RATE_LIMIT_PERMIT_PER_MINUTE`），超限返回 429 `RATE_LIMIT_EXCEEDED`。
     - 响应默认带 `Cache-Control: no-store`。
@@ -295,12 +295,34 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v2/identities/session-exchange:
+    post:
+      tags: [Capture]
+      summary: 采集页轮换嵌入令牌
+      operationId: sessionExchange
+      description: |
+        使用 URL `#token=` 中的旧令牌调用；服务端原子轮换 `token_hash` 后返回新令牌与会话信息，
+        旧令牌立即失效。新令牌仅保存在采集页同源脚本内存中，后续 `session-info` / `capture` 使用新令牌。
+      security:
+        - EmbedToken: []
+      responses:
+        '200':
+          description: 令牌已轮换
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionExchangeResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v2/identities/session-info:
     post:
       tags: [Capture]
       summary: 采集页查询会话、活体挑战与已有结果
       operationId: sessionInfo
-      description: 使用 `X-Face-Embed-Token`（采集页 URL #token= 里的原始令牌）鉴权，返回会话信息与最近一次结果；会话为 active 且挑战未消费时同时返回服务端一次性多步活体挑战 `challenge`，采集页据此完成动作并回传有序帧。
+      description: 使用 `X-Face-Embed-Token`（`session-exchange` 轮换后的当前令牌）鉴权，返回会话信息与最近一次结果；会话为 active 且挑战未消费时同时返回服务端一次性多步活体挑战 `challenge`，采集页据此完成动作并回传有序帧。
       security:
         - EmbedToken: []
       responses:
@@ -405,7 +427,7 @@ components:
       type: apiKey
       in: header
       name: X-Face-Embed-Token
-      description: 采集页嵌入令牌（URL hash `#token=` 里的原始值）
+      description: 采集页嵌入令牌（session-exchange 前为 URL hash `#token=` 原始值，之后为轮换后的当前令牌）
   parameters:
     OperationId:
       name: X-Identity-Operation-ID
@@ -811,6 +833,15 @@ components:
           nullable: true
           allOf:
             - $ref: '#/components/schemas/CaptureOutcome'
+    SessionExchangeResponse:
+      type: object
+      required: [token, session]
+      properties:
+        token:
+          type: string
+          description: 轮换后的新嵌入令牌，仅保存在采集页脚本内存
+        session:
+          $ref: '#/components/schemas/SessionResponse'
     CreateSessionResponse:
       type: object
       required: [embed_session_id, parent_origin, expires_at, profile_id, user_id, mode, embed_url]

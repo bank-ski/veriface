@@ -119,7 +119,11 @@ sequenceDiagram
     A->>P: 校验档案认证状态 + 创建 embed_sessions（token 哈希 + 服务端多步动作挑战）
     A-->>U: 201 embed_url + session
 
-    U->>A: POST /session-info（X-Face-Embed-Token）
+    U->>A: POST /session-exchange（X-Face-Embed-Token=URL 中的旧令牌）
+    A->>P: 原子轮换 token_hash，旧令牌失效
+    A-->>U: 200 新 token + session
+
+    U->>A: POST /session-info（X-Face-Embed-Token=轮换后的新令牌）
     A->>P: 按 token_hash 查会话与最近 result
     A-->>U: 200 session + result + challenge（challenge_id/actions/frames_per_action/frame_count/nonce/expires_at）
 

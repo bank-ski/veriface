@@ -54,6 +54,8 @@ type SessionRepository interface {
 	FindByID(ctx context.Context, tenantID, id uuid.UUID) (*EmbedSession, error)
 	Create(ctx context.Context, session *EmbedSession) error
 	SetStatus(ctx context.Context, id uuid.UUID, status string) error
+	// RotateTokenHash 原子轮换采集页令牌哈希；旧哈希不匹配或并发轮换时返回 false。
+	RotateTokenHash(ctx context.Context, id uuid.UUID, oldHash, newHash string) (bool, error)
 	Update(ctx context.Context, id uuid.UUID, update SessionUpdate) error
 	// ConsumeChallenge 原子消费会话挑战并将 active 会话推进到 processing；
 	// 条件不满足（并发、重放、过期）返回 false。

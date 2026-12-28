@@ -118,10 +118,10 @@ curl -L -o models/mmproj-model-f16-4x.gguf \
 
 ## 3. UDPay 身份认证适配层
 
-- 8 个 `/api/v2/identities/*` 业务端点 + 6 个健康探针路径；
+- 9 个 `/api/v2/identities/*` 业务端点 + 6 个健康探针路径；
 - 静态鉴权：`X-API-Key` 校验 `DEFAULT_API_KEY`，加密作用域固定使用 `DEFAULT_TENANT_ID`；
 - 持久化：全部表位于外部 PostgreSQL `public` schema；原地读写 `public.identity_profiles`（人脸照片 base64、人脸向量明文 JSON），适配层 5 张表由 AutoMigrate / 迁移 Job 维护；
-- 抓拍认证：创建会话时服务端下发一次性多步动作挑战（首项 `straight`，随机动作后均追加 `straight` 回正；默认 5 段、每段 5 帧），`session-info` 返回 `challenge`，`capture` 提交 `challenge_id`/`nonce` 与按动作排序的 `frames`；
+- 抓拍认证：创建会话时服务端下发一次性多步动作挑战（首项 `straight`，随机动作后均追加 `straight` 回正；默认 5 段、每段 5 帧），采集页启动时通过 `session-exchange` 将 URL 内一次性嵌入令牌轮换为新令牌并在脚本内存中使用，`session-info` 返回 `challenge`，`capture` 提交 `challenge_id`/`nonce` 与按动作排序的 `frames`；
 - 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/kie` + `internal/core/ocr/direction`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；另接受巴西证件类型别名（历史版本值：`br_rg_2018`、`br_rg_legacy[_UF]`、`br_cnh_2025`、`br_cnh_legacy*`、`br_cin_2022`），别名归并到基础类型后用于识别、校验与归档。
 
 ```bash

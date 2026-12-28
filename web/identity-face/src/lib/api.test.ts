@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { ApiError, identityCapture, identitySessionInfo } from './api'
+import { ApiError, identityCapture, identityExchange, identitySessionInfo } from './api'
 import type { LivenessChallenge } from './types'
 
 const realFetch = globalThis.fetch
@@ -78,5 +78,39 @@ describe('identity capture transport', () => {
     })
     expect(result.result?.matched).toBe(false)
     expect(result.result?.failure_code).toBe('IDENTITY_CALLBACK_FAILED')
+  })
+
+  it('exchanges the URL embed token for a rotated token held by page memory', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    const session = {
+      embed_session_id: '22222222-2222-4222-8222-222222222222',
+      profile_id: '11111111-1111-4111-8111-111111111111',
+      user_id: '007',
+      mode: 'verify',
+      parent_origin: 'http://localhost',
+      expires_at: '2030-01-01T00:00:00.000Z',
+      result: null,
+    }
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init })
+      return Response.json({ token: 'rotated-token', session })
+    }) as unknown as typeof fetch
+    const exchanged = await identityExchange({
+      token: 'url-token', locale: 'zh-CN', signal: new AbortController().signal, errorMessage: 'failed',
+    })
+    expect(calls[0].url).toBe('/api/v2/identities/session-exchange')
+    expect(calls[0].init?.method).toBe('POST')
+    expect(calls[0].init?.headers).toEqual({
+      'X-Face-Embed-Token': 'url-token', 'Accept-Language': 'zh-CN', 'Content-Type': 'application/json',
+    })
+    expect(calls[0].init?.body).toBe('{}')
+    expect(exchanged).toEqual({ token: 'rotated-token', session })
+  })
+
+  it('rejects malformed session exchange responses without exposing a fallback token', async () => {
+    globalThis.fetch = (async () => Response.json({ token: '', session: { embed_session_id: 'x' } })) as unknown as typeof fetch
+    await expect(identityExchange({
+      token: 'url-token', locale: 'zh-CN', signal: new AbortController().signal, errorMessage: 'failed',
+    })).rejects.toMatchObject({ message: 'failed' })
   })
 })
