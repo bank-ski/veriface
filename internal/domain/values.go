@@ -47,25 +47,29 @@ type AuthenticatedCaller struct {
 
 // DocumentExtractionOutcome 是证件抽取结果（引擎端口返回值）。
 type DocumentExtractionOutcome struct {
-	Success        bool
-	ErrorCode      string
-	FullName       string
-	DocumentNumber string
-	CPF            string // 卡面印刷且校验位有效的 CPF；无则空
-	BirthDate      string // 卡面出生日期原文；由领域层解析并校验最低年龄
-	IsExpired      bool
-	FaceEmbedding  []float32
-	Portrait       []byte // 证件提取的人像裁剪图（JPEG）
+	Success               bool
+	ErrorCode             string
+	SuggestedCountry      string // 国家/类型不符时模型识别出的实际签发国（ISO 3166-1 alpha-2）
+	SuggestedDocumentType string // 国家/类型不符时模型识别出的实际证件类型
+	FullName              string
+	DocumentNumber        string
+	CPF                   string // 卡面印刷且校验位有效的 CPF；无则空
+	BirthDate             string // 卡面出生日期原文；由领域层解析并校验最低年龄
+	IsExpired             bool
+	FaceEmbedding         []float32
+	Portrait              []byte // 证件提取的人像裁剪图（JPEG）
 }
 
 // DocumentPreviewOutcome 是仅识别不建档的预识别结果；未识别项为空字符串。
 // ErrorCode 非空表示预识别被证件国家/类型校验阻断，调用方按错误目录返回。
 type DocumentPreviewOutcome struct {
-	FullName       string
-	DocumentNumber string
-	CPF            string
-	IsExpired      bool
-	ErrorCode      string
+	FullName              string
+	DocumentNumber        string
+	CPF                   string
+	IsExpired             bool
+	ErrorCode             string
+	SuggestedCountry      string // 国家/类型不符时模型识别出的实际签发国（ISO 3166-1 alpha-2）
+	SuggestedDocumentType string // 国家/类型不符时模型识别出的实际证件类型
 }
 
 // LiveCaptureOutcome 是活体采集分析结果（引擎端口返回值）。

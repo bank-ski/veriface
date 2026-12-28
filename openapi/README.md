@@ -9,7 +9,7 @@ veriface 对外 HTTP 接口的 OpenAPI 3.0.3 规格，可直接导入 Apifox / P
 | [`cpay-api-veriface.yaml`](cpay-api-veriface.yaml) | `cpay-api` 涉及 veriface 的接口：`oss/policy_token`、`user/kyc/ocr`、`user/kyc`、`user/kyc/query`、`webhooks/face-kyc/approved|failed` | `http://127.0.0.1:11180` | 用户 JWT（`Authorization`）；webhook 用 `X-API-Key`（`identity.face_webhook_api_key`） |
 | [`cpay-admin-veriface.yaml`](cpay-admin-veriface.yaml) | `cpay-admin` 触发 veriface 远端清理的接口：`PUT /qUserKyc/unbind`、`PUT /qUserFaceKyc/unbind` | `http://127.0.0.1:9999`（前端代理 `http://localhost:8083/api`） | 管理员 JWT（`x-token`） |
 
-> `llama-server` 是外部上游（OpenAI 兼容服务），不属于 veriface 自身 API，不在本目录内。
+> OCR 使用云端 OpenAI 兼容模型服务（`OCR_PROVIDER` 默认 `openrouter`），属于外部上游，不属于 veriface 自身 API，不在本目录内。
 
 ## 快速导入
 

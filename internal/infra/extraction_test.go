@@ -103,4 +103,8 @@ func TestParseExtractionMatchFlags(t *testing.T) {
 	if unknown.countryMatchKnown || unknown.documentTypeMatchKnown {
 		t.Fatalf("缺省匹配标记应按未知忽略: %+v", unknown)
 	}
+	actual := parseExtraction(`{"name":"MARIA","country_matches":"no","actual_country":"BR","actual_document_type":"br_rg"}`, false, "br_cin")
+	if actual.actualCountry != "BR" || actual.actualDocumentType != "br_rg" {
+		t.Fatalf("actual suggestion fields = %+v", actual)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -111,7 +112,8 @@ func TestPreviewHTTPMismatchReturns422WithErrorCode(t *testing.T) {
 		Config: Config{RateLimitPerMinute: 120},
 		Auth:   staticAuth{key: "ik_test", tenant: uuid.New()},
 		Service: &app.Service{Engine: previewEngine{preview: &domain.DocumentPreviewOutcome{
-			ErrorCode: "IDENTITY_DOCUMENT_TYPE_MISMATCH",
+			ErrorCode:        "IDENTITY_DOCUMENT_TYPE_MISMATCH",
+			SuggestedCountry: "BR", SuggestedDocumentType: "br_rg",
 		}}},
 	}
 	body := &bytes.Buffer{}
@@ -143,7 +145,12 @@ func TestPreviewHTTPMismatchReturns422WithErrorCode(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response["code"] != "IDENTITY_DOCUMENT_TYPE_MISMATCH" || response["status"] != "error" {
+	if response["code"] != "IDENTITY_DOCUMENT_TYPE_MISMATCH" || response["status"] != "error" ||
+		response["suggested_country"] != "BR" || response["suggested_document_type"] != "br_rg" {
 		t.Fatalf("unexpected mismatch response: %v", response)
+	}
+	message, _ := response["message"].(string)
+	if !strings.Contains(message, "建议选择国家：巴西，证件类型：州立身份证 (RG)。") {
+		t.Fatalf("mismatch message missing suggestion: %q", message)
 	}
 }

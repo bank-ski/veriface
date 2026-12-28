@@ -3,18 +3,16 @@ package openai
 import (
 	"strings"
 	"testing"
-
-	"veriface/internal/core/llm"
 )
 
 func TestLookupProviderUnknown(t *testing.T) {
-	if _, err := LookupProvider("unknown"); err == nil || !strings.Contains(err.Error(), "local") {
+	if _, err := LookupProvider("unknown"); err == nil || !strings.Contains(err.Error(), "deepseek") {
 		t.Fatalf("unknown provider should list built-in names: %v", err)
 	}
 }
 
 func TestProvidersShape(t *testing.T) {
-	want := []string{"deepseek", "local", "openrouter"}
+	want := []string{"deepseek", "openrouter"}
 	names := ProviderNames()
 	if len(names) != len(want) {
 		t.Fatalf("ProviderNames() = %v, want %v", names, want)
@@ -24,17 +22,18 @@ func TestProvidersShape(t *testing.T) {
 			t.Fatalf("ProviderNames() = %v, want %v", names, want)
 		}
 	}
-	for name, template := range map[string]string{
-		"local": llm.PromptTemplateMiniCPM, "deepseek": llm.PromptTemplateCloud, "openrouter": llm.PromptTemplateCloud,
-	} {
+	for _, name := range want {
 		provider, err := LookupProvider(strings.ToUpper(name))
-		if err != nil || provider.Name != name || provider.PromptTemplate != template {
+		if err != nil || provider.Name != name {
 			t.Fatalf("LookupProvider(%q) = %+v, %v", name, provider, err)
 		}
-		if provider.BaseURL == "" || provider.Model == "" || provider.ResponseFormat == "" ||
+		if provider.BaseURL == "" || provider.Model == "" || provider.ResponseFormat != ResponseFormatJSONObject ||
 			provider.Timeout <= 0 || provider.ImageMaxSide <= 0 {
 			t.Fatalf("provider %s is incomplete: %+v", name, provider)
 		}
+	}
+	if _, err := LookupProvider("local"); err == nil {
+		t.Fatal("local provider should be removed")
 	}
 }
 
@@ -44,14 +43,8 @@ func TestThirdPartyProvidersDisableReasoning(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !provider.RequiresAPIKey {
-			if len(provider.ExtraFields) != 0 {
-				t.Fatalf("本地供应商 %s 不应携带关闭思考字段: %v", name, provider.ExtraFields)
-			}
-			continue
-		}
-		if !providerDisablesReasoning(provider.ExtraFields) {
-			t.Fatalf("第三方供应商 %s 未配置关闭思考参数: %v", name, provider.ExtraFields)
+		if !provider.RequiresAPIKey || !providerDisablesReasoning(provider.ExtraFields) {
+			t.Fatalf("第三方供应商 %s 配置不完整: %+v", name, provider)
 		}
 	}
 }

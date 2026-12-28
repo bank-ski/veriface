@@ -24,10 +24,8 @@ type CoreEngine struct {
 	Orient *direction.Normalizer
 
 	// ImageMode 控制 OCR 图片组织：multi（默认）正反面一次请求，single 保持
-	// 正面优先、缺字段再补背面。PromptTemplate 是提示词模板，
-	// 空值按本地 MiniCPM-OCR 模板处理。
-	ImageMode      string
-	PromptTemplate string
+	// 正面优先、缺字段再补背面。
+	ImageMode string
 
 	LivenessThreshold float64
 	LiveRatio         float64
@@ -40,14 +38,6 @@ func (e *CoreEngine) imageMode() string {
 	return e.ImageMode
 }
 
-// promptTemplate 返回提示词模板。
-func (e *CoreEngine) promptTemplate() string {
-	if strings.TrimSpace(e.PromptTemplate) == "" {
-		return llm.PromptTemplateMiniCPM
-	}
-	return e.PromptTemplate
-}
-
 // fieldsFor 按证件类型返回预设字段副本。
 func (e *CoreEngine) fieldsFor(documentType string) []string {
 	return kie.DocumentPreset(documentType)
@@ -56,9 +46,9 @@ func (e *CoreEngine) fieldsFor(documentType string) []string {
 // promptFor 选择单图/多图提示词：多图先说明图片角色，后接通用 KIE 指令。
 func (e *CoreEngine) promptFor(fields []string, multi bool) string {
 	if multi {
-		return kie.MultiImagePrompt(fields, 2, e.promptTemplate())
+		return kie.MultiImagePrompt(fields, 2)
 	}
-	return kie.Prompt(fields, e.promptTemplate())
+	return kie.Prompt(fields)
 }
 
 // coreKIEMaxTokens 只覆盖证件字段 JSON 的输出长度（通常 <300 tokens），
@@ -77,6 +67,8 @@ type coreExtraction struct {
 	countryMatchKnown      bool
 	documentTypeMatched    bool
 	documentTypeMatchKnown bool
+	actualCountry          string
+	actualDocumentType     string
 }
 
 // readFields 识别一张证件图：通用 KIE 指令 + 证件预设字段，
@@ -109,7 +101,7 @@ func (e *CoreEngine) readFieldsMulti(ctx context.Context, documentType string, f
 // readFieldsVerify 在抽取证件字段的同时校验证件是否符合所选国家与证件类型。
 func (e *CoreEngine) readFieldsVerify(ctx context.Context, documentType, issuingCountry string, images [][]byte) (*coreExtraction, error) {
 	fields := kie.VerifyFields(documentType)
-	prompt := kie.VerifyPrompt(documentType, issuingCountry, len(images), e.promptTemplate())
+	prompt := kie.VerifyPrompt(documentType, issuingCountry, len(images))
 	result, err := e.OCR.ChatJSON(ctx, images, prompt, coreKIEMaxTokens, fields)
 	if err != nil {
 		return nil, err
@@ -158,6 +150,8 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 	out.isExpired = coreExpired(coreField(parsed, "valid_until", "expiry_date", "expiry"))
 	out.countryMatched, out.countryMatchKnown = parsePreviewMatch(coreField(parsed, "country_matches"))
 	out.documentTypeMatched, out.documentTypeMatchKnown = parsePreviewMatch(coreField(parsed, "document_type_matches"))
+	out.actualCountry = coreField(parsed, "actual_country")
+	out.actualDocumentType = coreField(parsed, "actual_document_type")
 	return out
 }
 
@@ -184,12 +178,15 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType, issuingC
 		e.mergeBackFields(ctx, documentType, back, read)
 	}
 	fullName, docNumber, cpf, birthDate, isExpired := read.fullName, read.docNumber, read.cpf, read.birthDate, read.isExpired
+	suggestedCountry, suggestedType := domain.NormalizeDocumentSuggestion(read.actualCountry, read.actualDocumentType)
 	if read.countryMatchKnown && !read.countryMatched {
 		return &domain.DocumentExtractionOutcome{Success: false, ErrorCode: "IDENTITY_DOCUMENT_COUNTRY_MISMATCH",
+			SuggestedCountry: suggestedCountry, SuggestedDocumentType: suggestedType,
 			FullName: fullName, DocumentNumber: docNumber, CPF: cpf, BirthDate: birthDate, IsExpired: isExpired}, nil
 	}
 	if read.documentTypeMatchKnown && !read.documentTypeMatched {
 		return &domain.DocumentExtractionOutcome{Success: false, ErrorCode: "IDENTITY_DOCUMENT_TYPE_MISMATCH",
+			SuggestedCountry: suggestedCountry, SuggestedDocumentType: suggestedType,
 			FullName: fullName, DocumentNumber: docNumber, CPF: cpf, BirthDate: birthDate, IsExpired: isExpired}, nil
 	}
 
@@ -229,7 +226,7 @@ func (e *CoreEngine) ExtractPreview(ctx context.Context, documentType, issuingCo
 	if len(back) > 0 {
 		images = append(images, back)
 	}
-	prompt := kie.PreviewPrompt(documentType, issuingCountry, len(images), e.promptTemplate())
+	prompt := kie.PreviewPrompt(documentType, issuingCountry, len(images))
 	result, err := e.OCR.ChatJSON(ctx, images, prompt, coreKIEMaxTokens, kie.PreviewFields())
 	if err != nil {
 		return nil, err
@@ -252,10 +249,16 @@ func parsePreviewOutcome(text string, truncated bool) *domain.DocumentPreviewOut
 		FullName: coreField(parsed, "name", "full_name"),
 		CPF:      coreCPF(parsed),
 	}
-	if matched, known := parsePreviewMatch(coreField(parsed, "country_matches")); known && !matched {
+	countryMatched, countryKnown := parsePreviewMatch(coreField(parsed, "country_matches"))
+	typeMatched, typeKnown := parsePreviewMatch(coreField(parsed, "document_type_matches"))
+	if countryKnown && !countryMatched {
 		out.ErrorCode = "IDENTITY_DOCUMENT_COUNTRY_MISMATCH"
-	} else if matched, known := parsePreviewMatch(coreField(parsed, "document_type_matches")); known && !matched {
+	} else if typeKnown && !typeMatched {
 		out.ErrorCode = "IDENTITY_DOCUMENT_TYPE_MISMATCH"
+	}
+	if out.ErrorCode != "" {
+		out.SuggestedCountry, out.SuggestedDocumentType = domain.NormalizeDocumentSuggestion(
+			coreField(parsed, "actual_country"), coreField(parsed, "actual_document_type"))
 	}
 	return out
 }

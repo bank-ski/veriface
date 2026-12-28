@@ -8,22 +8,36 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"veriface/internal/core/llm/openai"
 )
 
 // TestOCRImageModeCompare 用 testdata 中的 CIN/RG/CNH 样本对比单图与多图
-// 预识别的耗时与字段差异。需要本地 OCR 服务：
+// 预识别的耗时与字段差异。需要云端 OCR 凭证（OCR_PROVIDER 默认 openrouter）：
 //
-//	OCR_BASE_URL=http://127.0.0.1:18499/v1 UDPAY_OCR_BENCH=1 \
+//	OCR_API_KEY=... UDPAY_OCR_BENCH=1 \
 //	  CGO_ENABLED=0 go test ./internal/infra -run TestOCRImageModeCompare -v -count=1
 func TestOCRImageModeCompare(t *testing.T) {
 	if os.Getenv("UDPAY_OCR_BENCH") != "1" {
 		t.Skip("set UDPAY_OCR_BENCH=1 to run OCR image mode comparison")
 	}
-	baseURL := strings.TrimSpace(os.Getenv("OCR_BASE_URL"))
-	if baseURL == "" {
-		baseURL = "http://127.0.0.1:18499/v1"
+	providerName := strings.TrimSpace(os.Getenv("OCR_PROVIDER"))
+	if providerName == "" {
+		providerName = "openrouter"
 	}
-	ocr := localChatModel(t, baseURL)
+	provider, err := openai.LookupProvider(providerName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ocr, err := openai.NewClient(context.Background(), openai.Config{
+		Provider: provider,
+		BaseURL:  strings.TrimSpace(os.Getenv("OCR_BASE_URL")),
+		Model:    strings.TrimSpace(os.Getenv("OCR_MODEL")),
+		APIKey:   os.Getenv("OCR_API_KEY"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	filter := strings.TrimSpace(os.Getenv("UDPAY_OCR_BENCH_FILTER"))
 	root := filepath.Join("..", "..", "..", "testdata", "巴西证件")
 	types := []struct {

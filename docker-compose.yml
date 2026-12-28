@@ -1,13 +1,4 @@
 services:
-  # 一次性把 OCR 模型从数据镜像复制到共享卷，后续 OCR/face 复用。
-  ocr-models:
-    # 模型数据镜像（amd64）；本地 arm64 冒烟可用 VERIFACE_OCR_MODELS_IMAGE=veriface-ocr-models:local 覆盖
-    image: ${VERIFACE_OCR_MODELS_IMAGE:-udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:veriface-engine-models-minicpm-ocr-1.0}
-    command: ["sh", "-c", "cp -a /models/. /target/"]
-    volumes:
-      - ocr_models:/target
-    restart: "no"
-
   # 一次性把人脸 ONNX 模型从数据镜像复制到共享卷；供本地 face profile 使用（veriface-api 已内置模型）。
   face-models:
     # 生产可覆盖为 udpay/idswyft:veriface-face-models-1.0
@@ -16,17 +7,6 @@ services:
     volumes:
       - face_models:/target
     restart: "no"
-
-  ocr:
-    image: ${VERIFACE_OCR_IMAGE:-veriface-ocr:local}
-    restart: unless-stopped
-    depends_on:
-      ocr-models:
-        condition: service_completed_successfully
-    volumes:
-      - ocr_models:/models:ro
-    ports:
-      - "${OCR_PORT:-18499}:18499"
 
   veriface-api:
     image: ${VERIFACE_APP_IMAGE:-veriface-app:local}
@@ -37,8 +17,8 @@ services:
       PORT: "3001"
       DATABASE_URL: "${DATABASE_URL:?DATABASE_URL is required, e.g. postgresql://user:pass@host.docker.internal:5432/veriface?sslmode=disable}"
       FACE_MODEL_DIR: "/app/models/face"
-      OCR_PROVIDER: "${OCR_PROVIDER:-local}"
-      OCR_BASE_URL: "${OCR_BASE_URL:-http://ocr:18499/v1}"
+      OCR_PROVIDER: "${OCR_PROVIDER:-openrouter}"
+      OCR_BASE_URL: "${OCR_BASE_URL:-}"
       OCR_MODEL: "${OCR_MODEL:-}"
       OCR_API_KEY: "${OCR_API_KEY:-}"
       OCR_TIMEOUT_SECONDS: "${OCR_TIMEOUT_SECONDS:-}"
@@ -57,9 +37,6 @@ services:
       IDENTITY_FACE_WEBHOOK_HOST: "${IDENTITY_FACE_WEBHOOK_HOST:-}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      ocr:
-        condition: service_healthy
     ports:
       - "${VERIFACE_HTTP_PORT:-3001}:3001"
 
@@ -80,10 +57,14 @@ services:
     image: ${VERIFACE_FACE_IMAGE:-veriface-face:local}
     restart: unless-stopped
     depends_on:
-      ocr:
-        condition: service_healthy
       face-models:
         condition: service_completed_successfully
+    environment:
+      OCR_PROVIDER: "${OCR_PROVIDER:-openrouter}"
+      OCR_BASE_URL: "${OCR_BASE_URL:-}"
+      OCR_MODEL: "${OCR_MODEL:-}"
+      OCR_API_KEY: "${OCR_API_KEY:-}"
+      OCR_TIMEOUT_SECONDS: "${OCR_TIMEOUT_SECONDS:-}"
     volumes:
       - face_models:/app/models/face:ro
     command:
@@ -91,8 +72,6 @@ services:
       - "0.0.0.0:8092"
       - "-model-dir"
       - "/app/models/face"
-      - "-ocr-url"
-      - "http://ocr:18499/v1"
       - "-web-dir"
       - "/app/web/face"
     ports:
@@ -100,5 +79,4 @@ services:
 
 
 volumes:
-  ocr_models:
   face_models:

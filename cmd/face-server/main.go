@@ -14,6 +14,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -35,9 +36,7 @@ type server struct {
 	liveRatio         float64
 	modelVersion      string
 	ocr               llm.ChatModel
-	// promptTemplate 是 OCR 提示词模板。
-	promptTemplate string
-	orient         *direction.Normalizer
+	orient            *direction.Normalizer
 }
 
 func main() {
@@ -48,8 +47,6 @@ func main() {
 	livenessThreshold := flag.Float64("liveness-threshold", 0.85, "Per-frame live probability threshold")
 	liveRatio := flag.Float64("live-ratio", 0.5, "Minimum live frame ratio when no attack frame is present")
 	skipVerify := flag.Bool("skip-model-check", false, "Skip SHA-256 verification of model files")
-	ocrURL := flag.String("ocr-url", "http://127.0.0.1:18499/v1", "OpenAI-compatible MiniCPM-OCR base URL")
-	ocrModel := flag.String("ocr-model", "minicpm-ocr", "OCR model alias")
 	ocrModels := flag.String("ocr-models", "models/ppocr", "Directory containing doc_ori.onnx for OCR orientation normalization")
 	flag.Parse()
 
@@ -69,15 +66,30 @@ func main() {
 		defer runner.Close()
 	}
 
-	provider, err := openai.LookupProvider("local")
-	if err != nil {
-		log.Fatalf("load ocr provider: %v", err)
-	}
-	ocrClient, err := openai.NewClient(context.Background(), openai.Config{
-		Provider: provider, BaseURL: *ocrURL, Model: *ocrModel, Timeout: 3 * time.Minute,
-	})
-	if err != nil {
-		log.Fatalf("create ocr client: %v", err)
+	// OCR 按云端供应商环境变量初始化（OCR_PROVIDER 默认 openrouter）；
+	// 未配置密钥或供应商无效时仅关闭 /ocr，人脸与活体能力仍可独立使用。
+	var ocrClient llm.ChatModel
+	if provider, providerErr := openai.LookupProvider(envOrDefault("OCR_PROVIDER", "openrouter")); providerErr != nil {
+		log.Printf("ocr disabled: %v", providerErr)
+	} else {
+		var timeout time.Duration
+		if raw := strings.TrimSpace(os.Getenv("OCR_TIMEOUT_SECONDS")); raw != "" {
+			if seconds, convErr := strconv.Atoi(raw); convErr == nil && seconds > 0 {
+				timeout = time.Duration(seconds) * time.Second
+			}
+		}
+		client, clientErr := openai.NewClient(context.Background(), openai.Config{
+			Provider: provider,
+			BaseURL:  strings.TrimSpace(os.Getenv("OCR_BASE_URL")),
+			Model:    strings.TrimSpace(os.Getenv("OCR_MODEL")),
+			APIKey:   os.Getenv("OCR_API_KEY"),
+			Timeout:  timeout,
+		})
+		if clientErr != nil {
+			log.Printf("ocr disabled: %v", clientErr)
+		} else {
+			ocrClient = client
+		}
 	}
 
 	s := &server{
@@ -87,7 +99,6 @@ func main() {
 		liveRatio:         *liveRatio,
 		modelVersion:      engine.ModelVersion(),
 		ocr:               ocrClient,
-		promptTemplate:    provider.PromptTemplate,
 		orient:            orient,
 	}
 
@@ -325,7 +336,7 @@ func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (s *server) handleIndex(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"service": "minicpm-ocr face service",
+		"service": "veriface face/ocr service",
 		"endpoints": map[string]string{
 			"POST /ocr":      "multipart: image(1) + mode + optional fields",
 			"POST /action":   "multipart: image(1) + action + optional baseline",
@@ -429,6 +440,10 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "仅支持 POST")
 		return
 	}
+	if s.ocr == nil {
+		writeError(w, http.StatusBadGateway, "OCR_UNAVAILABLE", "OCR 服务未配置（请设置 OCR_PROVIDER 与 OCR_API_KEY）")
+		return
+	}
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "需要 multipart/form-data 请求")
 		return
@@ -442,7 +457,7 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "text"
 	}
-	prompt, isKIE := kie.PromptFor(mode, r.FormValue("fields"), s.promptTemplate)
+	prompt, isKIE := kie.PromptFor(mode, r.FormValue("fields"))
 
 	raw, err := readUpload(images[0])
 	if err != nil {
@@ -631,4 +646,11 @@ func largestBoxJSON(boxes []face.FaceBox) face.BoxJSON {
 		}
 	}
 	return best.JSON()
+}
+
+func envOrDefault(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return fallback
 }

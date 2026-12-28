@@ -7,6 +7,8 @@ import (
 	"time"
 	"unicode"
 
+	"golang.org/x/text/language"
+	"golang.org/x/text/language/display"
 	"golang.org/x/text/unicode/norm"
 
 	"veriface/internal/core/ocr/kie"
@@ -56,6 +58,90 @@ func ValidateDocumentIssuingCountry(documentType, issuingCountry string) *APIErr
 		return NewError("IDENTITY_DOCUMENT_COUNTRY_MISMATCH")
 	}
 	return nil
+}
+
+// suggestedDocumentTypeAliases 归一模型识别结果中的实际证件类型，收敛为
+// cpay-app 证件认证页可选项对应的五类：br_cin / br_rg / br_cnh / passport /
+// national_id（非巴西普通身份证件，含中国居民身份证）。
+var suggestedDocumentTypeAliases = map[string]string{
+	"br_cin":      "br_cin",
+	"cin":         "br_cin",
+	"br_rg":       "br_rg",
+	"rg":          "br_rg",
+	"br_cnh":      "br_cnh",
+	"cnh":         "br_cnh",
+	"passport":    "passport",
+	"passaporte":  "passport",
+	"national_id": "national_id",
+	"foreign_id":  "national_id",
+	"foreignid":   "national_id",
+}
+
+var documentSuggestionTypeLabels = map[string]string{
+	"br_cin":      "国民身份证 (CIN)",
+	"br_rg":       "州立身份证 (RG)",
+	"br_cnh":      "驾驶证 (CNH)",
+	"passport":    "护照 (Passaporte)",
+	"national_id": "外国身份证",
+}
+
+// NormalizeDocumentSuggestion 校验并归一模型识别出的实际国家与证件类型；
+// 任一字段无效或相互矛盾时返回空，避免错误提示给出不准确的选择建议。
+func NormalizeDocumentSuggestion(country, documentType string) (string, string) {
+	code := strings.ToUpper(strings.TrimSpace(country))
+	if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+		code = ""
+	} else if region, err := language.ParseRegion(code); err != nil || !region.IsCountry() {
+		code = ""
+	}
+	rawType := strings.ToLower(strings.TrimSpace(documentType))
+	if rawType == "cn_resident_id" || rawType == "china_resident_id" {
+		if code == "" {
+			code = "CN"
+		}
+		if code != "CN" {
+			return "", ""
+		}
+		return code, "national_id"
+	}
+	docType := suggestedDocumentTypeAliases[rawType]
+	switch docType {
+	case "br_cin", "br_rg", "br_cnh":
+		if code == "" {
+			code = "BR"
+		}
+		if code != "BR" {
+			return "", ""
+		}
+	case "passport":
+		if code == "" {
+			return "", ""
+		}
+	case "national_id":
+		if code == "" || code == "BR" {
+			return "", ""
+		}
+	default:
+		return "", ""
+	}
+	return code, docType
+}
+
+// documentSuggestionText 生成错误文案中的中文选择建议；类型标签与 cpay-app 证件认证页选项一致。
+func documentSuggestionText(country, documentType string) string {
+	label, ok := documentSuggestionTypeLabels[documentType]
+	if !ok {
+		return ""
+	}
+	region, err := language.ParseRegion(strings.ToUpper(strings.TrimSpace(country)))
+	if err != nil {
+		return ""
+	}
+	name := strings.TrimSpace(display.SimplifiedChinese.Regions().Name(region))
+	if name == "" || name == region.String() {
+		return ""
+	}
+	return "建议选择国家：" + name + "，证件类型：" + label + "。"
 }
 
 // BackOptional 表示该证件类型允许缺少背面（护照、CNH）。
@@ -158,7 +244,7 @@ func ValidateDocumentExtraction(documentType string, extracted *DocumentExtracti
 		return "", NewError("IDENTITY_DOCUMENT_FIELDS_UNREADABLE")
 	}
 	if !extracted.Success {
-		return "", NewError(extracted.ErrorCode)
+		return "", NewDocumentMismatchError(extracted.ErrorCode, extracted.SuggestedCountry, extracted.SuggestedDocumentType)
 	}
 	if extracted.IsExpired {
 		if documentType == "passport" {

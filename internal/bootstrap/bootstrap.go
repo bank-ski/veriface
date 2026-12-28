@@ -216,7 +216,6 @@ func buildEngine(cfg infra.Config) (app.Engine, func(), error) {
 			closeFn()
 		}
 	}
-	engine := &infra.CoreEngine{Face: faceEngine, OCR: ocrClient, Orient: orient,
-		ImageMode: cfg.OCRImageMode, PromptTemplate: provider.PromptTemplate}
+	engine := &infra.CoreEngine{Face: faceEngine, OCR: ocrClient, Orient: orient, ImageMode: cfg.OCRImageMode}
 	return engine, closeAll, nil
 }

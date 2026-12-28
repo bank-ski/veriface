@@ -55,7 +55,7 @@ flowchart TD
 
 - 正反面字节相同：`front`/`back` 字节完全相同时，非 `br_cnh` 返回 `422 IDENTITY_DOCUMENT_DUPLICATE_SIDES`，`br_cnh` 忽略背面；主链路不做同源检测，字节不同的同源变体（PS/裁剪/缩放）正常进入识别流程；
 - 支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；`passport` 与 `br_cnh` 允许仅传正面，其余类型缺背面返回 `400 IDENTITY_DOCUMENT_BACK_REQUIRED`；
-- 国家与证件类型：`issuing_country` 与 `document_type` 随请求进入 `CoreEngine.ExtractDocument`，模型抽取字段时一并判断；不符返回 `422 IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`。未传 `issuing_country` 时护照/外国身份证只校验证件类型，巴西证件按巴西校验；带票据建档复用 verify 已校验的结果，并校验签发国与票据一致；
+- 国家与证件类型：`issuing_country` 与 `document_type` 随请求进入 `CoreEngine.ExtractDocument`，模型抽取字段时一并判断；不符返回 `422 IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`，模型识别出实际证件时错误体附带 `suggested_country`/`suggested_document_type`（`br_cin`/`br_rg`/`br_cnh`/`passport`/`national_id`，与 cpay-app 证件认证页选项对应），`message` 追加应选择的国家与证件类型。未传 `issuing_country` 时护照/外国身份证只校验证件类型，巴西证件按巴西校验；带票据建档复用 verify 已校验的结果，并校验签发国与票据一致；
 - 清晰人像：`face.Engine.ExtractPortrait` 以 YuNet 检测置信度阈值、五点关键点有效、人脸区域非空与 SFace 向量有效判定清晰人像；无法提取时返回 `422 IDENTITY_DOCUMENT_NO_FACE`（护照返回 `IDENTITY_PASSPORT_INVALID`）；提取结果包含 512×512 JPEG 人像裁剪图与 128 维向量；
 - 年龄校验：建档与核验要求识别出可解析的 `birth_date` 且申请人已满 18 周岁；缺失或无法解析返回 `422 IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE`，未满 18 周岁返回 `422 IDENTITY_DOCUMENT_UNDERAGE`，预识别不校验年龄；
 - 号码规则：`passport` 与 `national_id` 允许未识别到证件号（跳过查重，指纹写 `NULL`）；其余类型缺失/非法返回 `422 IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID`；
@@ -83,7 +83,7 @@ flowchart TD
     H -->|否| I["200 返回 {full_name, document_number: 空, cpf}"]
 ```
 
-要点：不传 `user_id`，不写档案与历史；只识别姓名与 CPF（CPF 仅卡面印刷且校验位有效时返回，无 CPF 为空字符串、可由用户手填），不提取证件号（`document_number` 固定空字符串）；模型按 `issuing_country` 与 `document_type` 判断证件是否符合所选国家与证件类型，不匹配返回 422；已上传的正反面一起送模型；仅请求参数非法或引擎不可用返回其它非 200。
+要点：不传 `user_id`，不写档案与历史；只识别姓名与 CPF（CPF 仅卡面印刷且校验位有效时返回，无 CPF 为空字符串、可由用户手填），不提取证件号（`document_number` 固定空字符串）；模型按 `issuing_country` 与 `document_type` 判断证件是否符合所选国家与证件类型，不匹配返回 422 并附带 `suggested_country`/`suggested_document_type` 建议字段；已上传的正反面一起送模型；仅请求参数非法或引擎不可用返回其它非 200。
 
 ## 只读核验与票据复用
 
@@ -230,7 +230,7 @@ flowchart LR
 | 活体挑战已过期 | `LIVENESS_CHALLENGE_EXPIRED` | 410 |
 | 档案并发变化或条件删除不匹配 | `IDENTITY_CHANGED` | 412 |
 | 正反面字节相同 | `IDENTITY_DOCUMENT_DUPLICATE_SIDES` | 422 |
-| 证件签发国家/类型与所选不符 | `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH` | 422 |
+| 证件签发国家/类型与所选不符 | `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`（可附 `suggested_country`/`suggested_document_type`） | 422 |
 | 证件无人像 / 护照无效 | `IDENTITY_DOCUMENT_NO_FACE` / `IDENTITY_PASSPORT_INVALID` | 422 |
 | 活体动作未按要求完成 / 静默活体失败 | `LIVENESS_ACTION_MISMATCH` / `FACE_DEMO_LIVENESS_FAILED` | 422 |
 | 证件 / 护照已过期 | `IDENTITY_DOCUMENT_EXPIRED` / `IDENTITY_PASSPORT_EXPIRED` | 422 |

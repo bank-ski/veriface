@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"veriface/internal/core/llm"
 	"veriface/internal/core/ocr/kie"
 )
 
@@ -44,23 +43,14 @@ func TestCoreEngineFieldsForUsesDocumentPreset(t *testing.T) {
 
 func TestCoreEnginePromptFor(t *testing.T) {
 	fields := []string{"name", "cpf"}
-	// 提示词模板为空时按本地 MiniCPM 模板：官方 KIE 句，不带输出示例。
-	local := (&CoreEngine{}).promptFor(fields, false)
-	if !strings.HasPrefix(local, `Extract the "name", "cpf". Format the output as a JSON object with keys: "name", "cpf".`) {
-		t.Fatalf("local prompt = %q", local)
-	}
-	if strings.Contains(local, "Example output:") {
-		t.Fatalf("local prompt should not append example: %q", local)
-	}
-
-	cloud := (&CoreEngine{PromptTemplate: llm.PromptTemplateCloud}).promptFor(fields, false)
-	if !strings.Contains(cloud, "示例输出：") || !strings.Contains(cloud, "- cpf：") {
-		t.Fatalf("cloud prompt = %q", cloud)
+	prompt := (&CoreEngine{}).promptFor(fields, false)
+	if !strings.Contains(prompt, "示例输出：") || !strings.Contains(prompt, "- cpf：") {
+		t.Fatalf("prompt = %q", prompt)
 	}
 
 	multi := (&CoreEngine{}).promptFor(fields, true)
-	if !strings.HasPrefix(multi, "2 images are provided: image 1 = front side, image 2 = back side.") ||
-		!strings.HasSuffix(multi, local) {
+	if !strings.HasPrefix(multi, "提供 2 张图片：图片 1 = 正面，图片 2 = 反面。") ||
+		!strings.HasSuffix(multi, prompt) {
 		t.Fatalf("multi prompt = %q", multi)
 	}
 }

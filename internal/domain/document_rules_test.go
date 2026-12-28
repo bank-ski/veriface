@@ -232,3 +232,62 @@ func TestValidateDocumentIssuingCountry(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeDocumentSuggestion(t *testing.T) {
+	for _, tc := range []struct {
+		country, documentType string
+		wantCountry, wantType string
+	}{
+		{"BR", "br_rg", "BR", "br_rg"},
+		{"", "br_cin", "BR", "br_cin"},
+		{"br", "cnh", "BR", "br_cnh"},
+		{"US", "passport", "US", "passport"},
+		{"CN", "cn_resident_id", "CN", "national_id"},
+		{"CN", "national_id", "CN", "national_id"},
+		{"BR", "national_id", "", ""},
+		{"US", "br_rg", "", ""},
+		{"USA", "passport", "", ""},
+		{"", "passport", "", ""},
+		{"BR", "unknown", "", ""},
+	} {
+		country, docType := NormalizeDocumentSuggestion(tc.country, tc.documentType)
+		if country != tc.wantCountry || docType != tc.wantType {
+			t.Fatalf("NormalizeDocumentSuggestion(%q,%q) = %q/%q, want %q/%q",
+				tc.country, tc.documentType, country, docType, tc.wantCountry, tc.wantType)
+		}
+	}
+}
+
+func TestNewDocumentMismatchError(t *testing.T) {
+	apiErr := NewDocumentMismatchError("IDENTITY_DOCUMENT_TYPE_MISMATCH", "BR", "br_rg")
+	if apiErr.Status != 422 || apiErr.Code != "IDENTITY_DOCUMENT_TYPE_MISMATCH" ||
+		apiErr.SuggestedCountry != "BR" || apiErr.SuggestedDocumentType != "br_rg" {
+		t.Fatalf("mismatch error = %+v", apiErr)
+	}
+	if !strings.Contains(apiErr.Message, "建议选择国家：巴西，证件类型：州立身份证 (RG)。") {
+		t.Fatalf("mismatch message missing suggestion: %q", apiErr.Message)
+	}
+	// 非国家/类型不符错误不携带建议。
+	expired := NewDocumentMismatchError("IDENTITY_DOCUMENT_EXPIRED", "BR", "br_rg")
+	if expired.SuggestedCountry != "" || expired.SuggestedDocumentType != "" ||
+		strings.Contains(expired.Message, "建议选择") {
+		t.Fatalf("expired error should not carry suggestion: %+v", expired)
+	}
+	// 模型建议缺失或矛盾时保留原错误文案。
+	fallback := NewDocumentMismatchError("IDENTITY_DOCUMENT_COUNTRY_MISMATCH", "US", "br_rg")
+	if fallback.SuggestedCountry != "" || fallback.SuggestedDocumentType != "" ||
+		fallback.Message != ErrorCatalog["IDENTITY_DOCUMENT_COUNTRY_MISMATCH"].Message {
+		t.Fatalf("invalid suggestion should fallback: %+v", fallback)
+	}
+}
+
+func TestValidateDocumentExtractionCarriesSuggestion(t *testing.T) {
+	_, apiErr := ValidateDocumentExtraction("br_cin", &DocumentExtractionOutcome{
+		Success: false, ErrorCode: "IDENTITY_DOCUMENT_TYPE_MISMATCH",
+		SuggestedCountry: "BR", SuggestedDocumentType: "br_rg",
+	}, true)
+	if apiErr == nil || apiErr.Code != "IDENTITY_DOCUMENT_TYPE_MISMATCH" ||
+		apiErr.SuggestedCountry != "BR" || apiErr.SuggestedDocumentType != "br_rg" {
+		t.Fatalf("extraction mismatch error = %+v", apiErr)
+	}
+}

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # UDPay 身份适配层：仅 udpay，内置人脸 ONNX 模型与 doc_ori 方向分类模型；不含采集页。
-# face-server 与采集页分别为 veriface-face、veriface-frontend 镜像；OCR 协议服务由 Dockerfile.onnx-engine 构建。
+# face-server 与采集页分别为 veriface-face、veriface-frontend 镜像；OCR 由云端模型服务提供（不内置 OCR 推理服务）。
 # 构建机必须存在 models/face 下 3 个人脸模型与 models/ppocr/doc_ori.onnx（模型不入库，来源见 models/README）。
 #
 # 运行镜像使用 Debian 与 ONNX Runtime 官方 CPU 共享库。

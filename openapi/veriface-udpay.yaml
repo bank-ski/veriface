@@ -129,8 +129,9 @@ paths:
         带 `X-Identity-Verification-ID` 时复用 verify 票据（校验用户/证件类型/签发国/原图摘要一致），不再重复识别；
         `X-Identity-Include-Document-Fields` 校验字段回执 HMAC 后可返回识别字段（不匹配返回 403）。
         识别时同时校验证件是否符合 `document_type` 与 `issuing_country`，不符返回 422
-        `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`；提取清晰人像裁剪图与
-        人脸向量，档案只保存人像裁剪图与人脸向量（不保存证件正反面完整照片）。
+        `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`；模型能识别实际证件时，
+        错误响应附带 `suggested_country` / `suggested_document_type`，`message` 中补充应选择的国家与证件类型；
+        提取清晰人像裁剪图与人脸向量，档案只保存人像裁剪图与人脸向量（不保存证件正反面完整照片）。
         成功返回 201 Profile；正反面字节相同时除 br_cnh 外返回 422。
       security:
         - ApiKeyAuth: []
@@ -169,7 +170,8 @@ paths:
         完成建档同等的证件判定（识别、国家与证件类型、清晰人像、姓名、有效期、出生日期与 18 周岁最低年龄、号码、查重、用户绑定），不写档案；
         通过后签发 10 分钟有效的 `verification_id`（加密保存字段、人像裁剪图与人脸向量），供 `/documents` 建档复用；
         证件不符合 `document_type` 与 `issuing_country` 时返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` /
-        `IDENTITY_DOCUMENT_TYPE_MISMATCH`。
+        `IDENTITY_DOCUMENT_TYPE_MISMATCH`；模型能识别实际证件时，错误响应附带
+        `suggested_country` / `suggested_document_type`，`message` 中补充应选择的国家与证件类型。
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -201,7 +203,9 @@ paths:
       description: |
         只识别姓名与 CPF，返回 `{full_name, document_number, cpf}`（`document_number` 固定空字符串，保留兼容）；
         不传 `user_id`，不写库。模型同时校验证件是否符合 `document_type` 与 `issuing_country`，
-        不符合时返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` 或 `IDENTITY_DOCUMENT_TYPE_MISMATCH`。
+        不符合时返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` 或 `IDENTITY_DOCUMENT_TYPE_MISMATCH`；
+        模型能识别实际证件时，错误响应附带 `suggested_country` / `suggested_document_type`，
+        `message` 中补充应选择的国家与证件类型。
         识别失败、输出截断或正反面字节相同（br_cnh 除外）时返回空字段，HTTP 状态仍为 200。
       security:
         - ApiKeyAuth: []
@@ -571,6 +575,15 @@ components:
         requestId:
           type: string
           example: req_3f9a2c8e4b1d4e6f8a0b1c2d
+        suggested_country:
+          type: string
+          description: 证件国家/类型不符且模型识别出实际证件时返回，实际签发国（ISO 3166-1 alpha-2 大写代码）
+          example: BR
+        suggested_document_type:
+          type: string
+          enum: [br_cin, br_rg, br_cnh, passport, national_id]
+          description: 证件国家/类型不符且模型识别出实际证件时返回，对应 cpay-app 证件认证页的证件类型选项；national_id 表示非巴西普通身份证件
+          example: br_rg
     HealthLiveResponse:
       type: object
       required: [status]

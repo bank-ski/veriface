@@ -332,7 +332,7 @@ func (s *Service) PreviewDocument(ctx context.Context, documentType, issuingCoun
 		return nil, domain.NewError("FACE_DEMO_UNAVAILABLE")
 	}
 	if out != nil && out.ErrorCode != "" {
-		return nil, domain.NewError(out.ErrorCode)
+		return nil, domain.NewDocumentMismatchError(out.ErrorCode, out.SuggestedCountry, out.SuggestedDocumentType)
 	}
 	fields := domain.ResolvePreviewFields(out)
 	return &PreviewResult{

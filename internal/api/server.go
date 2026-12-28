@@ -151,8 +151,10 @@ func (s *Server) Handler() http.Handler {
 		if s.Config.RateLimitEnabled && !isHealthPath(r.URL.Path) && !limiter.allow(peer) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusTooManyRequests)
-			if err := json.NewEncoder(w).Encode(errorBody(requestID, "RATE_LIMIT_EXCEEDED",
-				domain.CatalogMessage("RATE_LIMIT_EXCEEDED"))); err != nil {
+			if err := json.NewEncoder(w).Encode(errorBody(requestID, &domain.APIError{
+				Status: http.StatusTooManyRequests, Code: "RATE_LIMIT_EXCEEDED",
+				Message: domain.CatalogMessage("RATE_LIMIT_EXCEEDED"),
+			})); err != nil {
 				slog.Warn("写限流响应失败", "err", err)
 			}
 			return

@@ -15,7 +15,7 @@
 | 采集页前端 | `veriface-frontend`（`/identity/face`），启动时调 `/session-exchange` 轮换令牌，随后携带 `X-Face-Embed-Token` 调用 `/session-info` 与 `/capture` |
 | `udpay` | `cmd/udpay` + `internal/bootstrap` + `internal/{api,app,domain,infra}`（`/api/v2/identities/*`） |
 | `CoreEngine` | 进程内 `internal/core/face`（ONNX）+ `internal/core/ocr/kie` + `internal/core/ocr/direction` |
-| `llama-server` | MiniCPM-OCR 推理服务（`OCR_BASE_URL`，默认 `:18499`） |
+| `云端 OCR 模型服务` | OpenAI 兼容云端推理服务（`OCR_PROVIDER` 默认 `openrouter`，须配置 `OCR_API_KEY`） |
 | PostgreSQL | 外部库 `public` schema（档案表 + 适配层 5 张表） |
 
 ## 1. 证件预识别（POST /documents/preview）
@@ -32,7 +32,7 @@ flowchart TD
     G1 --> H{"OCR_IMAGE_MODE=multi 且有背面?"}
     H -->|是| I["ChatJSON([front, back])"]
     H -->|否| J["读正面，缺字段补 back"]
-    I --> K["llama-server /v1/chat/completions"]
+    I --> K["云端 OCR 模型服务 /chat/completions"]
     J --> K
     K --> L["过期/截断降级空字段，否则返回 full_name / document_number / cpf"]
 ```
@@ -43,12 +43,12 @@ sequenceDiagram
     participant C as 业务后端
     participant U as udpay
     participant E as CoreEngine
-    participant L as llama-server
+    participant L as 云端 OCR 模型服务
 
     C->>U: POST /api/v2/identities/documents/preview（multipart + X-API-Key）
     U->>E: ExtractPreview(document_type, 归档图 front/back)
     E->>E: doc-ori 方向归一
-    E->>L: POST /v1/chat/completions（json_schema）
+    E->>L: POST /chat/completions（json_object）
     L-->>E: JSON
     E-->>U: full_name / document_number / cpf / is_expired
     U-->>C: 200 {full_name, document_number, cpf}
@@ -77,7 +77,7 @@ sequenceDiagram
     participant C as 业务后端
     participant U as udpay
     participant E as CoreEngine
-    participant L as llama-server
+    participant L as 云端 OCR 模型服务
     participant P as PostgreSQL
 
     C->>U: POST /api/v2/identities/documents/verify（multipart + X-API-Key）

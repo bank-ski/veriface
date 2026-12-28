@@ -94,19 +94,19 @@ func captureOCRSizes(t *testing.T) (*httptest.Server, *[]image.Point) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"minicpm-ocr","choices":[{"finish_reason":"stop","message":{"content":"{\"name\":\"###\",\"cpf\":\"###\"}"}}]}`))
+		_, _ = w.Write([]byte(`{"model":"stub-model","choices":[{"finish_reason":"stop","message":{"content":"{\"name\":\"###\",\"cpf\":\"###\"}"}}]}`))
 	}))
 	return server, &sizes
 }
 
-// localChatModel 返回指向给定地址的 local 供应商客户端，供桩模型服务测试使用。
-func localChatModel(t *testing.T, baseURL string) llm.ChatModel {
+// stubChatModel 返回指向给定地址的云端供应商客户端，供桩模型服务测试使用。
+func stubChatModel(t *testing.T, baseURL string) llm.ChatModel {
 	t.Helper()
-	provider, err := openai.LookupProvider("local")
+	provider, err := openai.LookupProvider("deepseek")
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := openai.NewClient(context.Background(), openai.Config{Provider: provider, BaseURL: baseURL})
+	client, err := openai.NewClient(context.Background(), openai.Config{Provider: provider, BaseURL: baseURL, APIKey: "test-key"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestCoreEngineNormalizesOrientationBeforeOCR(t *testing.T) {
 	defer server.Close()
 
 	engine := &CoreEngine{
-		OCR:       localChatModel(t, server.URL),
+		OCR:       stubChatModel(t, server.URL),
 		Orient:    direction.New(docOriRunner{output: []float32{0, 0, 0, 1}}),
 		ImageMode: "single",
 	}
@@ -147,7 +147,7 @@ func TestCoreEngineWithoutOrientationModelKeepsOriginal(t *testing.T) {
 	defer server.Close()
 
 	engine := &CoreEngine{
-		OCR:       localChatModel(t, server.URL),
+		OCR:       stubChatModel(t, server.URL),
 		ImageMode: "single",
 	}
 	front := orientationTestPNG(t, 96, 48)

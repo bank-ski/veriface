@@ -11,8 +11,6 @@ import (
 
 // 结构化输出方式，决定 ChatJSON 发送的 response_format。
 const (
-	// ResponseFormatJSONSchema 用 JSON Schema 约束输出结构。
-	ResponseFormatJSONSchema = "json_schema"
 	// ResponseFormatJSONObject 只要求输出合法 JSON 对象，键集由提示词约束。
 	ResponseFormatJSONObject = "json_object"
 	// ResponseFormatNone 不发送 response_format。
@@ -27,8 +25,6 @@ type Provider struct {
 	Model   string
 	// ResponseFormat 是该供应商支持的结构化输出方式。
 	ResponseFormat string
-	// PromptTemplate 是该供应商使用的提示词模板。
-	PromptTemplate string
 	// ExtraFields 是随请求发送的供应商私有请求体字段，用于关闭思考模式；为空表示不需要。
 	ExtraFields map[string]any
 	// Timeout / ImageMaxSide 是供应商默认请求超时与图片长边上限。
@@ -38,23 +34,13 @@ type Provider struct {
 	RequiresAPIKey bool
 }
 
-// providers 是内置供应商。
+// providers 是内置供应商（仅云端视觉大模型）。
 var providers = map[string]Provider{
-	"local": {
-		Name:           "local",
-		BaseURL:        "http://127.0.0.1:18499/v1",
-		Model:          "minicpm-ocr",
-		ResponseFormat: ResponseFormatJSONSchema,
-		PromptTemplate: llm.PromptTemplateMiniCPM,
-		Timeout:        5 * time.Minute,
-		ImageMaxSide:   llm.DefaultImageMaxSide,
-	},
 	"deepseek": {
 		Name:           "deepseek",
 		BaseURL:        "https://api.deepseek.com/v1",
 		Model:          "deepseek-flash",
 		ResponseFormat: ResponseFormatJSONObject,
-		PromptTemplate: llm.PromptTemplateCloud,
 		ExtraFields:    map[string]any{"thinking": map[string]any{"type": "disabled"}},
 		Timeout:        60 * time.Second,
 		ImageMaxSide:   llm.DefaultImageMaxSide,
@@ -65,7 +51,6 @@ var providers = map[string]Provider{
 		BaseURL:        "https://openrouter.ai/api/v1",
 		Model:          "qwen/qwen3.7-flash",
 		ResponseFormat: ResponseFormatJSONObject,
-		PromptTemplate: llm.PromptTemplateCloud,
 		ExtraFields:    map[string]any{"reasoning": map[string]any{"effort": "none"}},
 		Timeout:        60 * time.Second,
 		ImageMaxSide:   llm.DefaultImageMaxSide,

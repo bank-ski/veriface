@@ -79,9 +79,9 @@ func testClient(t *testing.T, providerName, apiKey string, server *httptest.Serv
 	return client
 }
 
-func TestChatJSONSendsSchema(t *testing.T) {
+func TestChatJSONSendsJSONObject(t *testing.T) {
 	server, captured := stubServer(t, http.StatusOK, completion(`{"name":"MARIA","cpf":"###"}`, "stop"))
-	client := testClient(t, "local", "", server)
+	client := testClient(t, "deepseek", "test-key", server)
 
 	result, err := client.ChatJSON(context.Background(), [][]byte{testPNG(t)}, "extract", 1024, []string{"name", "cpf"})
 	if err != nil {
@@ -90,45 +90,33 @@ func TestChatJSONSendsSchema(t *testing.T) {
 	if result.Text != `{"name":"MARIA","cpf":"###"}` || result.FinishReason != "stop" || result.Truncated() {
 		t.Fatalf("result: %+v", result)
 	}
-	if result.PromptTokens != 31 || result.CompletionTokens != 7 || result.Model != "minicpm-ocr" {
+	if result.PromptTokens != 31 || result.CompletionTokens != 7 || result.Model != "deepseek-flash" {
 		t.Fatalf("usage / model: %+v", result)
 	}
 	if captured.Method != http.MethodPost || captured.Path != "/v1/chat/completions" {
 		t.Fatalf("request: %s %s", captured.Method, captured.Path)
 	}
 	assertSystemMessage(t, captured.Body, llm.DefaultSystemPrompt)
-	if _, has := captured.Header["Authorization"]; has {
-		t.Fatalf("local provider must not send credentials: %v", captured.Header)
+	if got := captured.Header.Get("Authorization"); got != "Bearer test-key" {
+		t.Fatalf("Authorization: %q", got)
 	}
-	if captured.Body["model"] != "minicpm-ocr" || captured.Body["max_tokens"] != float64(1024) ||
+	if captured.Body["model"] != "deepseek-flash" || captured.Body["max_tokens"] != float64(1024) ||
 		captured.Body["temperature"] != float64(0) {
 		t.Fatalf("payload: %v", captured.Body)
 	}
 	format, _ := captured.Body["response_format"].(map[string]any)
-	if format["type"] != "json_schema" {
+	if format["type"] != "json_object" || len(format) != 1 {
 		t.Fatalf("response_format: %v", captured.Body["response_format"])
 	}
-	schema := format["json_schema"].(map[string]any)["schema"].(map[string]any)
-	if schema["type"] != "object" || schema["additionalProperties"] != false {
-		t.Fatalf("schema: %v", schema)
-	}
-	properties := schema["properties"].(map[string]any)
-	if len(properties) != 2 || properties["cpf"].(map[string]any)["type"] != "string" {
-		t.Fatalf("schema properties: %v", properties)
-	}
-	if len(schema["required"].([]any)) != 2 {
-		t.Fatalf("schema required: %v", schema)
-	}
-	for _, key := range []string{"reasoning", "thinking", "reasoning_effort", "max_completion_tokens"} {
-		if _, has := captured.Body[key]; has {
-			t.Fatalf("local payload should not carry %q: %v", key, captured.Body)
-		}
+	thinking, _ := captured.Body["thinking"].(map[string]any)
+	if thinking["type"] != "disabled" {
+		t.Fatalf("thinking: %v", captured.Body["thinking"])
 	}
 }
 
 func TestChatSendsMultipleImages(t *testing.T) {
 	server, captured := stubServer(t, http.StatusOK, completion(`{"name":"MARIA"}`, "stop"))
-	client := testClient(t, "local", "", server)
+	client := testClient(t, "deepseek", "test-key", server)
 
 	second := append([]byte(nil), testPNG(t)...)
 	if _, err := client.Chat(context.Background(), [][]byte{testPNG(t), second}, "two images", 16); err != nil {
@@ -213,12 +201,12 @@ func assertSystemMessage(t *testing.T, body map[string]any, want string) {
 
 func TestSystemPromptOverride(t *testing.T) {
 	server, captured := stubServer(t, http.StatusOK, completion(`{"name":"MARIA"}`, "stop"))
-	provider, err := LookupProvider("local")
+	provider, err := LookupProvider("deepseek")
 	if err != nil {
 		t.Fatal(err)
 	}
 	client, err := NewClient(context.Background(), Config{
-		Provider: provider, BaseURL: server.URL + "/v1", SystemPrompt: "custom system prompt",
+		Provider: provider, BaseURL: server.URL + "/v1", APIKey: "test-key", SystemPrompt: "custom system prompt",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +219,7 @@ func TestSystemPromptOverride(t *testing.T) {
 
 func TestChatReportsTruncation(t *testing.T) {
 	server, _ := stubServer(t, http.StatusOK, completion(`{"name":"MARIA","cp`, "length"))
-	client := testClient(t, "local", "", server)
+	client := testClient(t, "deepseek", "test-key", server)
 
 	result, err := client.ChatJSON(context.Background(), [][]byte{testPNG(t)}, "extract", 8, []string{"name", "cpf"})
 	if err != nil {
@@ -244,12 +232,12 @@ func TestChatReportsTruncation(t *testing.T) {
 
 func TestConfigOverridesProvider(t *testing.T) {
 	server, captured := stubServer(t, http.StatusOK, completion("{}", "stop"))
-	provider, err := LookupProvider("local")
+	provider, err := LookupProvider("deepseek")
 	if err != nil {
 		t.Fatal(err)
 	}
 	client, err := NewClient(context.Background(), Config{
-		Provider: provider, BaseURL: server.URL + "/custom/", Model: "other-model",
+		Provider: provider, BaseURL: server.URL + "/custom/", Model: "other-model", APIKey: "test-key",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +264,7 @@ func TestErrorsClassified(t *testing.T) {
 	}
 	for _, tc := range cases {
 		server, _ := stubServer(t, tc.status, tc.body)
-		client := testClient(t, "local", "", server)
+		client := testClient(t, "deepseek", "test-key", server)
 		_, err := client.ChatJSON(context.Background(), [][]byte{testPNG(t)}, "extract", 16, []string{"name"})
 		assertKind(t, err, tc.kind, tc.status)
 	}
@@ -285,7 +273,7 @@ func TestErrorsClassified(t *testing.T) {
 func TestRejectedErrorTruncatesMessage(t *testing.T) {
 	long := strings.Repeat("x", maxErrorMessage+50)
 	server, _ := stubServer(t, http.StatusBadRequest, map[string]any{"error": map[string]any{"message": long}})
-	client := testClient(t, "local", "", server)
+	client := testClient(t, "deepseek", "test-key", server)
 
 	_, err := client.ChatJSON(context.Background(), [][]byte{testPNG(t)}, "extract", 16, []string{"name"})
 	assertKind(t, err, KindRejected, http.StatusBadRequest)
@@ -300,11 +288,11 @@ func TestUnavailableErrors(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		_, _ = w.Write([]byte(`{}`))
 	}))
-	provider, err := LookupProvider("local")
+	provider, err := LookupProvider("deepseek")
 	if err != nil {
 		t.Fatal(err)
 	}
-	slowClient, err := NewClient(context.Background(), Config{Provider: provider, BaseURL: slow.URL, Timeout: 50 * time.Millisecond})
+	slowClient, err := NewClient(context.Background(), Config{Provider: provider, BaseURL: slow.URL, APIKey: "test-key", Timeout: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +303,7 @@ func TestUnavailableErrors(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closedURL := closed.URL
 	closed.Close()
-	closedClient, err := NewClient(context.Background(), Config{Provider: provider, BaseURL: closedURL, Timeout: time.Second})
+	closedClient, err := NewClient(context.Background(), Config{Provider: provider, BaseURL: closedURL, APIKey: "test-key", Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

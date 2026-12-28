@@ -116,18 +116,9 @@ func (c *Client) Chat(ctx context.Context, images [][]byte, prompt string, maxTo
 }
 
 // ChatJSON 按供应商的结构化输出方式约束响应。
-func (c *Client) ChatJSON(ctx context.Context, images [][]byte, prompt string, maxTokens int, fields []string) (llm.Result, error) {
+func (c *Client) ChatJSON(ctx context.Context, images [][]byte, prompt string, maxTokens int, _ []string) (llm.Result, error) {
 	var format map[string]any
-	switch c.responseFormat {
-	case ResponseFormatJSONSchema:
-		format = map[string]any{
-			"type": "json_schema",
-			"json_schema": map[string]any{
-				"name":   "document_fields",
-				"schema": llm.FieldSchema(fields),
-			},
-		}
-	case ResponseFormatJSONObject:
+	if c.responseFormat == ResponseFormatJSONObject {
 		format = map[string]any{"type": "json_object"}
 	}
 	return c.generate(ctx, images, prompt, maxTokens, format)

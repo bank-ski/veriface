@@ -7,7 +7,7 @@ description: 发布 veriface 采集页 frontend 镜像（udpay/idswyft:veriface-
 
 ## 目标与事实源
 
-只用于发布独立采集页镜像；API 镜像使用 `release-veriface-api`，OCR engine 使用 `release-veriface-ocr`。
+只用于发布独立采集页镜像；API 镜像使用 `release-veriface-api`。
 
 先读：
 
@@ -30,7 +30,7 @@ udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:veriface-frontend-<RELEAS
 
 ## 前置检查
 
-1. 确认 RELEASE 符合 `<YYYYMMDD>-<N>`，并与同批次 API/OCR 使用同一 RELEASE。
+1. 确认 RELEASE 符合 `<YYYYMMDD>-<N>`，并与同批次 API 使用同一 RELEASE。
 2. 登录 udpay registry：
 
 ```bash

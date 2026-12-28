@@ -20,7 +20,7 @@ tags:
   - name: Face
     description: 人脸检测、比对、活体与动作判定
   - name: OCR
-    description: OCR 代理（固定 local 供应商，经 doc-ori 方向归一后调用大模型）
+    description: OCR 代理（按 OCR_PROVIDER 云端供应商配置，经 doc-ori 方向归一后调用大模型）
   - name: Health
     description: 健康与端点索引
 paths:
@@ -56,9 +56,10 @@ paths:
       summary: OCR / 证件 KIE 识别代理
       operationId: ocr
       description: |
-        先经 doc-ori 方向归一（模型缺失/失败时保留原图），再经固定 `local` 供应商调用 `-ocr-url`
-        指定的 OpenAI 兼容模型服务，默认 `max_tokens=4096`，不传 `response_format`。
-        `mode` 支持官方任务指令（`text`/`table`/`formula`/`seal`/`chart`）、`custom`（配合 `fields`）
+        先经 doc-ori 方向归一（模型缺失/失败时保留原图），再按环境变量 `OCR_PROVIDER`（默认 `openrouter`，
+        可选 `deepseek`）、`OCR_API_KEY`、`OCR_BASE_URL`、`OCR_MODEL`、`OCR_TIMEOUT_SECONDS` 调用云端
+        OpenAI 兼容模型服务，默认 `max_tokens=4096`，不传 `response_format`；未配置有效供应商或密钥时返回 502 `OCR_UNAVAILABLE`。
+        `mode` 支持任务指令（`text`/`table`/`formula`/`seal`/`chart`）、`custom`（配合 `fields`）
         以及证件预设 `br_rg`/`br_cin`/`br_cnh`（其余值回退 `text`）。
         KIE 模式返回 `fields`；巴西证件会校验 CPF 校验位并做 CNH 的 CPF 回收、RG 号码形状校验。
       security: []
@@ -320,7 +321,7 @@ components:
       properties:
         service:
           type: string
-          example: minicpm-ocr face service
+          example: veriface face/ocr service
         endpoints:
           type: object
           additionalProperties:

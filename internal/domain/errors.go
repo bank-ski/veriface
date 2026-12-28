@@ -58,9 +58,11 @@ var ErrorCatalog = map[string]struct {
 
 // APIError 是业务错误（对应 C# UdpayApiException）。
 type APIError struct {
-	Status  int
-	Code    string
-	Message string
+	Status                int
+	Code                  string
+	Message               string
+	SuggestedCountry      string // 模型识别出的实际签发国（ISO 3166-1 alpha-2），仅国家/类型不符时非空
+	SuggestedDocumentType string // 模型识别出的实际证件类型，仅国家/类型不符时非空
 }
 
 func (e *APIError) Error() string { return e.Code + ": " + e.Message }
@@ -73,6 +75,24 @@ func NewError(code string) *APIError {
 		code = "INTERNAL_ERROR"
 	}
 	return &APIError{Status: entry.Status, Code: code, Message: entry.Message}
+}
+
+// NewDocumentMismatchError 构造证件国家/证件类型不符错误；模型给出实际证件建议时，
+// 在错误体附带建议字段，并在文案中补充应选择的国家与证件类型。
+func NewDocumentMismatchError(code, country, documentType string) *APIError {
+	err := NewError(code)
+	if code != "IDENTITY_DOCUMENT_COUNTRY_MISMATCH" && code != "IDENTITY_DOCUMENT_TYPE_MISMATCH" {
+		return err
+	}
+	country, documentType = NormalizeDocumentSuggestion(country, documentType)
+	err.SuggestedCountry = country
+	err.SuggestedDocumentType = documentType
+	if country != "" && documentType != "" {
+		if suffix := documentSuggestionText(country, documentType); suffix != "" {
+			err.Message += suffix
+		}
+	}
+	return err
 }
 
 // CatalogMessage 返回错误目录中的文案（用于不构造 APIError 的响应，如限流）。
