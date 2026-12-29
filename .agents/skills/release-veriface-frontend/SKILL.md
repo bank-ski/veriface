@@ -7,7 +7,7 @@ description: 发布 veriface 采集页 frontend 镜像（udpay/idswyft:veriface-
 
 ## 目标与事实源
 
-只用于发布独立采集页镜像；API 镜像使用 `release-veriface-api`，OCR engine 使用 `release-veriface-ocr`。
+只用于发布独立采集页镜像；API 镜像使用 `release-veriface-api`。
 
 先读：
 
@@ -30,15 +30,15 @@ udpay-registry.us-east-1.cr.aliyuncs.com/udpay/idswyft:veriface-frontend-<RELEAS
 
 ## 前置检查
 
-1. 确认 RELEASE 符合 `<YYYYMMDD>-<N>`，并与同批次 API/OCR 使用同一 RELEASE。
+1. 确认 RELEASE 符合 `<YYYYMMDD>-<N>`，并与同批次 API 使用同一 RELEASE。
 2. 登录 udpay registry：
 
 ```bash
 docker login udpay-registry.us-east-1.cr.aliyuncs.com
 ```
 
-3. 确认只改/构建 `web/identity-face` 与 `web/shared`；`node_modules`、`dist`、`testdata` 不进入构建上下文。
-4. 构建在 Docker 内完成，不需要宿主机 Node。
+3. 确认只改/构建 `web/identity-face`；`node_modules`、`dist`、`testdata` 不进入构建上下文。
+4. 构建在 Docker 内完成（`oven/bun` 构建阶段），不需要宿主机 Node/Bun。
 
 ## 发布 frontend
 

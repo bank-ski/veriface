@@ -5,7 +5,7 @@
 
 ## 目标
 
-为外部业务系统提供 `/api/v2/identities/*` 身份核验适配层：证件预识别、只读核验与票据复用、证件/护照建档、抓拍认证、档案/照片/历史查询、解绑删除及同步回调。
+为外部业务系统提供 `/api/v2/identities/*` 身份核验适配层：证件预识别、只读核验与票据复用、证件建档、抓拍认证、人脸解绑、整档删除及同步回调。
 
 接口级调用链见 [05-UDPay接口调用链（v1）](05-UDPay接口调用链-v1.md)。
 
@@ -14,8 +14,8 @@
 | 角色 | 说明 |
 | --- | --- |
 | 业务调用方 | 携带 `X-API-Key` 调用管理/建档/会话接口；采集页携带 `X-Face-Embed-Token` 调用会话与抓拍接口 |
-| 适配层 | `cmd/udpay` + `internal/adapter/udpay` |
-| 引擎 | `CoreEngine`（进程内 `internal/core/face` + `internal/core/ocr`，唯一生产实现） |
+| 适配层 | `cmd/udpay` + `internal/bootstrap` + `internal/{api,app,domain,infra}` |
+| 引擎 | `CoreEngine`（进程内 `internal/core/face` + `internal/core/ocr/kie` + `internal/core/ocr/direction`，唯一生产实现） |
 | 存储 | 外部 PostgreSQL `public` schema：档案表 `identity_profiles`、`identity_profile_tombstones`（配套 SQL 维护）；适配层 5 张表（AutoMigrate） |
 | 回调目标 | 业务方 webhook 端点（`/w/v1/webhooks/face-kyc/{approved,failed}`） |
 
@@ -25,71 +25,80 @@
 
 - `public.identity_profiles` 原地使用 IDSW v1 信封加密（scrypt(`ENCRYPTION_KEY`) + 双层 AES-256-GCM，作用域 `developer_id:profile_id:kind`），支持 `ENCRYPTION_KEY_PREVIOUS` 读取回退；
 - 证件号指纹采用 `HMAC-SHA256(API_KEY_SECRET, "identity-document-number:v1:" + normalized)`，由部分唯一索引 `identity_profiles_document_number_unique` 保证全库唯一（忽略 `NULL`）；
-- `identity_profiles` 不存储人脸向量；认证比对时解密参考照实时提取嵌入。
+- `identity_profiles` 保存证件提取的人脸照片（独立列 `face_portrait_base64`，简单 base64）与人脸向量（独立列 `face_embedding`，明文 JSON 数组），不保存证件字段 JSON、证件正反面完整照片、认证自拍与三相抓拍；旧档案保留原证件字段 JSON 与完整照片并按旧路径读取；
+- `embed_sessions` 保存会话令牌哈希与一次性活体挑战（`challenge_id`、`challenge_actions`、`challenge_frames_per_action`、`challenge_frame_count`、`challenge_nonce`、`challenge_expires_at`、`challenge_consumed_at`）；
+- 认证比对优先使用档案保存的人脸向量；旧档案没有向量时解密证件图/参考照实时提取嵌入，其中 `authenticate` 场景会在首次比对时把提取的证件人脸照片与向量回填到 `face_portrait_base64`、`face_embedding`（按生命周期版本条件更新、不轮换版本），后续直接使用新字段；原有旧密文保留兼容。
 
 ## 证件建档流程
 
 ```mermaid
 flowchart TD
-    A["POST /documents<br/>X-API-Key + user_id + document_type + front(/back)"] --> B["静态鉴权 + 参数/图片校验"]
+    A["POST /documents<br/>X-API-Key + user_id + document_type + issuing_country + front(/back)"] --> B["静态鉴权 + 参数/图片校验"]
     B --> C{"带 X-Identity-Operation-ID 且命中快照?"}
     C -->|是| D["校验 user_id 并返回幂等快照"]
     C -->|否| E{"正反面字节相同?"}
     E -->|是且非 br_cnh| F["422 IDENTITY_DOCUMENT_DUPLICATE_SIDES"]
     E -->|否 或 br_cnh 忽略 back| G{"带 X-Identity-Verification-ID?"}
     G -->|是| H["校验并加载 10 分钟票据（免推理）"]
-    G -->|否| I["CoreEngine.ExtractDocument（OCR + 人像校验）"]
-    H --> J["校验成功 / 未过期 / 号码 / 姓名"]
+    G -->|否| I["CoreEngine.ExtractDocument（OCR + 国家/类型校验 + 清晰人像提取与向量）"]
+    H --> J["校验成功 / 国家与证件类型 / 未过期 / 号码 / 姓名 / 清晰人像"]
     I --> J
     J -->|失败| K["422 对应错误码"]
     J -->|通过| L["事务内查重：指纹全局唯一 + 用户未绑证件"]
     L -->|冲突| M["409 ALREADY_RECORDED / IDENTITY_EXISTS"]
-    L -->|通过| N["IDSW 加密归档图与字段（不存向量）"]
-    N --> O["upsert public.identity_profiles + 写 history（与档案同一份归档图）/ operation 快照 + 删除票据"]
+    L -->|通过| N["人脸照片 base64 + 人脸向量 JSON"]
+    N --> O["upsert public.identity_profiles + 写 history（同一份人像裁剪图）/ operation 快照 + 删除票据"]
     O --> P["201 document_saved / passport_saved"]
 ```
 
 校验规则：
 
+- 正反面字节相同：`front`/`back` 字节完全相同时，非 `br_cnh` 返回 `422 IDENTITY_DOCUMENT_DUPLICATE_SIDES`，`br_cnh` 忽略背面；主链路不做同源检测，字节不同的同源变体（PS/裁剪/缩放）正常进入识别流程；
 - 支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；`passport` 与 `br_cnh` 允许仅传正面，其余类型缺背面返回 `400 IDENTITY_DOCUMENT_BACK_REQUIRED`；
-- 人像强校验：无人像返回 `422 IDENTITY_DOCUMENT_NO_FACE`（护照返回 `IDENTITY_PASSPORT_INVALID`）；
+- 国家与证件类型：`issuing_country` 与 `document_type` 随请求进入 `CoreEngine.ExtractDocument`，模型抽取字段时一并判断；不符返回 `422 IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`，模型识别出实际证件时错误体附带 `suggested_country`/`suggested_document_type`（`br_cin`/`br_rg`/`br_cnh`/`passport`/`national_id`，与 cpay-app 证件认证页选项对应），`message` 追加应选择的国家与证件类型。未传 `issuing_country` 时护照/外国身份证只校验证件类型，巴西证件按巴西校验；带票据建档复用 verify 已校验的结果，并校验签发国与票据一致；
+- 清晰人像：`face.Engine.ExtractPortrait` 以 YuNet 检测置信度阈值、五点关键点有效、人脸区域非空与 SFace 向量有效判定清晰人像；无法提取时返回 `422 IDENTITY_DOCUMENT_NO_FACE`（护照返回 `IDENTITY_PASSPORT_INVALID`）；提取结果包含 512×512 JPEG 人像裁剪图与 128 维向量；
+- 年龄校验：建档与核验要求识别出可解析的 `birth_date` 且申请人已满 18 周岁；缺失或无法解析返回 `422 IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE`，未满 18 周岁返回 `422 IDENTITY_DOCUMENT_UNDERAGE`；预识别抽取 `birth_date`，可解析且未满 18 周岁时同样返回 `422 IDENTITY_DOCUMENT_UNDERAGE`；
 - 号码规则：`passport` 与 `national_id` 允许未识别到证件号（跳过查重，指纹写 `NULL`）；其余类型缺失/非法返回 `422 IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID`；
 - 姓名规则：仅在携带 `X-Identity-Include-Document-Fields` 时强校验姓名非空（缺失返回 `422 IDENTITY_DOCUMENT_FIELDS_UNREADABLE`）；
 - 并发首建：事务内再次检查 `operation_id` 快照，发生唯一冲突时回读已提交快照或返回 `409 IDENTITY_EXISTS`。
 
-证件图归档规格：上传的证件图在预识别、只读核验、建档入口先经 `face.ArchiveJPEG` 处理，识别、人像校验、`public.identity_profiles` 的档案存储与 `identity_history.photos_enc` 的历史副本用的是同一份，所以核验能过的图建档后一定能比对。规格是保持原尺寸、重新编码为 JPEG（质量 85，透明铺白底，按 EXIF 方向摆正）；重新编码后仍超过 1.5 MB 的大图才等比缩小到长边 ≤2560，不放大；压完没有变小的图、解不开的图都保留上传原图，不阻断请求。
+证件图归档规格：上传的证件图在预识别、只读核验、建档入口先经 `face.ArchiveJPEG` 处理，识别与人像提取都使用归档后的证件图。规格是长边 ≤1280 的 JPEG（质量 90，透明铺白底，按 EXIF 方向摆正）；长边超过 1280 的图等比缩到 1280，不放大；压完没有变小的图、解不开的图都保留上传原图，不阻断请求。
 
-不默认缩小尺寸的依据是实测（约 2000 张真实上传图）：人脸检测的打分与图片尺寸有关，缩小到长边 1280 会让原本能检出人脸的图里约一成漏检，2560 约 4%；而上传图体积大的原因是像素存得太精，保持原尺寸只重新编码就能把总体积降到约 37%，附带信息（相机参数、色彩配置）只占 0.3%。HMAC 回执、票据摘要、同图判定与证件摘要仍按上传原图计算。`/history/detail` 返回的是历史副本；抓拍认证写入的历史照片（参考照与动作帧）不在处理范围内。
+档案存储：核验/建档从方向归一后的证件图提取人像，`public.identity_profiles` 只保存人脸照片（512×512 JPEG 质量 90，`face_portrait_base64` 简单 base64）与人脸向量（独立列 `face_embedding` 明文 JSON 数组），不保存证件字段 JSON、证件正反面完整照片、认证自拍与三相抓拍完整照片；建档历史 `identity_history.photos_enc` 只记录同一份人像裁剪图（`document_portrait`）。旧档案仍保留原证件字段 JSON、证件照、认证照与抓拍字段，读取与认证比对兼容旧路径。
+
+长边上限与大模型 OCR 侧一致（模型请求前同样把长边缩到 1280、JPEG 质量 100），归档后的图送模型时不二次缩放。HMAC 回执、票据摘要、同图判定与证件摘要仍按上传原图计算。抓拍认证写入的历史照片（参考照与动作帧）不在档案存储范围内。
 
 ## 证件预识别流程
 
 ```mermaid
 flowchart TD
-    A["POST /documents/preview<br/>X-API-Key + document_type + front(/back)"] --> B["鉴权 + 类型/正反面校验"]
-    B --> C{"正反面相同且非 br_cnh?"}
-    C -->|是| D["200 返回空字段"]
-    C -->|否| E["CoreEngine.ExtractPreview（仅 OCR，不校验人像）"]
-    E --> F{"过期或截断?"}
-    F -->|是| D
-    F -->|否| G["200 返回 {full_name, document_number, cpf}"]
+    A["POST /documents/preview<br/>X-API-Key + document_type + issuing_country + front(/back)"] --> B["鉴权 + 类型/正反面校验"]
+    B --> C{"正反面字节相同?"}
+    C -->|是且非 br_cnh| D["200 返回空字段"]
+    C -->|否 或 br_cnh 忽略 back| E["CoreEngine.ExtractPreview（模型抽取 name/cpf 并校验国家与证件类型）"]
+    E --> F{"国家或证件类型不匹配?"}
+    F -->|是| G["422 IDENTITY_DOCUMENT_COUNTRY_MISMATCH / IDENTITY_DOCUMENT_TYPE_MISMATCH"]
+    F -->|否| H{"输出截断或解析失败?"}
+    H -->|是| D
+    H -->|否| I["200 返回 {full_name, document_number: 空, cpf}"]
 ```
 
-要点：不传 `user_id`，不写档案与历史；忽略请求中的 `issuing_country`；`cpf` 仅在巴西证件通过 mod-11 校验时非空；仅请求参数非法或引擎不可用返回非 200。
+要点：不传 `user_id`，不写档案与历史；只识别姓名与 CPF（CPF 仅卡面印刷且校验位有效时返回，无 CPF 为空字符串、可由用户手填），不提取证件号（`document_number` 固定空字符串）；模型按 `issuing_country` 与 `document_type` 判断证件是否符合所选国家与证件类型，不匹配返回 422 并附带 `suggested_country`/`suggested_document_type` 建议字段；已上传的正反面一起送模型；仅请求参数非法或引擎不可用返回其它非 200。
 
 ## 只读核验与票据复用
 
 ```mermaid
 flowchart TD
-    A["POST /documents/verify<br/>X-API-Key + user_id + document_type + front(/back)"] --> B["参数/正反面/同图校验"]
-    B --> C["CoreEngine.ExtractDocument（OCR + 人像）"]
-    C --> D["强校验人像 + 姓名 + 有效期 + 号码"]
+    A["POST /documents/verify<br/>X-API-Key + user_id + document_type + issuing_country + front(/back)"] --> B["参数/正反面/字节相同校验"]
+    B --> C["CoreEngine.ExtractDocument（OCR + 国家/类型校验 + 清晰人像提取与向量）"]
+    C --> D["校验国家与证件类型 + 清晰人像 + 姓名 + 有效期 + 年龄 + 号码"]
     D -->|失败| E["422 打回"]
     D -->|通过| F["检查指纹重复 + 用户是否已绑定"]
     F -->|冲突| G["409 打回"]
-    F -->|通过| H["加密保存字段与人脸向量至 identity_verifications（TTL 10m）"]
+    F -->|通过| H["加密保存字段、人像裁剪图与人脸向量至 identity_verifications（TTL 10m）"]
     H --> I["200 返回 verification_id + expires_at + 识别字段"]
     I --> J["POST /documents（带 X-Identity-Verification-ID）"]
-    J --> K["校验租户 / user_id / document_type / 正反面 SHA-256 / 有效期"]
+    J --> K["校验租户 / user_id / document_type / 签发国 / 正反面 SHA-256 / 有效期 / 出生日期与年龄"]
     K -->|不匹配| L["409 IDENTITY_VERIFICATION_INVALID"]
     K -->|过期| M["410 IDENTITY_VERIFICATION_EXPIRED"]
     K -->|通过| N["免推理复用结果，事务内重做查重并建档后删除票据"]
@@ -108,19 +117,27 @@ sequenceDiagram
 
     U->>A: POST /sessions（user_id, mode, parent_origin, callback_host?）
     A->>A: 校验 parent_origin 同源与 callback_host（SSRF/私网限制）
-    A->>P: 校验档案认证状态 + 创建 embed_sessions（token 哈希）
+    A->>P: 校验档案认证状态 + 创建 embed_sessions（token 哈希 + 服务端多步动作挑战）
     A-->>U: 201 embed_url + session
 
-    U->>A: POST /capture（X-Face-Embed-Token + selfie + liveness_metadata）
-    A->>P: 校验 token、过期、状态与档案 revision，置 processing
-    A->>E: AnalyzeLiveCapture（head_turn 动作复核 + MiniFASNet 投票 + ExtractLargest）
-    E-->>A: liveness_passed / score / embedding
-    A->>A: 服务层校验 liveness_passed 且 score ≥ LIVENESS_THRESHOLD(0.50)
+    U->>A: POST /session-exchange（X-Face-Embed-Token=URL 中的旧令牌）
+    A->>P: 原子轮换 token_hash，旧令牌失效
+    A-->>U: 200 新 token + session
 
-    opt authenticate（仅 cn_resident_id/br_cin/br_rg/br_cnh）或 verify
-        A->>P: 解密参考照（authenticate=证件正面，verify=认证人脸）
-        A->>E: ExtractFaceEmbedding（实时抽参考向量）
-        A->>A: CompareEmbeddings（余弦 ≥ 0.65 且欧氏 ≤ 0.90）
+    U->>A: POST /session-info（X-Face-Embed-Token=轮换后的新令牌）
+    A->>P: 按 token_hash 查会话与最近 result
+    A-->>U: 200 session + result + challenge（challenge_id/actions/frames_per_action/frame_count/nonce/expires_at）
+
+    U->>A: POST /capture（X-Face-Embed-Token + challenge_id + nonce + 按动作排序的 frames）
+    A->>P: 校验 token、过期、状态、档案 revision 与挑战字段，原子消费 challenge 并置 processing
+    A->>E: AnalyzeLiveCapture（多步动作复核 + MiniFASNet 投票 + straight 段嵌入）
+    E-->>A: liveness_passed / action_passed / score / embedding
+    A->>A: 要求动作全部通过且 liveness_passed 且 score ≥ LIVENESS_THRESHOLD(0.50)
+
+    opt authenticate（全部证件类型）或 verify
+        A->>P: 读取档案人脸向量（旧档案无向量时解密参考照：authenticate=证件人像/证件正面，verify=认证人脸）
+        A->>E: 旧档案 ExtractFaceEmbedding / ExtractFacePortrait（取不到参考向量则认证失败，不跳过比对）
+        A->>A: CompareEmbeddings（余弦 ≥ 0.65 且欧氏 ≤ 0.90；authenticate 不匹配返回 IDENTITY_DOCUMENT_FACE_MISMATCH）
     end
 
     alt authenticate 且人证不匹配（IDENTITY_DOCUMENT_FACE_MISMATCH）
@@ -137,7 +154,7 @@ sequenceDiagram
             A-->>U: 200 matched=false + IDENTITY_CALLBACK_FAILED
         else 回调确认
             opt mode=authenticate
-                A->>P: Certify 加密落库认证照与三相抓拍（CAS 轮换 revision）
+                A->>P: Certify 记录认证状态（CAS 轮换 revision；新档案不保存认证照与抓拍，旧档案沿用原存储）
             end
             A->>P: 会话置 completed + 更新 revision
             opt review_after_enrollment=true
@@ -146,18 +163,22 @@ sequenceDiagram
             A->>P: 写 identity_history（passed）
             A-->>U: 200 matched=true
         end
-    else 未通过（非人证不匹配，如纯活体失败或 verify 不一致）
+    else 未通过（动作/活体失败、无人脸或 verify 不一致）
         A->>P: 会话置 completed + 写 identity_history（failed，不发回调）
-        A-->>U: 200 matched=false
+        A-->>U: 200 matched=false + failure_code
     end
 ```
 
 动作与活体细则：
 
-- `liveness_metadata` 必填 `challenge_type=head_turn`、`challenge_direction=left|right`、`frames` 5–12 帧（每帧 base64 ≤200 KB，相位属 `turn_start`/`turn_peak`/`turn_return` 或 `turn1_*`）；
-- `CoreEngine.verifyHeadTurn` 在服务端复核相位齐全、峰值幅度（`≥0.20`）与方向、回正（`≤0.15`）、时间戳单调、挑战时长（2–90s，兼容毫秒/秒）及人脸框面积离散度（`CV < 0.35`）；
-- 静默活体：`CoreEngine` 使用 MiniFASNetV2 多帧投票（默认单帧 `0.85`、`live_ratio=0.5`），服务层额外要求 `min_score ≥ LIVENESS_THRESHOLD`（默认 `0.50`）；
-- 回调照片仅保留 3 张动作帧（`turn_start`/`turn_peak`/`turn_return`），历史归档包含 `reference` 自拍与 3 张动作帧。
+- 挑战下发：`POST /sessions` 创建会话时由服务端生成一次性多步动作挑战；动作序列首项固定 `straight`，其余从 `turn_left`/`turn_right`/`mouth_open` 洗牌取前 `LIVENESS_ACTIONS_COUNT-1` 个，且每个动作后都追加一个 `straight` 回正动作（默认 3 个基础动作生成 5 段：`straight, 动作1, straight, 动作2, straight`）；每段要求 `LIVENESS_FRAMES_PER_ACTION` 帧（默认 5，总帧数上限 25）；挑战过期时间为会话过期时间与 5 分钟取早；`session-info` 在会话 active 且挑战未消费时返回 `challenge`（`challenge_id`/`actions`/`frames_per_action`/`frame_count`/`nonce`/`expires_at`）；
+- 采集页本地超时：单动作段 10 秒未完成或总挑战超过 60 秒时失败并提示重试，重试复用同一未消费挑战并从第一段重新开始；服务端以挑战过期时间兜底；
+- 挑战消费：`POST /capture` multipart 只接受表单字段 `challenge_id`、`nonce` 与重复文件字段 `frames`（按 `challenge.actions` 顺序提交，数量必须等于 `frame_count`，单个 JPEG/PNG ≤10MB，最多 25 帧）；其他字段（含 `liveness_metadata`）一律返回 `400 IDENTITY_INVALID`；服务端校验挑战编号、nonce、未过期、未消费与帧数后，通过 `challenge_consumed_at IS NULL` 条件更新原子消费挑战并置 `processing`；重复/并发返回 `409 FACE_EMBED_BUSY` 或 `409 LIVENESS_CHALLENGE_INVALID`，过期返回 `410 LIVENESS_CHALLENGE_EXPIRED`；
+- 多步动作复核：`CoreEngine.AnalyzeLiveCapture` 对有序帧按动作分段校验，`straight` 要求 `|YawRatio| ≤ 0.15`，`turn_left` 要求 `YawRatio ≥ 0.20`，`turn_right` 要求 `YawRatio ≤ -0.20`（未镜像图像：用户向自己左侧转头为正），`mouth_open` 要求相对 `straight` 段最小 `MouthRatio` 达到 1.08 倍；每段达到 `ceil(frames_per_action × LIVENESS_ACTION_PASS_RATIO)` 帧（默认 0.5）且任一段无脸即失败；动作失败结果 `matched=false`、`failure_code=LIVENESS_ACTION_MISMATCH`；
+- 静默活体：`CoreEngine` 使用 MiniFASNetV2 对所有有序帧多帧投票（默认单帧 `0.85`、`live_ratio=0.5`），服务层额外要求 `min_score ≥ LIVENESS_THRESHOLD`（默认 `0.50`）；活体失败 `failure_code=FACE_DEMO_LIVENESS_FAILED`；无人脸 `FACE_DEMO_NO_FACE`；人证比对嵌入取自 `straight` 段人脸面积最大帧；
+- 回调照片按动作帧选出 3 张代表帧（`straight` 首帧、首个非 `straight` 动作的中间帧、末帧），类型仍为 `turn_start`/`turn_peak`/`turn_return`，每张附带实际动作 `action`（`straight`/`turn_left`/`turn_right`/`mouth_open`）；历史归档包含 `reference` 自拍与这 3 张动作帧；
+- `failed_mismatch` 会话重提交空 multipart 时回放上次结果并补发 `failed` 回调，不重新校验挑战；
+- 人证比对：`authenticate` 会话对所有已绑定证件类型（含护照、外国身份证）强制与档案已录入的证件人像/人脸向量比对，取不到参考向量时失败；比对不通过返回 `IDENTITY_DOCUMENT_FACE_MISMATCH` 并发失败回调；比对通过即完成人脸认证，不因证件审核来源转人脸人工审核。
 
 ## 档案状态机
 
@@ -165,29 +186,27 @@ sequenceDiagram
 stateDiagram-v2
     [*] --> empty
     empty --> document_saved: POST /documents（非护照）
-    empty --> passport_saved: POST /passport 或 /documents(passport)
+    empty --> passport_saved: POST /documents(passport)
     document_saved --> verified: POST /capture（authenticate 通过）
     passport_saved --> verified: POST /capture（authenticate 通过）
     verified --> document_saved: POST /face/unlink（证件仍在）
     verified --> passport_saved: POST /face/unlink（护照仍在）
-    document_saved --> empty: POST /documents/unlink（人脸未绑）
-    passport_saved --> empty: POST /documents/unlink（人脸未绑）
     verified --> [*]: POST /profile/delete
     document_saved --> [*]: POST /profile/delete
     passport_saved --> [*]: POST /profile/delete
     empty --> [*]: POST /profile/delete
 ```
 
-`document_bound`（`passport_digest IS NOT NULL`）与 `face_bound`（`certified_face_ciphertext IS NOT NULL`）为独立布尔字段；`status` 按 `authenticated_at` 与 `passport_digest` 推导。
+`document_bound`（`passport_digest IS NOT NULL`）与 `face_bound`（`authenticated_at IS NOT NULL`，兼容旧档案 `certified_face_ciphertext IS NOT NULL`）为独立布尔字段；`status` 按 `authenticated_at` 与 `passport_digest` 推导。
 
 ## 引擎端口
 
 ```mermaid
 flowchart LR
-    S["udpay.Service"] --> I{"udpay.Engine 接口"}
-    I --> C["CoreEngine（生产）"]
+    S["app.Service"] --> I{"app.Engine 端口"}
+    I --> C["infra.CoreEngine（生产）"]
     C --> F["internal/core/face"]
-    C --> O["internal/core/ocr"]
+    C --> O["internal/core/ocr/kie"]
 ```
 
 ## 关键错误码
@@ -195,7 +214,6 @@ flowchart LR
 | 场景 | 错误码 | HTTP |
 | --- | --- | ---: |
 | 参数 / 图片 / Header 格式无效 | `IDENTITY_INVALID` | 400 |
-| 活体元数据非法 | `LIVENESS_METADATA_INVALID` | 400 |
 | 缺证件背面 | `IDENTITY_DOCUMENT_BACK_REQUIRED` | 400 |
 | 回调主机非法 | `IDENTITY_CALLBACK_HOST_INVALID` | 400 |
 | 缺少 API Key | `AUTH_REQUIRED_API_KEY` | 401 |
@@ -207,36 +225,41 @@ flowchart LR
 | 已认证 / 未认证模式冲突 | `IDENTITY_ALREADY_AUTHENTICATED` / `IDENTITY_NOT_AUTHENTICATED` | 409 |
 | 核验票据无效或与提交不匹配 | `IDENTITY_VERIFICATION_INVALID` | 409 |
 | 会话已完成 / 处理中 | `IDENTITY_SESSION_USED` / `FACE_EMBED_BUSY` | 409 |
+| 活体挑战无效、已消费或编号/nonce 不匹配 | `LIVENESS_CHALLENGE_INVALID` | 409 |
 | 核验票据已过期 | `IDENTITY_VERIFICATION_EXPIRED` | 410 |
+| 活体挑战已过期 | `LIVENESS_CHALLENGE_EXPIRED` | 410 |
 | 档案并发变化或条件删除不匹配 | `IDENTITY_CHANGED` | 412 |
-| 正反面同图 | `IDENTITY_DOCUMENT_DUPLICATE_SIDES` | 422 |
+| 正反面字节相同 | `IDENTITY_DOCUMENT_DUPLICATE_SIDES` | 422 |
+| 证件签发国家/类型与所选不符 | `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`（可附 `suggested_country`/`suggested_document_type`） | 422 |
 | 证件无人像 / 护照无效 | `IDENTITY_DOCUMENT_NO_FACE` / `IDENTITY_PASSPORT_INVALID` | 422 |
+| 活体动作未按要求完成 / 静默活体失败 | `LIVENESS_ACTION_MISMATCH` / `FACE_DEMO_LIVENESS_FAILED` | 422 |
 | 证件 / 护照已过期 | `IDENTITY_DOCUMENT_EXPIRED` / `IDENTITY_PASSPORT_EXPIRED` | 422 |
+| 出生日期不可读 / 未满 18 周岁 | `IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE` / `IDENTITY_DOCUMENT_UNDERAGE` | 422 |
 | 号码缺失 / 非法 / 字段不可读 | `IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID` / `IDENTITY_DOCUMENT_FIELDS_UNREADABLE` | 422 |
 | 活体帧无人脸 | `FACE_DEMO_NO_FACE` | 422 |
 | 触发限流 | `RATE_LIMIT_EXCEEDED` | 429 |
 | 回调确认失败 | `IDENTITY_CALLBACK_FAILED` | 502 |
 | 数据库 / 引擎 / 回调未配置不可用 | `IDENTITY_UNAVAILABLE` / `FACE_DEMO_UNAVAILABLE` / `IDENTITY_CALLBACK_NOT_CONFIGURED` | 503 |
 
-完整目录见 `internal/adapter/udpay/errors.go`。
+完整目录见 `internal/domain/errors.go`。
 
 ## 证据索引
 
 | 事实 | 代码位置 |
 | --- | --- |
-| 路由、限流与 CORS | `internal/adapter/udpay/server.go` |
-| 静态鉴权 | `internal/adapter/udpay/auth.go` |
-| 建档、预识别、会话与查询 | `internal/adapter/udpay/service.go` |
+| 路由、限流、CORS 与响应 DTO | `internal/api/server.go`、`dto.go` |
+| 静态鉴权 | `internal/infra/auth.go` |
+| 建档、预识别、会话、查询、抓拍与回调 | `internal/app/document.go`、`profile.go`、`verification.go`、`capture.go`、`results.go` |
 | 证件图归档规格（重编码与大图缩小） | `internal/core/face/archive.go` |
-| 只读核验与票据复用 | `internal/adapter/udpay/verification.go` |
-| 抓拍认证、回调投递与删除 | `internal/adapter/udpay/capture.go`、`webhook.go` |
-| 引擎端口与 `CoreEngine` | `internal/adapter/udpay/engine.go`、`engine_core.go`、`engine_core_face.go` |
-| 表模型与直连档案存储 | `internal/adapter/udpay/model.go`、`legacy_store.go`、`idswyft_legacy.go` |
-| 回调主机、同源与元数据校验 | `internal/adapter/udpay/validate.go`、`validate_meta.go` |
+| 只读核验与票据复用 | `internal/app/verification.go`、`internal/domain/document.go` |
+| 抓拍认证与回调投递 | `internal/app/capture.go`、`internal/infra/webhook.go` |
+| 引擎端口与 `CoreEngine` | `internal/app/ports.go`、`internal/infra/engine_core.go`、`engine_core_face.go` |
+| 表模型与直连档案存储 | `internal/infra/persistence.go`、`repositories.go`、`profile_repository.go`、`idswyft.go` |
+| 回调主机、同源与元数据校验 | `internal/infra/validate.go`、`internal/domain/callback.go`、`liveness.go`、`document.go` |
 
 ## 风险与约束
 
-- `public.identity_profiles` 与 `identity_profile_tombstones` 不由 `udpay` AutoMigrate 创建，部署前须确保 SQL 约束（`docs/需求/2428/sql/`）已就位；
+- `public.identity_profiles` 与 `identity_profile_tombstones` 不由 `udpay` AutoMigrate 创建，部署前须确保 SQL 约束（`docs/需求/2428/sql/` 基线约束与 `docs/需求/2587/sql/identity_profiles.sql` 增量迁移）已就位；
 - 不支持全库人脸 1:N 去重，仅按证件号指纹全局去重；
 - 相似度、欧氏距离与活体阈值须使用真实业务样本校准；
 - 进程内限流按实例独立计数，多副本需在网关侧做全局限流。

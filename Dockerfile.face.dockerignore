@@ -14,4 +14,3 @@
 # 模型由 face-models 数据镜像提供；采集页与采集页依赖不进入 face 镜像
 models/
 web/identity-face/
-web/shared/

@@ -1,0 +1,208 @@
+openapi: 3.0.3
+info:
+  title: cpay-admin 触发 veriface 远端清理的接口
+  version: 1.0.0
+  description: |
+    导出 `cpay-admin` 中会间接触发 veriface 交互的 HTTP 接口，供本地联调/直接测试使用（OpenAPI 3.0.3）。
+
+    cpay-admin **不直接调用 veriface**：
+    - `PUT /qUserKyc/unbind` 写共享表 `q_user_kyc_sync.state=unbind_pending`，
+      由 cpay-api worker 领取后调用 veriface `POST /api/v2/identities/profile/delete`（整档删除，不带 If-Match）；
+    - `PUT /qUserFaceKyc/unbind` 写 `q_user_kyc_sync.state=face_unbind_pending`，
+      由 cpay-api worker 领取后调用 veriface `POST /api/v2/identities/face/unlink`。
+    - worker 每 10 秒轮询；成功 204/404 后任务置 done；可重试失败指数退避（10s 起、封顶 5 分钟），
+      最多 3 次或 30 分钟，超限置 blocked 需人工处理。
+
+    通用约定：
+    - 管理员登录令牌通过 `x-token` 请求头传递；接口还需要 `qUser.status` 用户状态管理权限；
+    - 审核操作限流：每管理员账号 20 次/分钟、每 IP 100 次/分钟；
+    - HTTP 状态码始终为 200，响应体 `{code, data, msg, requestId}`，成功 `code=0`，失败 `code=7`
+      （失败 msg 末尾带 `（请求ID：...）`）；请求体为严格 JSON（拒绝未知字段，最大 4096 字节）。
+    - 前端开发环境通过 Vite `/api` 代理访问（`http://localhost:8083/api/qUser...`），本规格同时提供直连
+      `http://127.0.0.1:9999` 与前端代理两个 server。
+servers:
+  - url: http://127.0.0.1:9999
+    description: cpay-admin server 直连（本地 config.local.yaml）
+  - url: http://localhost:8083/api
+    description: cpay-admin web dev 代理（Vite 去掉 /api 前缀转发到 127.0.0.1:9999）
+tags:
+  - name: KYC
+    description: 实名/人脸认证解绑（入队远端 veriface 清理）
+paths:
+  /qUserKyc/unbind:
+    put:
+      tags: [KYC]
+      summary: 解绑证件认证（重置身份认证并同步入队远端删档）
+      operationId: adminQUserKycUnbind
+      description: |
+        证件认证解绑（qUserKyc/unbind）：
+        1. 校验管理员权限、审核限流、参数（id / expectedStat / expectedUptime）；
+        2. 事务内锁用户与当前 `q_user_kyc` 记录，校验状态/更新时间与最新记录匹配；
+        3. 清空当前证件资料字段（real_name / country_code / passport_type / passport_id / 正反面及归档图），
+           `q_user_kyc.stat=0`、`q_user.kyc=0`、`kyc_fail_count=0`，并重置人脸认证记录（`unbindForIdentity`）；
+        4. 入队 `q_user_kyc_sync.state=unbind_pending`（若同步行处于 pending / remote_saved / local_pending /
+           rollback_pending / blocked / unbind_pending / face_unbind_pending 忙态则报“身份资料正在同步，请稍后重试”并回滚）；
+        5. 写 `q_audit_records`（business_type=user_kyc, action=unbind, 操作人/来源 IP/审核意见“管理员<name>设置为需要重新认证”）；
+        6. 返回成功；随后 cpay-api worker 调 veriface `POST /api/v2/identities/profile/delete`。
+        该接口按当前产品实现**不校验谷歌验证码**（`googleCode` 可忽略）。
+        成功响应 `msg="已设置为需要重新认证"`。
+      security:
+        - AdminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KycUnbindRequest'
+      responses:
+        '200':
+          description: 处理结果（HTTP 200；code=0 成功，code=7 失败）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminResponse'
+              examples:
+                success:
+                  summary: 解绑成功，远端清理已入队
+                  value:
+                    code: 0
+                    data: {}
+                    msg: 已设置为需要重新认证
+                    requestId: 8f5d0dbb-1a2b-4c3d-9e8f-0123456789ab
+                conflict:
+                  summary: 资料已变化或同步忙
+                  value:
+                    code: 7
+                    data: {}
+                    msg: 认证资料已变化，请刷新后重试（请求ID：8f5d0dbb-1a2b-4c3d-9e8f-0123456789ab）
+                    requestId: 8f5d0dbb-1a2b-4c3d-9e8f-0123456789ab
+  /qUserFaceKyc/unbind:
+    put:
+      tags: [KYC]
+      summary: 解绑人脸认证（保留照片/身份认证，同步入队远端人脸解绑）
+      operationId: adminQUserFaceKycUnbind
+      description: |
+        人脸认证解绑（qUserFaceKyc/unbind）：
+        1. 校验管理员权限、审核限流、参数，并校验当前管理员 6 位谷歌验证码 `googleCode`；
+        2. 事务内锁用户与当前 `q_user_face_kyc` 记录，校验记录属于该用户、状态/更新时间匹配且是最新人脸记录；
+        3. 该记录 `stat=0`，`reason` 自动生成“管理员<name>设置为需要重新认证”，
+           更新 `reviewer_id` / `reviewer_ip` / `reviewed_at`；**保留原照片、人脸特征和审核历史**；
+        4. `q_user.face_kyc=0`，`q_user_kyc_sync.state=face_unbind_pending`；身份认证（`q_user.kyc` / `q_user_kyc`）不变；
+        5. 写 `q_audit_records`（business_type=user_face_kyc, action=unbind）；
+        6. 返回成功；随后 cpay-api worker 调 veriface `POST /api/v2/identities/face/unlink`
+           （清空人脸密文与抓拍密文、`authenticated_at=NULL`、轮换 `lifecycle_revision`，保留证件绑定）。
+        成功响应 `msg="已设置为需要重新认证"`。
+      security:
+        - AdminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FaceUnbindRequest'
+      responses:
+        '200':
+          description: 处理结果（HTTP 200；code=0 成功，code=7 失败）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminResponse'
+              examples:
+                success:
+                  summary: 解绑成功，远端人脸清理已入队
+                  value:
+                    code: 0
+                    data: {}
+                    msg: 已设置为需要重新认证
+                    requestId: 8f5d0dbb-1a2b-4c3d-9e8f-0123456789ab
+                googleCodeFail:
+                  summary: 谷歌验证码校验失败
+                  value:
+                    code: 7
+                    data: {}
+                    msg: 操作人验证码验证失败（请求ID：8f5d0dbb-1a2b-4c3d-9e8f-0123456789ab）
+                    requestId: 8f5d0dbb-1a2b-4c3d-9e8f-0123456789ab
+components:
+  securitySchemes:
+    AdminToken:
+      type: apiKey
+      in: header
+      name: x-token
+      description: cpay-admin 管理员登录 JWT（由 cpay-admin 登录接口签发）
+  schemas:
+    KycUnbindRequest:
+      type: object
+      additionalProperties: false
+      required: [id, expectedStat, expectedUptime]
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 当前 `q_user_kyc.id`
+        expectedStat:
+          type: integer
+          enum: [1, 2, 3]
+          description: 弹窗读取的当前实名状态（1 通过 / 2 审核中 / 3 拒绝），防覆盖新提交
+        expectedUptime:
+          type: string
+          format: date-time
+          description: 弹窗读取的当前记录 uptime（RFC3339），需与数据库一致
+        googleCode:
+          type: string
+          description: 通用审核命令字段；证件解绑当前不校验，可省略
+        reason:
+          type: string
+          description: 通用审核命令字段；服务端忽略并自动生成审核意见
+        internalRemark:
+          type: string
+          description: 通用审核命令字段；本接口忽略
+    FaceUnbindRequest:
+      type: object
+      additionalProperties: false
+      required: [id, expectedStat, expectedUptime, googleCode]
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 当前最新一条 `q_user_face_kyc.id`
+        expectedStat:
+          type: integer
+          enum: [1, 2, 3]
+          description: 当前人脸认证状态（1 通过 / 2 审核中 / 3 拒绝）
+        expectedUptime:
+          type: string
+          format: date-time
+          description: 当前人脸记录 uptime（RFC3339）
+        googleCode:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: 当前管理员的 6 位谷歌验证码（必填，服务端 CheckGoogleKey 校验）
+        reason:
+          type: string
+          description: 通用审核命令字段；服务端忽略并自动生成审核意见
+        internalRemark:
+          type: string
+          description: 通用审核命令字段；本接口忽略
+    AdminResponse:
+      type: object
+      required: [code, data, msg]
+      properties:
+        code:
+          type: integer
+          description: 0 成功；7 失败（审核/参数/状态错误等）
+          example: 0
+        data:
+          type: object
+          additionalProperties: true
+          description: 成功与失败均为空对象 `{}`
+          example: {}
+        msg:
+          type: string
+          description: 成功为“已设置为需要重新认证”；失败 msg 末尾带 `（请求ID：...）`
+          example: 已设置为需要重新认证
+        requestId:
+          type: string
+          description: 请求编号（服务端生成，同时通过响应头 X-Request-ID 返回）
+          example: 8f5d0dbb-1a2b-4c3d-9e8f-0123456789ab

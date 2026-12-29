@@ -18,6 +18,8 @@ ALTER TABLE public.identity_profiles ADD COLUMN IF NOT EXISTS document_back_ciph
 ALTER TABLE public.identity_profiles ADD COLUMN IF NOT EXISTS certified_snapshots_ciphertext text;
 ALTER TABLE public.identity_profiles ADD COLUMN IF NOT EXISTS lifecycle_revision uuid DEFAULT '00000000-0000-0000-0000-000000000000';
 ALTER TABLE public.identity_profiles ADD COLUMN IF NOT EXISTS document_number_fingerprint text;
+ALTER TABLE public.identity_profiles ADD COLUMN IF NOT EXISTS face_portrait_base64 text;
+ALTER TABLE public.identity_profiles ADD COLUMN IF NOT EXISTS face_embedding text;
 
 ALTER TABLE public.identity_profiles ALTER COLUMN passport_digest DROP NOT NULL;
 ALTER TABLE public.identity_profiles ALTER COLUMN passport_ciphertext DROP NOT NULL;
@@ -54,16 +56,17 @@ ALTER TABLE public.identity_profiles DROP CONSTRAINT IF EXISTS identity_profiles
 ALTER TABLE public.identity_profiles ADD CONSTRAINT identity_profiles_document_type_check
   CHECK (document_type = ANY (ARRAY['passport', 'br_cin', 'br_rg', 'national_id', 'cn_resident_id', 'br_cnh']));
 
+-- 新档案只保存证件提取的人脸照片（face_portrait_base64）与人脸向量（face_embedding），
+-- 不再保存证件字段 JSON、证件背面、认证自拍与三相抓拍完整照片；相关旧列仅旧档案保留。
 ALTER TABLE public.identity_profiles DROP CONSTRAINT IF EXISTS identity_profiles_document_back_check;
-ALTER TABLE public.identity_profiles ADD CONSTRAINT identity_profiles_document_back_check
-  CHECK ((document_type = ANY (ARRAY['passport', 'br_cnh'])) OR document_back_ciphertext IS NOT NULL);
 
 ALTER TABLE public.identity_profiles DROP CONSTRAINT IF EXISTS identity_profiles_document_binding_check;
 ALTER TABLE public.identity_profiles ADD CONSTRAINT identity_profiles_document_binding_check CHECK (
   (passport_digest IS NULL AND passport_ciphertext IS NULL AND passport_fields_ciphertext IS NULL
-    AND document_type IS NULL AND document_back_ciphertext IS NULL)
-  OR (passport_digest IS NOT NULL AND passport_ciphertext IS NOT NULL
-    AND passport_fields_ciphertext IS NOT NULL AND document_type IS NOT NULL)
+    AND document_type IS NULL AND document_back_ciphertext IS NULL AND face_portrait_base64 IS NULL)
+  OR (passport_digest IS NOT NULL AND document_type IS NOT NULL
+    AND (passport_ciphertext IS NOT NULL OR face_portrait_base64 IS NOT NULL)
+    AND (passport_fields_ciphertext IS NOT NULL OR face_embedding IS NOT NULL))
 );
 
 ALTER TABLE public.identity_profiles DROP CONSTRAINT IF EXISTS identity_profiles_document_number_bound;
@@ -79,7 +82,7 @@ ALTER TABLE public.identity_profiles ADD CONSTRAINT identity_profiles_snapshots_
 
 ALTER TABLE public.identity_profiles DROP CONSTRAINT IF EXISTS identity_profiles_check;
 ALTER TABLE public.identity_profiles ADD CONSTRAINT identity_profiles_check
-  CHECK ((certified_face_ciphertext IS NULL) = (authenticated_at IS NULL));
+  CHECK (certified_face_ciphertext IS NULL OR authenticated_at IS NOT NULL);
 
 ALTER TABLE public.identity_profiles DROP CONSTRAINT IF EXISTS identity_profiles_external_user_id_check;
 ALTER TABLE public.identity_profiles ADD CONSTRAINT identity_profiles_external_user_id_check

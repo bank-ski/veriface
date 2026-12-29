@@ -1020,11 +1020,11 @@
             <div class="page">
                 <div class="card">
                     <h3>本机人脸核验与活体检测</h3>
-                    <p>全部推理在本地完成，不调用云端服务：</p>
+                    <p>人脸与活体推理在本地完成；证件识别按服务端配置调用云端 OCR 服务：</p>
                     <ul>
                         <li><b>证件核验</b>：证件照人像与自拍帧做 1:1 比对，输出相似度</li>
                         <li><b>活体检测</b>：多帧静默活体，识别照片 / 屏幕翻拍</li>
-                        <li>页面可联动 OCR 服务，先取字段再做身份核验</li>
+                        <li>页面可联动云端 OCR 服务，先取字段再做身份核验</li>
                     </ul>
                 </div>
 
@@ -1212,7 +1212,7 @@
         LIVENESS_FAILED: "活体检测未通过，请以真人状态重试",
         NETWORK: "无法连接本地服务，请确认 8092 端口已启动",
         BAD_REQUEST: "请求参数不完整，请重新采集",
-        OCR_UNAVAILABLE: "本地 OCR 服务未启动（18499），请先运行 ./scripts/start_server.sh",
+        OCR_UNAVAILABLE: "OCR 服务未配置（请设置 OCR_PROVIDER 与 OCR_API_KEY）",
         OCR_ERROR: "OCR 服务返回异常，请稍后重试"
     };
     const DOC_TYPE_LABEL = {
@@ -1882,7 +1882,7 @@
         showView("processing");
         setStep(2);
         $("procT1").textContent = "正在识别证件";
-        $("procT2").textContent = "MiniCPM-OCR 本地推理中（" + (DOC_TYPE_LABEL[state.docType] || state.docType) + "）";
+        $("procT2").textContent = "云端证件识别中（" + (DOC_TYPE_LABEL[state.docType] || state.docType) + "）";
         try {
             const data = await api("/ocr", ocrForm());
             renderOCR(data);

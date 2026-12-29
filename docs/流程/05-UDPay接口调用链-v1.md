@@ -11,11 +11,11 @@
 
 | 参与方 | 说明 |
 | --- | --- |
-| 业务后端 | 携带 `X-API-Key` 调用预识别、核验、建档、查询、解绑、删除与会话管理，接收同步 webhook |
-| 采集页前端 | `veriface-frontend`（`/identity/face`），携带 `X-Face-Embed-Token` 调用 `/session-info` 与 `/capture` |
-| `udpay` | `cmd/udpay` + `internal/adapter/udpay`（`/api/v2/identities/*`） |
-| `CoreEngine` | 进程内 `internal/core/face`（ONNX）+ `internal/core/ocr` |
-| `llama-server` | MiniCPM-OCR 推理服务（`OCR_BASE_URL`，默认 `:18499`） |
+| 业务后端 | 携带 `X-API-Key` 调用预识别、核验、建档、人脸解绑、删除与会话管理，接收同步 webhook |
+| 采集页前端 | `veriface-frontend`（`/identity/face`），启动时调 `/session-exchange` 轮换令牌，随后携带 `X-Face-Embed-Token` 调用 `/session-info` 与 `/capture` |
+| `udpay` | `cmd/udpay` + `internal/bootstrap` + `internal/{api,app,domain,infra}`（`/api/v2/identities/*`） |
+| `CoreEngine` | 进程内 `internal/core/face`（ONNX）+ `internal/core/ocr/kie` + `internal/core/ocr/direction` |
+| `云端 OCR 模型服务` | OpenAI 兼容云端推理服务（`OCR_PROVIDER` 默认 `openrouter`，须配置 `OCR_API_KEY`） |
 | PostgreSQL | 外部库 `public` schema（档案表 + 适配层 5 张表） |
 
 ## 1. 证件预识别（POST /documents/preview）
@@ -25,13 +25,14 @@ flowchart TD
     A["业务后端"] --> B["udpay POST /api/v2/identities/documents/preview"]
     B --> C["X-API-Key 鉴权 + 类型/正反面校验"]
     C --> D["Service.PreviewDocument"]
-    D --> E{"同图且非 br_cnh?"}
-    E -->|是| F["200 空字段"]
-    E -->|否| G["CoreEngine.ExtractPreview"]
-    G --> H{"OCR_IMAGE_MODE=multi 且有背面?"}
+    D --> E{"正反面字节相同?"}
+    E -->|是且非 br_cnh| F["200 空字段"]
+    E -->|否 或 br_cnh 忽略 back| G["CoreEngine.ExtractPreview"]
+    G --> G1["doc-ori 方向归一"]
+    G1 --> H{"OCR_IMAGE_MODE=multi 且有背面?"}
     H -->|是| I["ChatJSON([front, back])"]
-    H -->|否| J["front 方向重试 → 缺字段补 back"]
-    I --> K["llama-server /v1/chat/completions"]
+    H -->|否| J["读正面，缺字段补 back"]
+    I --> K["云端 OCR 模型服务 /chat/completions"]
     J --> K
     K --> L["过期/截断降级空字段，否则返回 full_name / document_number / cpf"]
 ```
@@ -42,24 +43,25 @@ sequenceDiagram
     participant C as 业务后端
     participant U as udpay
     participant E as CoreEngine
-    participant L as llama-server
+    participant L as 云端 OCR 模型服务
 
     C->>U: POST /api/v2/identities/documents/preview（multipart + X-API-Key）
-    U->>E: ExtractPreview(document_type, front, back)
-    E->>L: POST /v1/chat/completions（json_schema）
+    U->>E: ExtractPreview(document_type, 归档图 front/back)
+    E->>E: doc-ori 方向归一
+    E->>L: POST /chat/completions（json_object）
     L-->>E: JSON
     E-->>U: full_name / document_number / cpf / is_expired
     U-->>C: 200 {full_name, document_number, cpf}
 ```
 
-关键异常：缺/错 Key `401`；类型或缺少必填背面 `400`；OCR 不可用 `503 FACE_DEMO_UNAVAILABLE`；过期/同图/截断降级 `200` 空字段。
+关键异常：缺/错 Key `401`；类型或缺少必填背面 `400`；OCR 不可用 `503 FACE_DEMO_UNAVAILABLE`；过期/字节相同/截断降级 `200` 空字段。
 
 ## 2. 只读核验与票据签发（POST /documents/verify）
 
 ```mermaid
 flowchart TD
     A["业务后端"] --> B["udpay POST /api/v2/identities/documents/verify"]
-    B --> C["X-API-Key 鉴权 + 参数/正反面/同图校验"]
+    B --> C["X-API-Key 鉴权 + 参数/正反面/字节相同校验"]
     C --> D["CoreEngine.ExtractDocument（OCR + ONNX 人像）"]
     D --> E["强校验：人像 + 姓名 + 未过期 + 号码"]
     E -->|失败| F["422"]
@@ -75,7 +77,7 @@ sequenceDiagram
     participant C as 业务后端
     participant U as udpay
     participant E as CoreEngine
-    participant L as llama-server
+    participant L as 云端 OCR 模型服务
     participant P as PostgreSQL
 
     C->>U: POST /api/v2/identities/documents/verify（multipart + X-API-Key）
@@ -91,19 +93,19 @@ sequenceDiagram
 
 关键异常：缺人像/缺姓名/过期/号码非法 `422`；指纹重复或用户已绑定 `409`；引擎不可用 `503`。
 
-## 3. 证件建档（POST /documents、POST /passport）
+## 3. 证件建档（POST /documents）
 
 ```mermaid
 flowchart TD
-    A["业务后端"] --> B["udpay POST /documents 或 /passport"]
+    A["业务后端"] --> B["udpay POST /documents"]
     B --> C["X-API-Key 鉴权 + 可选 HMAC 回执校验 + 幂等快照查询"]
     C -->|命中幂等快照| D["201 返回原快照"]
     C -->|未命中| E{"带 X-Identity-Verification-ID?"}
     E -->|是| F["加载并校验票据（租户/用户/类型/图片摘要/有效期）"]
-    E -->|否| G["CoreEngine.ExtractDocument（OCR + ONNX 人像）"]
-    F --> H["事务：查重 + IDSW 加密落库 public.identity_profiles"]
+    E -->|否| G["CoreEngine.ExtractDocument（OCR + 国家/类型校验 + 清晰人像提取与向量）"]
+    F --> H["事务：查重 + 落库 public.identity_profiles（人脸照片 base64 + 向量 JSON）"]
     G --> H
-    H --> I["写 public.identity_history（与档案同一份归档图）+ identity_operations + 删除票据"]
+    H --> I["写 public.identity_history（同一份人像裁剪图）+ identity_operations + 删除票据"]
     I --> J["201 document_saved / passport_saved"]
 ```
 
@@ -117,17 +119,17 @@ sequenceDiagram
 
     C->>U: POST /api/v2/identities/documents（X-API-Key, 可选 Operation-ID / Verification-ID / Include-Fields）
     opt 无票据且未命中幂等快照
-        U->>E: ExtractDocument（OCR + 人像存在性校验）
-        E-->>U: 字段 + 成功状态
+        U->>E: ExtractDocument（OCR + 国家/类型校验 + 清晰人像提取与向量）
+        E-->>U: 字段 + 人像裁剪图 + 人脸向量
     end
-    U->>P: 事务内查重 + IDSW 加密归档图 upsert public.identity_profiles
-    U->>P: 写 public.identity_history（与档案同一份归档图）/ public.identity_operations
+    U->>P: 事务内查重 + 写入人脸照片 base64 与人脸向量 upsert public.identity_profiles
+    U->>P: 写 public.identity_history（同一份人像裁剪图）/ public.identity_operations
     U-->>C: 201 profile（含 profile_revision）
 ```
 
-关键异常：HMAC 校验失败 `403`；指纹重复/用户已绑/票据无效 `409`；票据过期 `410`；并发版本冲突 `412`；过期/同图/无人像/号码非法 `422`；引擎或数据库不可用 `503`。
+关键异常：HMAC 校验失败 `403`；指纹重复/用户已绑/票据无效 `409`；票据过期 `410`；并发版本冲突 `412`；过期/字节相同/无人像/号码非法 `422`；引擎或数据库不可用 `503`。
 
-## 4. 会话创建与查询
+## 4. 会话创建与会话信息
 
 ```mermaid
 flowchart TD
@@ -137,12 +139,10 @@ flowchart TD
     D --> E["写 public.embed_sessions（token SHA-256）"]
     E --> F["201 embed_url + session"]
 
-    A --> G["POST /session-info（X-Face-Embed-Token）"]
-    A --> H["GET /sessions/{id}/callback（X-API-Key）"]
-    A --> I["GET /sessions/{id}/result（X-API-Key）"]
+    A --> X["POST /session-exchange（X-Face-Embed-Token=URL 旧令牌）"]
+    X --> Y["原子轮换 token_hash，旧令牌失效；返回新 token + session"]
+    Y --> G["POST /session-info（X-Face-Embed-Token=新令牌）"]
     G --> E
-    H --> J[("public.callback_events")]
-    I --> E
 ```
 
 ```mermaid
@@ -156,36 +156,31 @@ sequenceDiagram
     C->>U: POST /api/v2/identities/sessions（X-API-Key）
     U->>P: 查/建档案，写入 embed_sessions
     U-->>C: 201 embed_url / embed_session_id
-    FE->>U: POST /api/v2/identities/session-info（X-Face-Embed-Token）
+    FE->>U: POST /api/v2/identities/session-exchange（X-Face-Embed-Token=URL 旧令牌）
+    U->>P: 原子轮换 token_hash（旧令牌失效）
+    U-->>FE: 200 新 token + session（新 token 保存在采集页脚本内存）
+    FE->>U: POST /api/v2/identities/session-info（X-Face-Embed-Token=新 token）
     U->>P: 按 token_hash 查会话与最近 result
-    U-->>FE: 200 session + result
-    C->>U: GET /api/v2/identities/sessions/{id}/callback
-    U->>P: 查最近 callback_events（租约过期折算 failed）
-    U-->>C: 200 回调状态
-    C->>U: GET /api/v2/identities/sessions/{id}/result
-    U->>P: 校验会话有效期与档案 revision
-    U-->>C: 200 session + result（未采集为 null）
+    U-->>FE: 200 session + challenge（active 且挑战未消费）+ result
 ```
 
-关键异常：origin 或 callback_host 非法 `400`；token 或会话过期 `401`；回调不存在或超保留期 `404`；认证状态冲突 `409`；档案 revision 变化 `412`；未配置 webhook Key `503`。
+关键异常：origin 或 callback_host 非法 `400`；token 或会话过期 `401`；认证状态冲突 `409`；未配置 webhook Key `503`。会话创建时服务端生成一次性多步动作挑战（首项 `straight`，每个随机动作后追加 `straight` 回正；默认 3 个基础动作生成 5 段、每段 5 帧、上限 25 帧），随 `session-info` 下发；挑战过期时间不超过会话有效期与 5 分钟。
 
 ## 5. 人脸认证（POST /capture）
 
 ```mermaid
 flowchart TD
-    A["采集页前端"] --> B["POST /api/v2/identities/capture（X-Face-Embed-Token）"]
-    B --> C["校验 multipart + liveness_metadata + token + revision"]
-    C --> D["会话置 processing"]
-    D --> E["CoreEngine.AnalyzeLiveCapture（head_turn 复核 + 静默活体 + 嵌入）"]
-    E --> F{"authenticate(支持人像比对类型) 或 verify?"}
-    F -->|是| G["解密参考照 → ExtractFaceEmbedding → 双阈值比对"]
-    F -->|否| H["仅以活体结果判定 matched"]
+    A["采集页前端"] --> B["POST /api/v2/identities/capture（X-Face-Embed-Token + challenge_id + nonce + 有序 frames）"]
+    B --> C["校验 multipart 白名单 + token + revision + challenge 字段/帧数"]
+    C --> D["原子消费 challenge 并置 processing"]
+    D --> E["CoreEngine.AnalyzeLiveCapture（多步动作复核 + 静默活体 + straight 段嵌入）"]
+    E --> F{"authenticate 或 verify?"}
+    F -->|是| G["读取档案人脸向量；旧档案解密参考照实时提取并回填 → 双阈值比对"]
     G --> I{"判定分支"}
-    H --> I
     I -->|authenticate 人证不匹配| J["置 failed_mismatch + 同步 failed 回调 + 写历史"]
     I -->|matched 且配置回调| K["同步 approved(prepare) 回调"]
     K -->|未确认| L["置 completed + IDENTITY_CALLBACK_FAILED + 写历史"]
-    K -->|确认| M["authenticate 时 Certify 写认证照与三相抓拍 + 置 completed + 可选 saved 回调 + 写历史"]
+    K -->|确认| M["authenticate 时 Certify 记录认证状态（新档案不保存自拍/抓拍）+ 置 completed + 写历史"]
     I -->|matched 无回调 / 其他失败| N["authenticate 通过时 Certify + 置 completed + 写历史"]
 ```
 
@@ -198,13 +193,13 @@ sequenceDiagram
     participant P as PostgreSQL
     participant CB as 业务回调端点
 
-    FE->>U: POST /api/v2/identities/capture（X-Face-Embed-Token + selfie + liveness_metadata）
-    U->>P: 查 embed_sessions + 档案 revision，置 processing
-    U->>E: AnalyzeLiveCapture
-    E-->>U: liveness_passed / score / embedding
-    opt 需人脸比对
-        U->>P: 解密参考照（authenticate=证件正面；verify=认证照）
-        U->>E: ExtractFaceEmbedding
+    FE->>U: POST /api/v2/identities/capture（X-Face-Embed-Token + challenge_id + nonce + 有序 frames）
+    U->>P: 查 embed_sessions + 档案 revision，校验并原子消费 challenge，置 processing
+    U->>E: AnalyzeLiveCapture(frames, actions, frames_per_action, action_pass_ratio)
+    E-->>U: liveness_passed / action_passed / score / embedding
+    opt authenticate 或 verify
+        U->>P: 读取档案人脸向量（旧档案无向量时读取参考照并回填人像/向量）
+        U->>E: 旧档案 ExtractFaceEmbedding / ExtractFacePortrait
         E-->>U: reference embedding
         U->>U: CompareEmbeddings（余弦 + 欧氏）
     end
@@ -222,33 +217,14 @@ sequenceDiagram
     U-->>FE: 200 capture 结果
 ```
 
-关键异常：metadata 非法 `400`；token 过期 `401`；会话已完成/处理中 `409`；档案并发变化 `412`；活体帧无人脸 `422`；回调未确认返回 `matched=false` + `failure_code=IDENTITY_CALLBACK_FAILED`；引擎不可用 `503`。
+关键异常：字段/图片非法 `400 IDENTITY_INVALID`；token 或会话过期 `401 FACE_EMBED_EXPIRED`；会话已完成/处理中/挑战无效 `409`（`IDENTITY_SESSION_USED` / `FACE_EMBED_BUSY` / `LIVENESS_CHALLENGE_INVALID`）；挑战过期 `410 LIVENESS_CHALLENGE_EXPIRED`；档案并发变化 `412 IDENTITY_CHANGED`；帧数不符或动作未达标 `422 LIVENESS_ACTION_MISMATCH`；活体失败结果返回 `matched=false` + `failure_code=FACE_DEMO_LIVENESS_FAILED`；无人脸 `failure_code=FACE_DEMO_NO_FACE`；回调未确认返回 `matched=false` + `failure_code=IDENTITY_CALLBACK_FAILED`；引擎不可用 `503`。
 
-## 6. 档案、照片与历史查询
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant C as 业务后端
-    participant U as udpay
-    participant P as PostgreSQL
-
-    C->>U: POST /profile 或 /photos 或 /history 或 /history/detail（X-API-Key）
-    U->>P: 查询 public.identity_profiles / public.identity_history
-    P-->>U: 记录与密文
-    U->>U: 按需解密照片（IDSW / 租户 AES-256-GCM）
-    U-->>C: 200 DTO
-```
-
-关键异常：游标或 `record_id` 非法 `400`；档案或记录不存在 `404`；解密或数据库异常 `503`。
-
-## 7. 解绑与删除
+## 6. 解绑与删除
 
 ```mermaid
 flowchart TD
     A["业务后端（X-API-Key）"] --> B{"操作"}
-    B -->|POST /documents/unlink| C["清空证件字段 + 轮换 lifecycle_revision → 204"]
-    B -->|POST /face/unlink| D["清空人脸字段 + 轮换 lifecycle_revision → 204"]
+    B -->|POST /face/unlink| D["清空人脸字段 + 轮换 lifecycle_revision（本来无人脸绑定时不轮换）→ 204"]
     B -->|POST /profile/delete| E{"是否带 If-Match?"}
     E -->|否| F["无条件幂等删除档案 + 清理 operations → 204"]
     E -->|是| G["校验引号 UUID 及可选 X-Identity-Profile-Revision"]
@@ -265,8 +241,8 @@ sequenceDiagram
     participant U as udpay
     participant P as PostgreSQL
 
-    C->>U: POST /documents/unlink 或 /face/unlink
-    U->>P: 清空绑定并轮换 lifecycle_revision
+    C->>U: POST /face/unlink
+    U->>P: 清空人脸绑定并轮换 lifecycle_revision（证件绑定保留）
     U-->>C: 204（不存在返回 404）
 
     C->>U: POST /profile/delete（可选 If-Match + X-Identity-Profile-Revision）
@@ -280,7 +256,7 @@ sequenceDiagram
 
 关键异常：`If-Match` 或 `X-Identity-Profile-Revision` 格式非法 `400`；解绑目标不存在 `404`；条件删除版本或认证状态不匹配 `412`。
 
-## 8. 健康探针
+## 7. 健康探针
 
 ```mermaid
 sequenceDiagram
@@ -304,9 +280,9 @@ sequenceDiagram
 
 | 模块 | 代码位置 |
 | --- | --- |
-| 路由与鉴权 | `internal/adapter/udpay/server.go`、`auth.go` |
-| 预识别、建档、会话、查询、解绑 | `internal/adapter/udpay/service.go` |
-| 只读核验与票据 | `internal/adapter/udpay/verification.go` |
-| 抓拍认证、回调与删除 | `internal/adapter/udpay/capture.go`、`webhook.go` |
-| 核心引擎 | `internal/adapter/udpay/engine_core.go`、`engine_core_face.go`、`internal/core/face`、`internal/core/ocr` |
-| 档案存储与 IDSW 加密 | `internal/adapter/udpay/legacy_store.go`、`idswyft_legacy.go`、`crypto.go` |
+| 路由、响应 DTO 与鉴权 | `internal/api/server.go`、`dto.go`、`internal/infra/auth.go` |
+| 预识别、建档、会话、人脸解绑、删除 | `internal/app/document.go`、`profile.go`、`results.go` |
+| 只读核验与票据 | `internal/app/verification.go` |
+| 抓拍认证、回调与删除 | `internal/app/capture.go`、`internal/infra/webhook.go` |
+| 核心引擎 | `internal/infra/engine_core.go`、`engine_core_face.go`、`internal/core/face`、`internal/core/ocr/kie`、`internal/core/ocr/direction` |
+| 档案存储与 IDSW 加密 | `internal/infra/profile_repository.go`、`idswyft.go`、`crypto.go` |

@@ -1,3 +1,2 @@
-.vercel
-out/
-public/narration/
+node_modules/
+dist/

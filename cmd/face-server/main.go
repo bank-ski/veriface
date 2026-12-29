@@ -14,12 +14,17 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"veriface/internal/core/face"
-	"veriface/internal/core/ocr"
+	"veriface/internal/core/llm"
+	"veriface/internal/core/llm/openai"
+	"veriface/internal/core/ocr/direction"
+	"veriface/internal/core/ocr/kie"
+	ocrengine "veriface/internal/core/ocr/onnx"
 )
 
 const maxImageBytes = 12 << 20
@@ -30,7 +35,8 @@ type server struct {
 	livenessThreshold float64
 	liveRatio         float64
 	modelVersion      string
-	ocr               *ocr.Client
+	ocr               llm.ChatModel
+	orient            *direction.Normalizer
 }
 
 func main() {
@@ -41,8 +47,7 @@ func main() {
 	livenessThreshold := flag.Float64("liveness-threshold", 0.85, "Per-frame live probability threshold")
 	liveRatio := flag.Float64("live-ratio", 0.5, "Minimum live frame ratio when no attack frame is present")
 	skipVerify := flag.Bool("skip-model-check", false, "Skip SHA-256 verification of model files")
-	ocrURL := flag.String("ocr-url", "http://127.0.0.1:18499/v1", "OpenAI-compatible MiniCPM-OCR base URL")
-	ocrModel := flag.String("ocr-model", "minicpm-ocr", "OCR model alias")
+	ocrModels := flag.String("ocr-models", "models/ppocr", "Directory containing doc_ori.onnx for OCR orientation normalization")
 	flag.Parse()
 
 	cfg := face.DefaultConfig(*modelDir)
@@ -53,13 +58,48 @@ func main() {
 	}
 	defer engine.Close()
 
+	var orient *direction.Normalizer
+	if runner, oerr := ocrengine.OpenDocOri(*ocrModels); oerr != nil {
+		log.Printf("ocr orientation model unavailable (%s): %v; orientation normalization disabled", *ocrModels, oerr)
+	} else {
+		orient = direction.New(runner)
+		defer runner.Close()
+	}
+
+	// OCR 按云端供应商环境变量初始化（OCR_PROVIDER 默认 openrouter）；
+	// 未配置密钥或供应商无效时仅关闭 /ocr，人脸与活体能力仍可独立使用。
+	var ocrClient llm.ChatModel
+	if provider, providerErr := openai.LookupProvider(envOrDefault("OCR_PROVIDER", "openrouter")); providerErr != nil {
+		log.Printf("ocr disabled: %v", providerErr)
+	} else {
+		var timeout time.Duration
+		if raw := strings.TrimSpace(os.Getenv("OCR_TIMEOUT_SECONDS")); raw != "" {
+			if seconds, convErr := strconv.Atoi(raw); convErr == nil && seconds > 0 {
+				timeout = time.Duration(seconds) * time.Second
+			}
+		}
+		client, clientErr := openai.NewClient(context.Background(), openai.Config{
+			Provider: provider,
+			BaseURL:  strings.TrimSpace(os.Getenv("OCR_BASE_URL")),
+			Model:    strings.TrimSpace(os.Getenv("OCR_MODEL")),
+			APIKey:   os.Getenv("OCR_API_KEY"),
+			Timeout:  timeout,
+		})
+		if clientErr != nil {
+			log.Printf("ocr disabled: %v", clientErr)
+		} else {
+			ocrClient = client
+		}
+	}
+
 	s := &server{
 		engine:            engine,
 		matchThreshold:    *matchThreshold,
 		livenessThreshold: *livenessThreshold,
 		liveRatio:         *liveRatio,
 		modelVersion:      engine.ModelVersion(),
-		ocr:               ocr.New(ocr.Config{BaseURL: *ocrURL, Model: *ocrModel, Timeout: 3 * time.Minute}),
+		ocr:               ocrClient,
+		orient:            orient,
 	}
 
 	mux := http.NewServeMux()
@@ -296,7 +336,7 @@ func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (s *server) handleIndex(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"service": "minicpm-ocr face service",
+		"service": "veriface face/ocr service",
 		"endpoints": map[string]string{
 			"POST /ocr":      "multipart: image(1) + mode + optional fields",
 			"POST /action":   "multipart: image(1) + action + optional baseline",
@@ -379,38 +419,29 @@ type ocrResponse struct {
 	Rotation  int            `json:"rotation_degrees,omitempty"`
 }
 
-// recognizeOriented retries portrait card photos at 90/270 degrees when the
-// first KIE pass misses the name or a valid CPF. The accepted result always
-// comes from the orientation that produced the strongest field evidence.
-func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt, mode string, isKIE bool) (ocr.Result, int, error) {
-	result, err := s.ocr.Chat(ctx, [][]byte{raw}, prompt, 4096)
-	if err != nil || !isKIE || !ocr.IsPortrait(raw) {
-		return result, 0, err
-	}
-	fields := ocr.ParseJSONObject(result.Text)
-	if !ocr.NeedsOrientationRetry(mode, fields) {
-		return result, 0, nil
-	}
-	best, bestRot, bestScore := result, 0, ocr.KIEScore(mode, fields)
-	for _, deg := range []int{90, 270} {
-		rotated, rerr := ocr.RotateImage(raw, deg)
-		if rerr != nil {
-			continue
+// recognizeOriented 先做 doc-ori 方向归一（未注入归一器时保持原图），再送大模型识别。
+func (s *server) recognizeOriented(ctx context.Context, raw []byte, prompt string) (llm.Result, int, error) {
+	var norm direction.Normalized
+	if s.orient != nil {
+		var normErr error
+		norm, normErr = s.orient.Normalize(raw)
+		if normErr != nil {
+			log.Printf("ocr orientation normalize failed: %v; using original image", normErr)
 		}
-		r2, err2 := s.ocr.Chat(ctx, [][]byte{rotated}, prompt, 4096)
-		if err2 != nil {
-			continue
-		}
-		if sc := ocr.KIEScore(mode, ocr.ParseJSONObject(r2.Text)); sc > bestScore && sc >= 5 {
-			best, bestRot, bestScore = r2, deg, sc
-		}
+	} else {
+		norm = direction.Normalized{Bytes: raw}
 	}
-	return best, bestRot, nil
+	result, err := s.ocr.Chat(ctx, [][]byte{norm.Bytes}, prompt, 4096)
+	return result, norm.Info.Angle, err
 }
 
 func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "仅支持 POST")
+		return
+	}
+	if s.ocr == nil {
+		writeError(w, http.StatusBadGateway, "OCR_UNAVAILABLE", "OCR 服务未配置（请设置 OCR_PROVIDER 与 OCR_API_KEY）")
 		return
 	}
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
@@ -426,14 +457,14 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "text"
 	}
-	prompt, isKIE := ocr.PromptFor(mode, r.FormValue("fields"))
+	prompt, isKIE := kie.PromptFor(mode, r.FormValue("fields"))
 
 	raw, err := readUpload(images[0])
 	if err != nil {
 		writeFaceError(w, err)
 		return
 	}
-	result, rotation, err := s.recognizeOriented(r.Context(), raw, prompt, mode, isKIE)
+	result, rotation, err := s.recognizeOriented(r.Context(), raw, prompt)
 	if err != nil {
 		code := "OCR_ERROR"
 		if strings.Contains(err.Error(), "unavailable") {
@@ -453,27 +484,27 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 		Rotation:  rotation,
 	}
 	if isKIE {
-		if fields := ocr.ParseJSONObject(out.Text); fields != nil {
+		if fields := kie.ParseJSONObject(out.Text); fields != nil {
 			cpf, _ := fields["cpf"].(string)
 			// 旋转 CNH 上 4d CPF 与 5 Nº REGISTRO 常被对调；把 CPF 形状的
 			// register_number 收回到 cpf，避免“图上有 CPF、结果却缺 CPF”。
-			if mode == "br_cnh" || mode == "br_cnh_2025" {
+			if mode == "br_cnh" {
 				if reg, ok := fields["register_number"].(string); ok {
-					cpf, reg = ocr.RecoverCNHCPF(cpf, reg)
+					cpf, reg = kie.RecoverCNHCPF(cpf, reg)
 					fields["register_number"] = reg
 				}
 			}
-			cpf = ocr.NormalizeCPF(cpf)
+			cpf = kie.NormalizeCPF(cpf)
 			if cpf != "" && cpf != "###" {
-				valid := ocr.ValidateCPF(cpf)
+				valid := kie.ValidateCPF(cpf)
 				out.CPFValid = &valid
 				if !valid {
 					cpf = "###"
 				}
 			}
 			fields["cpf"] = cpf
-			if mode == "br_rg" || mode == "br_rg_sp_1983" || mode == "br_rg_2018" {
-				if raw, ok := fields["rg_number"].(string); ok && !ocr.ValidateRG(raw) {
+			if mode == "br_rg" {
+				if raw, ok := fields["rg_number"].(string); ok && !kie.ValidateRG(raw) {
 					fields["rg_number"] = "###"
 				}
 			}
@@ -615,4 +646,11 @@ func largestBoxJSON(boxes []face.FaceBox) face.BoxJSON {
 		}
 	}
 	return best.JSON()
+}
+
+func envOrDefault(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return fallback
 }
