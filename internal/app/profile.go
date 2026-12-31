@@ -56,15 +56,12 @@ func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 		if apiErr := domain.SessionModeConflict(mode, row); apiErr != nil {
 			return nil, "", apiErr
 		}
-	case !errors.Is(findErr, domain.ErrNotFound):
+	case errors.Is(findErr, domain.ErrNotFound):
+		// 未建档用户不能创建会话：authenticate 需先绑定证件，verify 需先完成人脸认证。
+		return nil, "", domain.SessionModeConflict(mode, nil)
+	default:
 		slog.Error("查询人脸会话用户档案失败", "err", findErr, "user_id", userID)
 		return nil, "", domain.NewError("IDENTITY_UNAVAILABLE")
-	default:
-		row, findErr = s.Repos.Profiles.Ensure(ctx, tenantID, userID, nil)
-		if findErr != nil {
-			slog.Error("创建人脸会话用户档案失败", "err", findErr, "user_id", userID)
-			return nil, "", domain.NewError("IDENTITY_UNAVAILABLE")
-		}
 	}
 
 	rawToken, tokenErr := randomTokenHex(32)

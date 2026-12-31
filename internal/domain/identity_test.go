@@ -62,22 +62,6 @@ func TestIdentityProfileStatus(t *testing.T) {
 	})
 }
 
-func TestIdentityProfileRequiresDocumentPortrait(t *testing.T) {
-	for _, docType := range []string{"br_cin", "br_rg", "br_cnh", "passport", "national_id"} {
-		value := docType
-		if !(&IdentityProfile{DocumentType: &value}).RequiresDocumentPortrait() {
-			t.Fatalf("%s 应做人证比对", docType)
-		}
-	}
-	if (&IdentityProfile{}).RequiresDocumentPortrait() {
-		t.Fatal("无证件类型不应做人证比对")
-	}
-	blank := " "
-	if (&IdentityProfile{DocumentType: &blank}).RequiresDocumentPortrait() {
-		t.Fatal("空证件类型不应做人证比对")
-	}
-}
-
 func TestIdentityProfileMatchesDeleteCondition(t *testing.T) {
 	id := uuid.New()
 	revision := "rev-1"

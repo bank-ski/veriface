@@ -139,7 +139,7 @@ sequenceDiagram
 flowchart TD
     A["业务后端 / 采集页"] --> B["POST /sessions（X-API-Key）"]
     B --> C["parent_origin 同源校验 + callback_host SSRF 校验"]
-    C --> D["校验档案认证状态（authenticate 未认证 / verify 已认证）"]
+    C --> D["校验档案状态（authenticate 需已绑证件且未认证 / verify 需已认证）"]
     D --> E["写 public.embed_sessions（token SHA-256）"]
     E --> F["201 embed_url + session"]
 

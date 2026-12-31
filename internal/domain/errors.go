@@ -5,7 +5,7 @@ package domain
 
 import "errors"
 
-// ErrorCatalog 与 C# UdpayErrors._Catalog 逐条对应（状态码 + 中文文案）。
+// ErrorCatalog 是业务错误目录（状态码 + 中文文案）。
 var ErrorCatalog = map[string]struct {
 	Status  int
 	Message string
@@ -24,6 +24,7 @@ var ErrorCatalog = map[string]struct {
 	"IDENTITY_DOCUMENT_ALREADY_RECORDED":      {409, "此身份证信息已被录入过，如有疑问请联系客服"},
 	"IDENTITY_ALREADY_AUTHENTICATED":          {409, "此人信息已被录入过，如有疑问请联系客服"},
 	"IDENTITY_NOT_AUTHENTICATED":              {409, "请先完成该用户的人脸录入。"},
+	"IDENTITY_DOCUMENT_REQUIRED":              {409, "请先完成该用户的证件认证。"},
 	"IDENTITY_VERIFICATION_INVALID":           {409, "核验票据无效或与本次提交不一致，请重新提交。"},
 	"IDENTITY_VERIFICATION_EXPIRED":           {410, "核验票据已过期，请重新提交。"},
 	"LIVENESS_CHALLENGE_EXPIRED":              {410, "人脸活体挑战已过期，请重新创建会话。"},
