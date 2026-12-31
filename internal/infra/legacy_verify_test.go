@@ -43,7 +43,7 @@ func TestLegacyDumpDecryption(t *testing.T) {
 	if sqlDB, dbErr := db.DB(); dbErr == nil {
 		defer sqlDB.Close()
 	}
-	faceEngine, err := face.New(face.DefaultConfig(modelDir))
+	faceEngine, err := face.NewEngine(face.DefaultConfig(modelDir))
 	if err != nil {
 		t.Fatalf("初始化人脸引擎失败（FACE_MODEL_DIR=%s）: %v", modelDir, err)
 	}

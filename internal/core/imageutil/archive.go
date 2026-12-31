@@ -1,4 +1,4 @@
-package face
+package imageutil
 
 import (
 	"bytes"
@@ -14,7 +14,6 @@ import (
 
 // 归档规格：预识别、核验与建档识别使用的证件图是重新编码的 JPEG（质量 ArchiveJPEGQuality）；
 // 长边超过 ArchiveMaxSide 的图等比缩小到 ArchiveMaxSide，不放大；透明区域铺白底，按 EXIF 方向摆正。
-// 档案保存从归档图提取的人像裁剪图与人脸向量，不再保存证件完整照片。
 const (
 	ArchiveMaxSide     = 1280
 	ArchiveJPEGQuality = 90
@@ -24,7 +23,7 @@ const (
 // 不放大；透明区域铺白底；按 EXIF 方向摆正像素，重新编码后不再依赖 EXIF。
 // 解码或编码失败时返回错误，由调用方保留原图。
 func ArchiveJPEG(data []byte) ([]byte, error) {
-	src, format, err := image.Decode(bytes.NewReader(data))
+	src, format, err := Decode(data)
 	if err != nil {
 		return nil, err
 	}
@@ -33,11 +32,11 @@ func ArchiveJPEG(data []byte) ([]byte, error) {
 	if format == "jpeg" {
 		orientation = jpegEXIFOrientation(data)
 	}
-	if maxInt(w, h) > ArchiveMaxSide {
+	if max(w, h) > ArchiveMaxSide {
 		// 旋转/翻转与等比缩放可以交换顺序：先缩小再摆正，避免逐像素处理整张大图。
-		scale := float64(ArchiveMaxSide) / float64(maxInt(w, h))
-		smallW := maxInt(1, int(math.Round(float64(w)*scale)))
-		smallH := maxInt(1, int(math.Round(float64(h)*scale)))
+		scale := float64(ArchiveMaxSide) / float64(max(w, h))
+		smallW := max(1, int(math.Round(float64(w)*scale)))
+		smallH := max(1, int(math.Round(float64(h)*scale)))
 		small := image.NewRGBA(image.Rect(0, 0, smallW, smallH))
 		draw.Draw(small, small.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
 		xdraw.CatmullRom.Scale(small, small.Bounds(), src, src.Bounds(), draw.Over, nil)

@@ -22,12 +22,16 @@ func TestProvidersShape(t *testing.T) {
 			t.Fatalf("ProviderNames() = %v, want %v", names, want)
 		}
 	}
+	wantFormat := map[string]string{
+		"deepseek":   ResponseFormatJSONObject,
+		"openrouter": ResponseFormatJSONSchema,
+	}
 	for _, name := range want {
 		provider, err := LookupProvider(strings.ToUpper(name))
 		if err != nil || provider.Name != name {
 			t.Fatalf("LookupProvider(%q) = %+v, %v", name, provider, err)
 		}
-		if provider.BaseURL == "" || provider.Model == "" || provider.ResponseFormat != ResponseFormatJSONObject ||
+		if provider.BaseURL == "" || provider.Model == "" || provider.ResponseFormat != wantFormat[name] ||
 			provider.Timeout <= 0 || provider.ImageMaxSide <= 0 {
 			t.Fatalf("provider %s is incomplete: %+v", name, provider)
 		}

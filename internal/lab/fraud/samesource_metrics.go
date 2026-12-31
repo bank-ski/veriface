@@ -9,7 +9,7 @@ func (r SameSourceResult) Rejected() bool {
 
 // SameSourceResult 保存双图同源检测结果。
 type SameSourceResult struct {
-	Risk              string  `json:"risk"` // exact / review / weak / none
+	Risk              string  `json:"risk"` // 风险档位：exact / review / weak / none
 	Reason            string  `json:"reason"`
 	Matches           int     `json:"matches"`
 	Inliers           int     `json:"inliers"`

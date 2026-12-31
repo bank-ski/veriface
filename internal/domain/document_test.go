@@ -68,26 +68,29 @@ func TestResolveDocumentNumber(t *testing.T) {
 	}
 }
 
-func TestResolveDocumentTypeAliases(t *testing.T) {
-	// 历史版本与族级别名归并到基础证件类型。
+func TestResolveDocumentType(t *testing.T) {
+	// 只接受 5 类基础证件类型（小写去空白）。
 	cases := map[string]string{
-		"passport":               "passport",
-		"br_rg":                  "br_rg",
-		"br_rg_2018":             "br_rg",
-		"br_rg_legacy":           "br_rg",
-		"br_rg_legacy_MG":        "br_rg",
-		"br_cnh_2025":            "br_cnh",
-		"br_cnh_legacy":          "br_cnh",
-		"br_cnh_legacy_denatran": "br_cnh",
-		"br_cin_2022":            "br_cin",
+		"passport":    "passport",
+		"br_cin":      "br_cin",
+		"br_rg":       "br_rg",
+		"br_cnh":      "br_cnh",
+		"national_id": "national_id",
+		" BR_CIN ":    "br_cin",
 	}
 	for raw, want := range cases {
 		if got, ok := ResolveDocumentType(raw); !ok || got != want {
 			t.Fatalf("ResolveDocumentType(%q) = %q,%v want %q", raw, got, ok, want)
 		}
 	}
-	if _, ok := ResolveDocumentType("unknown"); ok {
-		t.Fatal("未知类型不应解析成功")
+	// 历史版式别名、已合并的 cn_resident_id 与未知值均拒绝。
+	for _, raw := range []string{
+		"br_cin_2022", "br_rg_sp_1983", "br_rg_2018", "br_rg_legacy", "br_rg_legacy_MG",
+		"br_cnh_2025", "br_cnh_legacy", "br_cnh_legacy_denatran", "cn_resident_id", "unknown",
+	} {
+		if _, ok := ResolveDocumentType(raw); ok {
+			t.Fatalf("ResolveDocumentType(%q) 不应解析成功", raw)
+		}
 	}
 }
 
@@ -97,7 +100,7 @@ func TestBackOptional(t *testing.T) {
 			t.Fatalf("%s 应允许缺背面", optional)
 		}
 	}
-	for _, required := range []string{"br_cin", "br_rg", "national_id", "cn_resident_id"} {
+	for _, required := range []string{"br_cin", "br_rg", "national_id"} {
 		if BackOptional(required) {
 			t.Fatalf("%s 应要求背面", required)
 		}

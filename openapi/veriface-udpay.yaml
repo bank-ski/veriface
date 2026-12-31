@@ -12,8 +12,7 @@ info:
     - 限流：默认每 IP 每分钟 120 次（`RATE_LIMIT_PERMIT_PER_MINUTE`），超限返回 429 `RATE_LIMIT_EXCEEDED`。
     - 响应默认带 `Cache-Control: no-store`。
     - 除特别说明外，`document_type` 支持基础类型 `passport` / `br_cin` / `br_rg` / `br_cnh` /
-      `national_id` / `cn_resident_id`，以及巴西历史版本别名（如 `br_cin_2022`、`br_rg_2018`、
-      `br_rg_legacy`、`br_rg_legacy_<UF>`、`br_cnh_2025`、`br_cnh_legacy`、`br_cnh_legacy_<XX>`）。
+      `national_id`。
 servers:
   - url: http://127.0.0.1:8095
     description: 本地裸跑（默认 PORT）
@@ -128,10 +127,14 @@ paths:
         上传证件正反面并建档。可带 `X-Identity-Operation-ID` 做幂等操作；
         带 `X-Identity-Verification-ID` 时复用 verify 票据（校验用户/证件类型/签发国/原图摘要一致），不再重复识别；
         `X-Identity-Include-Document-Fields` 校验字段回执 HMAC 后可返回识别字段（不匹配返回 403）。
+        识别前先做正面人像门禁：正面没有清晰人像（照片不清晰或正反面顺序相反）时不调用大模型，直接返回 422
+        `IDENTITY_DOCUMENT_NO_FACE`（护照 `IDENTITY_PASSPORT_INVALID`）；检出人像但清晰度/质量不达标返回 422
+        `IDENTITY_DOCUMENT_LOW_QUALITY`（护照 `IDENTITY_PASSPORT_LOW_QUALITY`）。
         识别时同时校验证件是否符合 `document_type` 与 `issuing_country`，不符返回 422
         `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`；模型能识别实际证件时，
         错误响应附带 `suggested_country` / `suggested_document_type`，`message` 中补充应选择的国家与证件类型；
-        提取清晰人像裁剪图与人脸向量，档案只保存人像裁剪图与人脸向量（不保存证件正反面完整照片）。
+        识别出有效期且已过期返回 422 `IDENTITY_DOCUMENT_EXPIRED`（护照 `IDENTITY_PASSPORT_EXPIRED`）。
+        档案只保存人像裁剪图与人脸向量（不保存证件正反面完整照片）。
         成功返回 201 Profile；正反面字节相同时除 br_cnh 外返回 422。
       security:
         - ApiKeyAuth: []
@@ -167,7 +170,11 @@ paths:
       summary: 证件只读核验并签发短期票据
       operationId: verifyDocument
       description: |
-        完成建档同等的证件判定（识别、国家与证件类型、清晰人像、姓名、有效期、出生日期与 18 周岁最低年龄、号码、查重、用户绑定），不写档案；
+        完成建档同等的证件判定（正面人像门禁、国家与证件类型、有效期、出生日期与 18 周岁最低年龄、号码、姓名、查重、用户绑定），不写档案；
+        识别前先做正面人像门禁：正面没有清晰人像时不调用大模型，直接返回 422 `IDENTITY_DOCUMENT_NO_FACE`
+        （护照 `IDENTITY_PASSPORT_INVALID`），检出人像但清晰度/质量不达标返回 422 `IDENTITY_DOCUMENT_LOW_QUALITY`
+        （护照 `IDENTITY_PASSPORT_LOW_QUALITY`）；
+        识别出有效期且已过期返回 422 `IDENTITY_DOCUMENT_EXPIRED`（护照 `IDENTITY_PASSPORT_EXPIRED`）；
         通过后签发 10 分钟有效的 `verification_id`（加密保存字段、人像裁剪图与人脸向量），供 `/documents` 建档复用；
         证件不符合 `document_type` 与 `issuing_country` 时返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` /
         `IDENTITY_DOCUMENT_TYPE_MISMATCH`；模型能识别实际证件时，错误响应附带
@@ -202,13 +209,16 @@ paths:
       operationId: previewDocument
       description: |
         只返回识别出的姓名与 CPF（`{full_name, document_number, cpf}`，`document_number` 固定空字符串，保留兼容）；
-        不传 `user_id`，不写库；模型内部同时抽取 `birth_date`，识别出可解析出生日期且未满 18 周岁时返回 422
-        `IDENTITY_DOCUMENT_UNDERAGE`（缺失/不可解析不阻断预识别）。
-        模型同时校验证件是否符合 `document_type` 与 `issuing_country`，
-        不符合时返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` 或 `IDENTITY_DOCUMENT_TYPE_MISMATCH`；
-        模型能识别实际证件时，错误响应附带 `suggested_country` / `suggested_document_type`，
-        `message` 中补充应选择的国家与证件类型。
-        识别失败、输出截断或正反面字节相同（br_cnh 除外）时返回空字段，HTTP 状态仍为 200。
+        不传 `user_id`，不写库。
+        识别前先做正面人像门禁：正面没有清晰人像（照片不清晰或正反面顺序相反）时不调用大模型，直接返回 422
+        `IDENTITY_DOCUMENT_NO_FACE`（护照 `IDENTITY_PASSPORT_INVALID`）；检出人像但清晰度/质量不达标返回 422
+        `IDENTITY_DOCUMENT_LOW_QUALITY`（护照 `IDENTITY_PASSPORT_LOW_QUALITY`）。
+        模型内部同时抽取 `birth_date` 与 `valid_until`，并校验证件是否符合 `document_type` 与 `issuing_country`；
+        按顺序判定：国家或证件类型不符返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` 或 `IDENTITY_DOCUMENT_TYPE_MISMATCH`
+        （模型能识别实际证件时，错误响应附带 `suggested_country` / `suggested_document_type`，`message` 中补充应选择的国家与证件类型）；
+        识别出有效期且已过期返回 422 `IDENTITY_DOCUMENT_EXPIRED`（护照 `IDENTITY_PASSPORT_EXPIRED`）；
+        识别出可解析出生日期且未满 18 周岁返回 422 `IDENTITY_DOCUMENT_UNDERAGE`。
+        有效期或出生日期缺失/不可解析不阻断预识别；识别失败、输出截断或正反面字节相同（br_cnh 除外）时返回空字段，HTTP 状态仍为 200。
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -559,10 +569,10 @@ components:
         409 IDENTITY_EXISTS、IDENTITY_DOCUMENT_ALREADY_RECORDED、IDENTITY_ALREADY_AUTHENTICATED、IDENTITY_NOT_AUTHENTICATED、
         IDENTITY_VERIFICATION_INVALID、IDENTITY_SESSION_USED、FACE_EMBED_BUSY、LIVENESS_CHALLENGE_INVALID；
         410 IDENTITY_VERIFICATION_EXPIRED、LIVENESS_CHALLENGE_EXPIRED；412 IDENTITY_CHANGED；
-        422 IDENTITY_DOCUMENT_MISMATCH、IDENTITY_DOCUMENT_COUNTRY_MISMATCH、IDENTITY_DOCUMENT_TYPE_MISMATCH、IDENTITY_DOCUMENT_DUPLICATE_SIDES、IDENTITY_DOCUMENT_NO_FACE、IDENTITY_DOCUMENT_EXPIRED、
+        422 IDENTITY_DOCUMENT_MISMATCH、IDENTITY_DOCUMENT_COUNTRY_MISMATCH、IDENTITY_DOCUMENT_TYPE_MISMATCH、IDENTITY_DOCUMENT_DUPLICATE_SIDES、IDENTITY_DOCUMENT_NO_FACE、IDENTITY_DOCUMENT_LOW_QUALITY、IDENTITY_DOCUMENT_EXPIRED、
         IDENTITY_DOCUMENT_UNDERAGE、IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE、
         IDENTITY_DOCUMENT_NUMBER_REQUIRED、IDENTITY_DOCUMENT_NUMBER_INVALID、IDENTITY_DOCUMENT_FIELDS_UNREADABLE、
-        IDENTITY_PASSPORT_INVALID、IDENTITY_PASSPORT_EXPIRED、FACE_DEMO_NO_FACE、FACE_DEMO_LIVENESS_FAILED、LIVENESS_ACTION_MISMATCH；
+        IDENTITY_PASSPORT_INVALID、IDENTITY_PASSPORT_LOW_QUALITY、IDENTITY_PASSPORT_EXPIRED、FACE_DEMO_NO_FACE、FACE_DEMO_LIVENESS_FAILED、LIVENESS_ACTION_MISMATCH；
         429 RATE_LIMIT_EXCEEDED；500 INTERNAL_ERROR；502 IDENTITY_CALLBACK_FAILED；
         503 IDENTITY_UNAVAILABLE、FACE_DEMO_UNAVAILABLE、IDENTITY_CALLBACK_UNAVAILABLE、IDENTITY_CALLBACK_NOT_CONFIGURED。
       required: [status, message, code, requestId]
@@ -620,9 +630,7 @@ components:
     DocumentType:
       type: string
       description: |
-        证件类型：`passport` / `br_cin` / `br_rg` / `br_cnh` / `national_id` / `cn_resident_id`；
-        兼容巴西历史版本别名：`br_cin_2022`、`br_rg_2018`、`br_rg_legacy`、`br_rg_legacy_<UF>`、
-        `br_cnh_2025`、`br_cnh_legacy`、`br_cnh_legacy_<XX>`、`br_rg_sp_1983` 等（归并后再校验）。
+        证件类型：`passport` / `br_cin` / `br_rg` / `br_cnh` / `national_id`。中国居民身份证使用 `national_id` 并传 `issuing_country=CN`。
       example: br_cin
     DocumentUploadRequest:
       type: object

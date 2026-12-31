@@ -13,6 +13,8 @@ import (
 const (
 	// ResponseFormatJSONObject 只要求输出合法 JSON 对象，键集由提示词约束。
 	ResponseFormatJSONObject = "json_object"
+	// ResponseFormatJSONSchema 按请求字段生成严格 JSON Schema：固定键集、全字符串、禁止额外字段。
+	ResponseFormatJSONSchema = "json_schema"
 	// ResponseFormatNone 不发送 response_format。
 	ResponseFormatNone = "none"
 )
@@ -50,7 +52,7 @@ var providers = map[string]Provider{
 		Name:           "openrouter",
 		BaseURL:        "https://openrouter.ai/api/v1",
 		Model:          "qwen/qwen3.7-flash",
-		ResponseFormat: ResponseFormatJSONObject,
+		ResponseFormat: ResponseFormatJSONSchema,
 		ExtraFields:    map[string]any{"reasoning": map[string]any{"effort": "none"}},
 		Timeout:        60 * time.Second,
 		ImageMaxSide:   llm.DefaultImageMaxSide,

@@ -11,7 +11,7 @@ import (
 	"golang.org/x/text/language/display"
 	"golang.org/x/text/unicode/norm"
 
-	"veriface/internal/core/ocr/kie"
+	"veriface/internal/core/ocr/document"
 )
 
 // MinimumDocumentAgeYears 是证件认证允许的最小年龄（周岁）。
@@ -20,42 +20,38 @@ const MinimumDocumentAgeYears = 18
 // allowedDocumentTypes / backOptionalDocumentTypes 复刻 C# UdpayValidation。
 var allowedDocumentTypes = map[string]bool{
 	"passport": true, "br_cin": true, "br_rg": true,
-	"national_id": true, "cn_resident_id": true, "br_cnh": true,
+	"national_id": true, "br_cnh": true,
 }
 
 var backOptionalDocumentTypes = map[string]bool{"passport": true, "br_cnh": true}
 
-// ResolveDocumentType 解析请求的 document_type：返回用于校验、归档与引擎的证件
-// 类型。除原有 6 类外，额外接受巴西历史版本/族级别名（如 br_rg_2018、
-// br_rg_legacy_MG、br_cnh_legacy*），别名归并到基础证件类型。
+// ResolveDocumentType 解析请求的 document_type：只接受 5 类基础证件类型，
+// 返回小写去空白后的值。
 func ResolveDocumentType(raw string) (string, bool) {
 	key := strings.ToLower(strings.TrimSpace(raw))
 	if allowedDocumentTypes[key] {
 		return key, true
 	}
-	if base, ok := kie.ResolveDocumentBase(key); ok {
-		return base, true
-	}
 	return "", false
 }
 
-// ValidateDocumentIssuingCountry 校验请求所选签发国与证件类型的固定签发国是否一致：
-// 巴西 CIN/RG/CNH 固定为 BR，中国居民身份证固定为 CN；未传签发国时放行，
+// ValidateDocumentIssuingCountry 校验请求所选签发国与证件类型是否匹配：
+// 巴西 CIN/RG/CNH 固定为 BR，national_id 不接受 BR；未传签发国时放行，
 // 护照与其他国家证件由模型按签发国与证件类型进一步核验。
 func ValidateDocumentIssuingCountry(documentType, issuingCountry string) *APIError {
 	country := strings.ToUpper(strings.TrimSpace(issuingCountry))
 	if country == "" {
 		return nil
 	}
-	expected := ""
-	switch kie.DocumentBase(documentType) {
-	case "br_cin", "br_rg", "br_cnh":
-		expected = "BR"
-	case "cn_resident_id":
-		expected = "CN"
-	}
-	if expected != "" && country != expected {
+	base := document.Base(documentType)
+	if base == "national_id" && country == "BR" {
 		return NewError("IDENTITY_DOCUMENT_COUNTRY_MISMATCH")
+	}
+	switch base {
+	case "br_cin", "br_rg", "br_cnh":
+		if country != "BR" {
+			return NewError("IDENTITY_DOCUMENT_COUNTRY_MISMATCH")
+		}
 	}
 	return nil
 }
@@ -95,15 +91,6 @@ func NormalizeDocumentSuggestion(country, documentType string) (string, string) 
 		code = ""
 	}
 	rawType := strings.ToLower(strings.TrimSpace(documentType))
-	if rawType == "cn_resident_id" || rawType == "china_resident_id" {
-		if code == "" {
-			code = "CN"
-		}
-		if code != "CN" {
-			return "", ""
-		}
-		return code, "national_id"
-	}
 	docType := suggestedDocumentTypeAliases[rawType]
 	switch docType {
 	case "br_cin", "br_rg", "br_cnh":
@@ -199,7 +186,7 @@ func ValidateUserID(raw string) (string, *APIError) {
 
 // ValidateDocumentAge 校验证件出生日期可读且申请人已满最低年龄；缺失或无法解析时 fail closed。
 func ValidateDocumentAge(birthDate string, now time.Time) *APIError {
-	parsed, ok := ParseDocumentBirthDate(birthDate)
+	parsed, ok := ParseDocumentDate(birthDate)
 	if !ok {
 		return NewError("IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE")
 	}
@@ -216,7 +203,7 @@ func ValidateDocumentAge(birthDate string, now time.Time) *APIError {
 // ValidateDocumentPreviewAge 在预识别阶段对可解析的出生日期校验是否未满 18 周岁；
 // 出生日期缺失或不可解析时不阻断预识别，保持降级语义，提交阶段仍由 ValidateDocumentAge 强校验。
 func ValidateDocumentPreviewAge(birthDate string, now time.Time) *APIError {
-	parsed, ok := ParseDocumentBirthDate(birthDate)
+	parsed, ok := ParseDocumentDate(birthDate)
 	if !ok {
 		return nil
 	}
@@ -239,7 +226,7 @@ func documentAgeYears(birth, now time.Time) int {
 }
 
 // ParseDocumentBirthDate 解析证件上常见的日期格式并返回 UTC 日期零点。
-func ParseDocumentBirthDate(raw string) (time.Time, bool) {
+func ParseDocumentDate(raw string) (time.Time, bool) {
 	value := strings.TrimSpace(raw)
 	if value == "" || value == "###" {
 		return time.Time{}, false
@@ -267,11 +254,8 @@ func ValidateDocumentExtraction(documentType string, extracted *DocumentExtracti
 	if !extracted.Success {
 		return "", NewDocumentMismatchError(extracted.ErrorCode, extracted.SuggestedCountry, extracted.SuggestedDocumentType)
 	}
-	if extracted.IsExpired {
-		if documentType == "passport" {
-			return "", NewError("IDENTITY_PASSPORT_EXPIRED")
-		}
-		return "", NewError("IDENTITY_DOCUMENT_EXPIRED")
+	if apiErr := ValidateDocumentExpiry(documentType, extracted.IsExpired); apiErr != nil {
+		return "", apiErr
 	}
 	if apiErr := ValidateDocumentAge(extracted.BirthDate, time.Now().UTC()); apiErr != nil {
 		return "", apiErr
@@ -284,6 +268,23 @@ func ValidateDocumentExtraction(documentType string, extracted *DocumentExtracti
 		return "", NewError("IDENTITY_DOCUMENT_FIELDS_UNREADABLE")
 	}
 	return normalized, nil
+}
+
+// DocumentExpiredCode 返回证件已过期的领域错误码，护照使用独立的护照错误码。
+func DocumentExpiredCode(documentType string) string {
+	if documentType == "passport" {
+		return "IDENTITY_PASSPORT_EXPIRED"
+	}
+	return "IDENTITY_DOCUMENT_EXPIRED"
+}
+
+// ValidateDocumentExpiry 在识别出有效期且已过期时打回；有效期缺失或不可辨认不判定。
+// 预识别、核验与建档共用同一口径。
+func ValidateDocumentExpiry(documentType string, isExpired bool) *APIError {
+	if !isExpired {
+		return nil
+	}
+	return NewError(DocumentExpiredCode(documentType))
 }
 
 // ValidateDocumentPortrait 校验证件抽取结果包含清晰人像与可用人脸向量。
@@ -320,9 +321,9 @@ func SameSides(documentType string, front, back []byte) (same, tolerated bool) {
 }
 
 // ResolvePreviewFields 把预识别结果规整为对外字段：只保留姓名与 CPF，
-// 预识别不提取证件号，document_number 固定为空字符串；过期按空字段返回。
+// 预识别不提取证件号，document_number 固定为空字符串。
 func ResolvePreviewFields(out *DocumentPreviewOutcome) DocumentFields {
-	if out == nil || out.IsExpired {
+	if out == nil {
 		return DocumentFields{}
 	}
 	return DocumentFields{

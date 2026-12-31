@@ -44,16 +44,19 @@ type integration struct {
 // 集成测试不再通过 HTTP 兼容引擎桩验证外部契约。
 type engineStub struct {
 	// documentEmbedding 是证件人像嵌入；liveEmbedding 是抓拍嵌入（可切换匹配/不匹配）。
-	documentEmbedding  []float32
-	liveEmbedding      []float32
-	livenessScore      float64
-	livenessPassed     bool
-	actionFailed       bool
-	expired            bool
+	documentEmbedding []float32
+	liveEmbedding     []float32
+	livenessScore     float64
+	livenessPassed    bool
+	actionFailed      bool
+	expired           bool
+	noFace            bool
+	// previewErrorCode / previewExpired 是预识别桩的打回结论：正面人像门禁失败码与证件已过期。
+	previewErrorCode   string
+	previewExpired     bool
 	fullName           string
 	docNumber          string
 	birthDate          string
-	noFace             bool
 	documentPortrait   []byte
 	lastIssuingCountry string
 	extractCalls       atomic.Int32
@@ -93,7 +96,7 @@ func (e *engineStub) ExtractDocument(_ context.Context, documentType, issuingCou
 func (e *engineStub) ExtractPreview(_ context.Context, _, _ string,
 	front []byte, _ string, _ []byte, _ string) (*domain.DocumentPreviewOutcome, error) {
 	e.lastPreviewFront = front
-	return &domain.DocumentPreviewOutcome{FullName: e.fullName}, nil
+	return &domain.DocumentPreviewOutcome{FullName: e.fullName, IsExpired: e.previewExpired, ErrorCode: e.previewErrorCode}, nil
 }
 
 // ExtractFaceEmbedding 返回证件嵌入，模拟直连档案解密参考照后的实时抽取。
@@ -651,7 +654,7 @@ func TestUdpayIntegrationFlow(t *testing.T) {
 		t.Fatalf("档案人脸向量缺失: %v", embErr)
 	}
 	historyRows, err := g.server.Service.Repos.History.ListByUser(t.Context(), tenantID, userID, nil, 10)
-	if err != nil || len(historyRows) != 2 { // document + capture
+	if err != nil || len(historyRows) != 2 { // 证件 + 采集
 		t.Fatalf("history rows: %d %v", len(historyRows), err)
 	}
 
@@ -903,6 +906,76 @@ func TestUdpayVerifyTicketReuse(t *testing.T) {
 		map[string]string{"X-Identity-Verification-ID": uuid.NewString()})
 	if status != http.StatusConflict || body["code"] != "IDENTITY_VERIFICATION_INVALID" {
 		t.Fatalf("unknown ticket: %d %v", status, body)
+	}
+}
+
+// TestUdpayPortraitGateAndExpiryRejections 钉住正面人像门禁与有效期的端到端打回：
+// 预识别、只读核验与建档在引擎报告正面无清晰人像或证件已过期时返回 422 与错误目录文案，
+// 打回不签发票据、不落档案。
+func TestUdpayPortraitGateAndExpiryRejections(t *testing.T) {
+	g := newIntegration(t)
+	userID := "gate-user-" + uuid.NewString()
+	back := append(pngBytes(), 1)
+	previewForm := func(docType string, files map[string][]byte) *formPayload {
+		return buildForm(t, map[string]string{"document_type": docType, "issuing_country": "BR"}, files)
+	}
+	documentForm := func(docType string, files map[string][]byte) *formPayload {
+		return buildForm(t, map[string]string{"user_id": userID, "document_type": docType}, files)
+	}
+	expectReject := func(step string, status int, body map[string]any, code, message string) {
+		t.Helper()
+		if status != http.StatusUnprocessableEntity || body["code"] != code || body["message"] != message ||
+			body["status"] != "error" {
+			t.Fatalf("%s: %d %v", step, status, body)
+		}
+	}
+	sides := map[string][]byte{"front": pngBytes(), "back": back}
+	frontOnly := map[string][]byte{"front": pngBytes()}
+
+	const (
+		noFaceMessage     = "证件照片不清晰或者照片前后顺序相反，请重新上传。"
+		lowQualityMessage = "证件人像不清晰（模糊、反光或过小），请重新拍摄清晰、无反光遮挡的证件人像面。"
+		expiredMessage    = "该身份证已过期。"
+		passportInvalid   = "请上传完整清晰的护照资料页，确保机读码有效且能识别人像。"
+		passportExpired   = "护照已过期，请上传有效护照。"
+	)
+
+	// 预识别：正面无清晰人像 → 422，不回填字段。
+	g.engine.previewErrorCode = "IDENTITY_DOCUMENT_NO_FACE"
+	status, body := g.do(t, http.MethodPost, "/api/v2/identities/documents/preview", previewForm("br_rg", sides), nil)
+	expectReject("preview no face", status, body, "IDENTITY_DOCUMENT_NO_FACE", noFaceMessage)
+	g.engine.previewErrorCode = "IDENTITY_DOCUMENT_LOW_QUALITY"
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents/preview", previewForm("br_rg", sides), nil)
+	expectReject("preview low quality", status, body, "IDENTITY_DOCUMENT_LOW_QUALITY", lowQualityMessage)
+
+	// 预识别：识别出有效期且已过期 → 422，护照使用独立的护照错误码。
+	g.engine.previewErrorCode, g.engine.previewExpired = "", true
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents/preview", previewForm("br_rg", sides), nil)
+	expectReject("preview expired", status, body, "IDENTITY_DOCUMENT_EXPIRED", expiredMessage)
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents/preview", previewForm("passport", frontOnly), nil)
+	expectReject("preview passport expired", status, body, "IDENTITY_PASSPORT_EXPIRED", passportExpired)
+	g.engine.previewExpired = false
+
+	// 核验与建档：正面无清晰人像 → 422，不签发票据、不落档案；护照使用独立的护照错误码。
+	g.engine.noFace = true
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents/verify", documentForm("br_rg", sides), nil)
+	expectReject("verify no face", status, body, "IDENTITY_DOCUMENT_NO_FACE", noFaceMessage)
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents", documentForm("br_rg", sides), nil)
+	expectReject("enroll no face", status, body, "IDENTITY_DOCUMENT_NO_FACE", noFaceMessage)
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents/verify", documentForm("passport", frontOnly), nil)
+	expectReject("verify passport invalid", status, body, "IDENTITY_PASSPORT_INVALID", passportInvalid)
+	g.engine.noFace = false
+
+	// 建档：证件已过期 → 422，不落档案。
+	g.engine.expired = true
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents", documentForm("br_rg", sides), nil)
+	expectReject("enroll expired", status, body, "IDENTITY_DOCUMENT_EXPIRED", expiredMessage)
+	g.engine.expired = false
+
+	// 以上打回均未落库：同一用户随后可正常建档。
+	status, body = g.do(t, http.MethodPost, "/api/v2/identities/documents", documentForm("br_rg", sides), nil)
+	if status != http.StatusCreated || body["status"] != "document_saved" {
+		t.Fatalf("enroll after rejections: %d %v", status, body)
 	}
 }
 

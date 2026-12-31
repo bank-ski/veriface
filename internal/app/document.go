@@ -302,7 +302,8 @@ func decryptOperationSnapshot(cipher Cipher, tenantID uuid.UUID, operation *doma
 }
 
 // PreviewDocument 是仅识别不建档的预识别：不写 profile、历史、失败计数。
-// 只提取姓名与 CPF；证件不符合所选国家/证件类型返回 422，不可读降级为空字段由用户手填。
+// 只提取姓名与 CPF；正面无清晰人像、证件不符合所选国家/证件类型或已过期返回 422，
+// 不可读降级为空字段由用户手填。
 func (s *Service) PreviewDocument(ctx context.Context, documentType, issuingCountry string,
 	front []byte, frontContentType string, back []byte, backContentType string) (*PreviewResult, *domain.APIError) {
 	documentType, ok := domain.ResolveDocumentType(documentType)
@@ -335,6 +336,9 @@ func (s *Service) PreviewDocument(ctx context.Context, documentType, issuingCoun
 		return nil, domain.NewDocumentMismatchError(out.ErrorCode, out.SuggestedCountry, out.SuggestedDocumentType)
 	}
 	if out != nil {
+		if apiErr := domain.ValidateDocumentExpiry(documentType, out.IsExpired); apiErr != nil {
+			return nil, apiErr
+		}
 		if apiErr := domain.ValidateDocumentPreviewAge(out.BirthDate, time.Now().UTC()); apiErr != nil {
 			return nil, apiErr
 		}

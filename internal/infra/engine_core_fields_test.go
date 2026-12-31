@@ -3,8 +3,6 @@ package infra
 import (
 	"strings"
 	"testing"
-
-	"veriface/internal/core/ocr/kie"
 )
 
 func TestCoreEngineFieldsForUsesDocumentPreset(t *testing.T) {
@@ -31,14 +29,6 @@ func TestCoreEngineFieldsForUsesDocumentPreset(t *testing.T) {
 	if len(passport) != 4 || passport[0] != "full_name" || passport[1] != "passport_number" || passport[2] != "birth_date" {
 		t.Fatalf("passport fields = %v", passport)
 	}
-
-	// 历史版本别名归并到基础证件类型的预设。
-	for _, alias := range []string{"br_rg_2018", "br_rg_legacy_MG", "br_cnh_legacy_denatran", "br_cin_2022"} {
-		base := kie.DocumentBase(alias)
-		if got, wantFields := engine.fieldsFor(alias), engine.fieldsFor(base); strings.Join(got, ",") != strings.Join(wantFields, ",") {
-			t.Fatalf("fieldsFor(%q) = %v, want preset of %q %v", alias, got, base, wantFields)
-		}
-	}
 }
 
 func TestCoreEnginePromptFor(t *testing.T) {
@@ -49,7 +39,7 @@ func TestCoreEnginePromptFor(t *testing.T) {
 	}
 
 	multi := (&CoreEngine{}).promptFor(fields, true)
-	if !strings.HasPrefix(multi, "提供 2 张图片：图片 1 = 正面，图片 2 = 反面。") ||
+	if !strings.HasPrefix(multi, "以下提供 2 张同一证件的图片") ||
 		!strings.HasSuffix(multi, prompt) {
 		t.Fatalf("multi prompt = %q", multi)
 	}

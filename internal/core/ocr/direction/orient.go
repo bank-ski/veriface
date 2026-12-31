@@ -1,35 +1,35 @@
-package pipeline
+package direction
 
 import (
 	"fmt"
 	"image"
 	"math"
+
+	"veriface/internal/core/imageutil"
 )
+
+// ONNXRunner 是单输入 ONNX 模型的最小推理抽象，输出取第一个张量。
+type ONNXRunner interface {
+	// InputName 返回唯一 float32 输入的名字。
+	InputName() (string, error)
+	// Run 执行推理并返回首个输出的形状与数据（复制语义，调用方可持有）。
+	Run(inputName string, inputShape []int64, input []float32) ([]int64, []float32, error)
+}
 
 // docOriLabels 文档方向分类模型（PP-LCNet_x1_0_doc_ori）类别 → 图像当前
 // 已旋转角度（合成图验证：upright→0、Rotate90CW→90、Rotate180→180）。
 // 模型预处理：短边缩到 256、中心裁 224、ImageNet 均值方差归一。
 var docOriLabels = []int{0, 90, 180, 270}
 
-// DocOriAngle 用专用文档方向分类模型判向，返回**修正角**（需顺时针旋转该
-// 角度使文本正向）与置信度。模型输出是图像当前旋转角，故取 360-θ。
-func DocOriAngle(r OnnxRunner, img *image.NRGBA) (int, float64, error) {
-	angle, probs, err := DocOriScores(r, img)
-	if err != nil {
-		return 0, 0, err
-	}
-	return angle, probs[angle/90], nil
-}
-
 // DocOriScores 返回四个修正方向的概率（索引 = 修正角/90）与最优修正角。
 // 概率按"需顺时针旋转多少度"排列，页面直接可用（0/90/180/270）。
-func DocOriScores(r OnnxRunner, img *image.NRGBA) (int, [4]float64, error) {
+func DocOriScores(r ONNXRunner, img *image.NRGBA) (int, [4]float64, error) {
 	const size, short = 224, 256
-	src := ResizeExact(img,
+	src := imageutil.ResizeExact(img,
 		int(float64(img.Rect.Dx())*short/float64(min(img.Rect.Dx(), img.Rect.Dy()))+0.5),
 		int(float64(img.Rect.Dy())*short/float64(min(img.Rect.Dx(), img.Rect.Dy()))+0.5))
 	cx, cy := src.Rect.Dx()/2, src.Rect.Dy()/2
-	crop := CropRect(src, image.Rect(cx-size/2, cy-size/2, cx-size/2+size, cy-size/2+size))
+	crop := imageutil.CropRect(src, image.Rect(cx-size/2, cy-size/2, cx-size/2+size, cy-size/2+size))
 	// ImageNet 归一：mean [0.485,0.456,0.406]，std [0.229,0.224,0.225]。
 	mean := [3]float64{0.485, 0.456, 0.406}
 	std := [3]float64{0.229, 0.224, 0.225}
@@ -107,7 +107,7 @@ type OrientationResult struct {
 // Orient 方向归一：仅用专用方向分类模型判定，按修正角顺时针旋转。
 // 不解析、不应用 EXIF。模型缺失或置信 <0.60 时可用 prior（同一次拍摄的
 // 另一面已判定的角度）——证件正反面同向是确定先验；连 prior 都没有才标 Uncertain。
-func Orient(img *image.NRGBA, docOri OnnxRunner, prior *int) (*image.NRGBA, OrientationResult, error) {
+func Orient(img *image.NRGBA, docOri ONNXRunner, prior *int) (*image.NRGBA, OrientationResult, error) {
 	res := OrientationResult{}
 
 	angle, conf := 0, 0.0
@@ -137,11 +137,11 @@ func Orient(img *image.NRGBA, docOri OnnxRunner, prior *int) (*image.NRGBA, Orie
 	final := img
 	switch angle {
 	case 90:
-		final = Rotate90CW(img)
+		final = imageutil.Rotate90CW(img)
 	case 180:
-		final = Rotate180(img)
+		final = imageutil.Rotate180(img)
 	case 270:
-		final = Rotate270CW(img)
+		final = imageutil.Rotate270CW(img)
 	}
 	res.Rotated = angle != 0
 	return final, res, nil

@@ -40,7 +40,7 @@
 
 | `OCR_PROVIDER` | 默认地址 / 模型 | 结构化输出 | 说明 |
 | --- | --- | --- | --- |
-| `openrouter`（默认） | `https://openrouter.ai/api/v1` / `qwen/qwen3.7-flash` | `json_object`，关闭思考 | 必填 `OCR_API_KEY` |
+| `openrouter`（默认） | `https://openrouter.ai/api/v1` / `qwen/qwen3.7-flash` | `json_schema`（固定键集、全字符串、禁止额外字段），关闭思考 | 必填 `OCR_API_KEY` |
 | `deepseek` | `https://api.deepseek.com/v1` / `deepseek-flash` | `json_object`，关闭思考 | 必填 `OCR_API_KEY` |
 
 - `OCR_BASE_URL`、`OCR_MODEL`、`OCR_TIMEOUT_SECONDS` 可覆盖供应商默认值；未内置的 `OCR_PROVIDER` 启动失败；
@@ -56,23 +56,23 @@
 | 公式 | `识别图片中的公式，以 LaTeX 返回。` |
 | 印章 | `识别图片中的印章文字。` |
 | 图表转表 | `将图片中的图表转换为表格。` |
-| 字段抽取 | `internal/core/ocr/kie/prompts/cloud/generic_kie.txt`：中文自然语言指令（只输出 JSON 对象、键集固定、按原文转写、不推断/翻译/补全，缺失或无法辨认留空字符串），按字段追加规则并附输出示例 |
-| 预识别 | `internal/core/ocr/kie/prompts/cloud/preview_kie.txt`：只抽取姓名与 CPF，并由模型校验是否匹配所选国家与证件类型（`country_matches` / `document_type_matches`），同时输出实际国家与证件类型建议（`actual_country` / `actual_document_type`） |
-| 核验 / 建档 | `internal/core/ocr/kie/prompts/cloud/verify_kie.txt`：抽取证件预设字段并校验国家与证件类型匹配，同样输出实际国家与证件类型建议 |
+| 字段抽取 | `internal/core/ocr/document/prompts/generic.txt`：中文自然语言指令（只输出 JSON 对象、键集固定、按原文转写、不推断/翻译/补全，缺失或无法辨认留空字符串），按字段追加规则并附输出示例 |
+| 预识别 | `internal/core/ocr/document/prompts/preview.txt`：只抽取姓名与 CPF，并由模型校验是否匹配所选国家与证件类型（`country_matches` / `document_type_matches`），同时输出实际国家与证件类型建议（`actual_country` / `actual_document_type`）；另抽 `birth_date` 与 `valid_until` 供未成年与过期校验 |
+| 核验 / 建档 | `internal/core/ocr/document/prompts/verify.txt`：抽取证件预设字段并校验国家与证件类型匹配，同样输出实际国家与证件类型建议 |
 
 - 所有模型请求首条消息为 `system` 角色：默认使用 `internal/core/llm.DefaultSystemPrompt`，把任务限定在国际证件识别（护照、国家身份证、驾照等）及字段抽取/校验范围内，任务提示词作为 `user` 消息发送；
-- 提示词常量、中文别名、证件类型别名、字段预设、KIE 模板与 CPF/RG 校验统一维护在 `internal/core/ocr/kie`；
-- 证件类型别名（`br_cin_2022`、`br_rg_2018`、`br_rg_legacy_<UF>`、`br_cnh_2025`、`br_cnh_legacy*` 等）归并到基础证件类型（`br_cin`/`br_rg`/`br_cnh`）后抽取其预设字段；
+- 提示词常量、中文别名、字段预设、字段抽取模板与 CPF/RG 校验统一维护在 `internal/core/ocr/document`；
 - 提示词经 `go:embed` 编入二进制，修改 `.txt` 需重新构建；
 - 速度优化：模型请求前把长边超过 1280 的图片等比缩小为 JPEG（质量 100）；实测大图双面请求耗时约降 28%，Gold 集准确率不变。
 
 ### udpay OCR 图片模式
 
-- `OCR_IMAGE_MODE`：`multi`（默认，正反面先各用 doc-ori 判向再单次请求）/ `single`（正面优先 + doc-ori 判向 + `br_cin`/`br_rg` 缺字段补背面）；方向模型由 `OCR_MODEL_DIR`（默认 `models/ppocr`）下的 `doc_ori.onnx` 提供，缺失或低置信时按原图继续；预识别固定把已上传的正反面一起送入模型（单面证件只送正面）；
-- 建档/核验识别字段固定为证件预设（如 CIN：`name`、`cpf`、`birth_date`、`sex`、`nationality`、`naturalidade`、`valid_until`）；预识别回填字段为姓名与 CPF，同时内部抽取 `birth_date` 用于未满 18 周岁校验；
+- `OCR_IMAGE_MODE`：`multi`（默认，正反面在一次请求中送出，由模型综合多张图提取字段）/ `single`（正面优先 + `br_cin`/`br_rg` 缺字段补背面）；主链路不做 doc-ori 方向归一，归档原图直接送模型；预识别固定把已上传的正反面一起送入模型（单面证件只送正面）；
+- 建档/核验识别字段固定为证件预设（如 CIN：`name`、`cpf`、`birth_date`、`sex`、`nationality`、`naturalidade`、`valid_until`）；预识别回填字段为姓名与 CPF，同时内部抽取 `birth_date` 与 `valid_until` 用于未满 18 周岁与过期校验；
 - `document_number`：巴西证件取校验位有效的 CPF，护照取 `passport_number`，其它证件取 `document_number`；
 - 年龄校验：建档与核验要求全部证件识别出可解析的 `birth_date` 且申请人已满 18 周岁；出生日期缺失/不可解析返回 422 `IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE`，未满 18 周岁返回 422 `IDENTITY_DOCUMENT_UNDERAGE`；预识别识别出可解析出生日期且未满 18 周岁时返回 422 `IDENTITY_DOCUMENT_UNDERAGE`，出生日期缺失/不可解析仍按降级返回字段，由提交阶段强校验；
-- 有效期已过的证件：建档与核验返回 422 `IDENTITY_DOCUMENT_EXPIRED`（护照 `IDENTITY_PASSPORT_EXPIRED`）；预识别不校验有效期；
+- 正面人像门禁：预识别、建档与核验在调用大模型之前检查正面是否有清晰人像（YuNet 检测 + 质量门槛：检测置信度、人脸尺寸、亮度/对比度/清晰度与五官几何）：原图方向不通过时依次尝试顺时针旋转 90/180/270° 的正面图（仅用于人像检测与裁剪，不改写送大模型的图片）；四个方向都没有清晰人像时不调用大模型，直接返回 422 `IDENTITY_DOCUMENT_NO_FACE`/`IDENTITY_PASSPORT_INVALID`，检出但质量不达标返回 422 `IDENTITY_DOCUMENT_LOW_QUALITY`/`IDENTITY_PASSPORT_LOW_QUALITY`——照片模糊与正反面顺序相反都表现为正面没有清晰人像，`IDENTITY_DOCUMENT_NO_FACE` 的文案同时提示两种情况；门禁只评价正面人像的可提取性与向量质量，不单独检查整张证件清晰度，整张证件文字/版面不清晰只在模型字段识别阶段体现；
+- 有效期已过的证件：预识别、建档与核验在识别出有效期且已过期时返回 422 `IDENTITY_DOCUMENT_EXPIRED`/`IDENTITY_PASSPORT_EXPIRED`，到期日当天起算过期；有效期缺失/不可解析不判定过期；
 - 预识别校验证件是否符合所选国家与证件类型，不符返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`，模型能识别实际证件时错误体附带 `suggested_country` / `suggested_document_type`，`message` 中补充应选择的国家与证件类型；CPF 无则留空由用户手填。
 
 ## 2. 人脸核验与静默活体服务
@@ -99,7 +99,7 @@
 - 静态鉴权：`X-API-Key` 校验 `DEFAULT_API_KEY`，加密作用域固定使用 `DEFAULT_TENANT_ID`；
 - 持久化：全部表位于外部 PostgreSQL `public` schema；原地读写 `public.identity_profiles`（人脸照片 base64、人脸向量明文 JSON），适配层 5 张表由 AutoMigrate / 迁移 Job 维护；
 - 抓拍认证：创建会话时服务端下发一次性多步动作挑战（首项 `straight`，随机动作后均追加 `straight` 回正；默认 5 段、每段 5 帧），采集页启动时通过 `session-exchange` 将 URL 内一次性嵌入令牌轮换为新令牌并在脚本内存中使用，`session-info` 返回 `challenge`，`capture` 提交 `challenge_id`/`nonce` 与按动作排序的 `frames`；
-- 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/kie` + `internal/core/ocr/direction`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；另接受巴西证件类型别名（历史版本值：`br_rg_2018`、`br_rg_legacy[_UF]`、`br_cnh_2025`、`br_cnh_legacy*`、`br_cin_2022`），别名归并到基础类型后用于识别、校验与归档。
+- 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/document` + `internal/core/ocr/direction`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`。
 
 ```bash
 cp deploy/udpay.env.example deploy/udpay.env   # 填写 DATABASE_URL、OCR_API_KEY 与密钥（默认 openrouter）
@@ -123,7 +123,7 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 | 范围 | 镜像 | 内容 | 端口 |
 | --- | --- | --- | --- |
 | amd64 | `udpay/idswyft:veriface-frontend-<RELEASE>` | nginx 采集页，`/api/` 反代 `API_UPSTREAM` | 8080 |
-| amd64 | `udpay/idswyft:veriface-api-<RELEASE>` | `udpay` + ONNX Runtime 1.32.0 + 内置人脸 ONNX 与 `doc_ori.onnx` | 3001 |
+| amd64 | `udpay/idswyft:veriface-api-<RELEASE>` | `udpay` + ONNX Runtime 1.32.0 + 内置人脸 3 个 ONNX | 3001 |
 | amd64 | `udpay/idswyft:veriface-face-models-1.0` | 3 个人脸 ONNX 数据镜像（API 已内置，本地 face 体验用） | — |
 | 本地 arm64 | `veriface-face:local` | 本地测试镜像 | 8092 |
 
@@ -157,13 +157,14 @@ cmd/
   udpay/           UDPay 身份适配层入口（调用 internal/bootstrap；purego + PostgreSQL）
 internal/
   core/face/       ONNX 人脸核心（YuNet / SFace / MiniFASNetV2）
+  core/ort/        通用 ONNX Runtime 会话封装
+  core/imageutil/  图片解码、缩放、裁剪、旋转与归档工具
   core/llm/        大模型通用层（ChatModel 端口 / 图片预处理）
     openai/        OpenAI 兼容客户端与内置供应商（deepseek / openrouter）
-  core/ocr/        OCR 核心（证件字段抽取、方向归一、同源检测）
-    kie/           证件字段抽取（提示词模板 / 证件类型别名 / 字段预设 / 解析校验）
-    onnx/          doc-ori 模型装载与 pipeline 图像工具
-    direction/     doc-ori 方向归一
-    fraud/         同源检测核心库（主链路未接入）
+  core/ocr/        OCR 核心（证件字段抽取、方向归一）
+    document/      证件字段抽取（提示词模板 / 字段预设 / 解析校验）
+    direction/     doc-ori 模型装载与方向归一
+  lab/fraud/       双图同源检测离线实验库（主链路未接入）
   domain/          UDPay 领域层（实体、值对象、业务规则、错误目录、仓储接口）
   app/             UDPay 应用层（用例编排、事务边界、消费方端口）
   infra/           UDPay 基础设施层（GORM 仓储、事务、加密、回调、CoreEngine、鉴权、配置）

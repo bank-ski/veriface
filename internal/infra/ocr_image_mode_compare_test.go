@@ -109,6 +109,7 @@ func TestOCRImageModeCompare(t *testing.T) {
 			}
 			for _, mode := range modes {
 				engine := &CoreEngine{
+					Face:      acceptPortraitEngine(),
 					OCR:       ocr,
 					ImageMode: mode,
 				}

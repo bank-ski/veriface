@@ -41,14 +41,14 @@ func TestParseExtraction(t *testing.T) {
 	}
 
 	// 巴西证件号统一取校验位有效的 CPF：RG / CNH 不取各自的登记号。
-	rg := parseExtraction(`{"name":"MARIA","rg_number":"12.345.678-9","cpf":"529.982.247-25"}`, false, "br_rg_2018")
+	rg := parseExtraction(`{"name":"MARIA","rg_number":"12.345.678-9","cpf":"529.982.247-25"}`, false, "br_rg")
 	if rg.docNumber != "52998224725" || rg.cpf != "52998224725" {
-		t.Fatalf("br_rg_2018 证件号应取 CPF: %+v", rg)
+		t.Fatalf("br_rg 证件号应取 CPF: %+v", rg)
 	}
 	cnh := parseExtraction(`{"name":"MARIA","register_number":"12345678901","cpf":"529.982.247-25"}`,
-		false, "br_cnh_legacy_denatran")
+		false, "br_cnh")
 	if cnh.docNumber != "52998224725" || cnh.cpf != "52998224725" {
-		t.Fatalf("br_cnh_legacy_denatran 证件号应取 CPF: %+v", cnh)
+		t.Fatalf("br_cnh 证件号应取 CPF: %+v", cnh)
 	}
 	rgOnly := parseExtraction(`{"name":"MARIA","rg_number":"12.345.678-9"}`, false, "br_rg")
 	if rgOnly.docNumber != "" || rgOnly.cpf != "" {

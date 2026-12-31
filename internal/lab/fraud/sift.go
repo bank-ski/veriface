@@ -5,7 +5,7 @@ import (
 	"math"
 	"sort"
 
-	"veriface/internal/core/ocr/onnx/pipeline"
+	"veriface/internal/core/imageutil"
 )
 
 // siftPoint 表示二维坐标点。
@@ -60,7 +60,7 @@ func grayscaleFloat(img *image.NRGBA) ([]float32, int, int) {
 }
 
 func sameSourceGray(raw []byte, maxSide int) ([]byte, int, int, error) {
-	img, err := pipeline.DecodeImage(raw)
+	img, err := imageutil.DecodeNRGBA(raw)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -78,7 +78,7 @@ func sameSourceGrayImage(img *image.NRGBA, maxSide int) ([]byte, int, int, error
 			s := float64(maxSide) / float64(mx)
 			nw := max(1, int(math.Round(float64(w)*s)))
 			nh := max(1, int(math.Round(float64(h)*s)))
-			img = pipeline.ResizeExact(img, nw, nh)
+			img = imageutil.ResizeExact(img, nw, nh)
 			w, h = img.Rect.Dx(), img.Rect.Dy()
 		}
 	}

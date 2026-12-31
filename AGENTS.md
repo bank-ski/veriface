@@ -24,10 +24,13 @@
 cmd/face-server   人脸/活体/动作/比对/OCR HTTP API（purego 调 ORT）
 cmd/udpay         UDPay 适配层入口（purego + Postgres）
 internal/core/face     ONNX 人脸核心
+internal/core/ort  通用 ONNX Runtime 会话封装（不暴露绑定层类型）
+internal/core/imageutil 图片解码、缩放、裁剪与旋转工具
 internal/core/llm      大模型通用层（ChatModel 端口 / 图片预处理）
 internal/core/llm/openai OpenAI 兼容客户端与内置供应商（deepseek / openrouter）
-internal/core/ocr/kie  证件字段抽取（提示词模板 / 证件类型别名 / 字段预设 / 解析校验）
-internal/core/ocr/onnx doc-ori 模型装载与 pipeline 图像工具
+internal/core/ocr/document  证件字段抽取（提示词模板 / 字段预设 / 解析校验）
+internal/core/ocr/direction doc-ori 方向分类模型装载与方向归一
+internal/lab/fraud 双图同源检测离线实验库（主链路未接入）
 internal/domain   UDPay 领域层：实体、值对象、业务规则、错误目录、仓储接口（零框架依赖）
 internal/app      UDPay 应用层：用例编排、事务边界、消费方端口（Engine / Cipher / Webhook / Archiver / CallbackHostValidator）
 internal/infra    UDPay 基础设施层：GORM 仓储与事务、IDSW 加密、回调客户端、CoreEngine、鉴权、配置加载
@@ -63,7 +66,7 @@ UDPAY_TEST_URL="host=127.0.0.1 port=5432 user=... password=... dbname=... sslmod
 ## 架构规则
 
 - 核心库（`internal/core/face`、`internal/core/llm/...`、`internal/core/ocr/...`）不得引入 HTTP、鉴权、协议格式；
-- 官方提示词、中文别名、证件类型别名、文档预设只在 `internal/core/ocr/kie` 维护；模型服务对接统一经 `llm.ChatModel` 端口，供应商差异只在 `internal/core/llm/openai` 的供应商配置中维护；
+- 官方提示词、中文别名、文档预设只在 `internal/core/ocr/document` 维护；模型服务对接统一经 `llm.ChatModel` 端口，供应商差异只在 `internal/core/llm/openai` 的供应商配置中维护；
 - UDPay 适配层采用顶层四层布局（`api/app/domain/infra/bootstrap`，每层单包）：
   - `internal/domain` 零框架依赖，业务规则与仓储接口只在这里；
   - `internal/app` 编排用例与事务边界，不 import infra；引擎、加密、回调、归档图片、回调主机校验用消费方端口；

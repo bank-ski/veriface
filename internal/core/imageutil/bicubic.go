@@ -1,4 +1,4 @@
-package pipeline
+package imageutil
 
 import (
 	"image"
@@ -19,26 +19,25 @@ type bicubicRGB struct {
 	r, g, b int32
 }
 
-const (
-	bicubicFracBits   = 14
-	bicubicFilterBits = 12 // 水平趟右移；4 个 14-bit 权重之和为 2^14
-)
+const bicubicFilterBits = 12 // 水平趟右移；4 个 14-bit 权重之和为 2^14
 
-var bicubicTable [256]bicubicKernel
+var bicubicTable = buildBicubicTable()
 
-func init() {
-	for i := range bicubicTable {
+func buildBicubicTable() [256]bicubicKernel {
+	var table [256]bicubicKernel
+	for i := range table {
 		t := (float64(i) + 0.5) / 256
 		t2 := t * t
 		t3 := t2 * t
 		fixed := func(x float64) int32 { return int32(math.RoundToEven(x * 16384)) }
-		bicubicTable[i] = bicubicKernel{
+		table[i] = bicubicKernel{
 			a: fixed(-0.5*t + t2 - 0.5*t3),
 			b: fixed(1 - 2.5*t2 + 1.5*t3),
 			c: fixed(0.5*t + 2*t2 - 1.5*t3),
 			d: fixed(-0.5*t2 + 0.5*t3),
 		}
 	}
+	return table
 }
 
 func bicubicAt(position int64) bicubicTap {
@@ -48,8 +47,8 @@ func bicubicAt(position int64) bicubicTap {
 	}
 }
 
-// resizeBicubic 按固定系数双三次缩放并支持虚拟白边。
-func resizeBicubic(src *image.NRGBA, w, h, padX, padY int) *image.NRGBA {
+// resizeBicubic 按固定系数双三次缩放。
+func resizeBicubic(src *image.NRGBA, w, h int) *image.NRGBA {
 	if w < 1 {
 		w = 1
 	}
@@ -57,22 +56,14 @@ func resizeBicubic(src *image.NRGBA, w, h, padX, padY int) *image.NRGBA {
 		h = 1
 	}
 	sw, sh := src.Rect.Dx(), src.Rect.Dy()
-	pw, ph := sw+2*padX, sh+2*padY
-	if w == pw && h == ph {
+	if w == sw && h == sh {
 		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
-		for i := range dst.Pix {
-			dst.Pix[i] = 0xF5
-		}
-		sp, ss := src.Pix, src.Stride
-		dp, ds := dst.Pix, dst.Stride
-		for y := 0; y < sh; y++ {
-			copy(dp[(y+padY)*ds+padX*4:(y+padY)*ds+(padX+sw)*4], sp[y*ss:y*ss+sw*4])
-		}
+		copy(dst.Pix, src.Pix)
 		return dst
 	}
 
-	sx := float64(pw) / float64(w)
-	sy := float64(ph) / float64(h)
+	sx := float64(sw) / float64(w)
+	sy := float64(sh) / float64(h)
 	start := int(math.Ceil(1.5/sx - 0.5))
 	step := int64(sx * 65536)
 	origin := int64(((float64(start)+0.5)*sx-0.5)*65536) - int64(start)*step
@@ -93,18 +84,7 @@ func resizeBicubic(src *image.NRGBA, w, h, padX, padY int) *image.NRGBA {
 		make([]bicubicRGB, w), make([]bicubicRGB, w),
 	}
 	loaded := [4]int{-1, -1, -1, -1}
-	blank := make([]bicubicRGB, w)
-	if padY > 0 {
-		white := bicubicRGB{245 * 4, 245 * 4, 245 * 4}
-		for x := range blank {
-			blank[x] = white
-		}
-	}
 	row := func(y int) []bicubicRGB {
-		y -= padY
-		if padY > 0 && (y < 0 || y >= sh) {
-			return blank
-		}
 		if y < 0 {
 			y = 0
 		} else if y >= sh {
@@ -119,7 +99,7 @@ func resizeBicubic(src *image.NRGBA, w, h, padX, padY int) *image.NRGBA {
 		off := rowStart[y]
 		for x := 0; x < w; x++ {
 			tap := taps[x]
-			left := int(tap.left) - padX
+			left := int(tap.left)
 			k := tap.k
 			if left >= 0 && left+3 < sw {
 				o := off + left*4
@@ -133,22 +113,13 @@ func resizeBicubic(src *image.NRGBA, w, h, padX, padY int) *image.NRGBA {
 			var p [4][3]int32
 			for j := 0; j < 4; j++ {
 				c := left + j
-				if padX > 0 {
-					if c < 0 || c >= sw {
-						p[j] = [3]int32{245, 245, 245}
-					} else {
-						o := off + c*4
-						p[j] = [3]int32{int32(sp[o]), int32(sp[o+1]), int32(sp[o+2])}
-					}
-				} else {
-					if c < 0 {
-						c = 0
-					} else if c >= sw {
-						c = sw - 1
-					}
-					o := off + c*4
-					p[j] = [3]int32{int32(sp[o]), int32(sp[o+1]), int32(sp[o+2])}
+				if c < 0 {
+					c = 0
+				} else if c >= sw {
+					c = sw - 1
 				}
+				o := off + c*4
+				p[j] = [3]int32{int32(sp[o]), int32(sp[o+1]), int32(sp[o+2])}
 			}
 			dstRow[x] = bicubicRGB{
 				r: (p[0][0]*k.a + p[1][0]*k.b + p[2][0]*k.c + p[3][0]*k.d) >> bicubicFilterBits,

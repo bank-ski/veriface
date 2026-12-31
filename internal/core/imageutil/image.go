@@ -1,14 +1,13 @@
-package pipeline
+// Package imageutil 提供与推理运行时无关的图片解码、缩放、裁剪与旋转工具。
+package imageutil
 
 import (
 	"bytes"
 	"fmt"
 	"image"
-	"image/color"
 	"image/draw"
-	"math"
 
-	// 解码格式随本包注册；格式集合须与 TestDecodeImageFormats 保持一致。
+	// 解码格式随本包注册；格式集合须与 TestDecodeNRGBAFormats 保持一致。
 	_ "golang.org/x/image/webp"
 	_ "image/jpeg"
 	_ "image/png"
@@ -142,12 +141,7 @@ func ResizeExact(src *image.NRGBA, w, h int) *image.NRGBA {
 	if w == src.Rect.Dx() && h == src.Rect.Dy() {
 		return src
 	}
-	return resizeBicubic(src, w, h, 0, 0)
-}
-
-// resizeExactPadded 缩放到目标尺寸并加入虚拟白边。
-func resizeExactPadded(src *image.NRGBA, padX, padY, w, h int) *image.NRGBA {
-	return resizeBicubic(src, w, h, padX, padY)
+	return resizeBicubic(src, w, h)
 }
 
 // CropRect 裁切（与源域求交）。
@@ -161,7 +155,7 @@ func CropRect(src *image.NRGBA, r image.Rectangle) *image.NRGBA {
 	return dst
 }
 
-// Rotate180 / Rotate90CW / Rotate270CW 执行整图旋转。
+// Rotate180 执行 180° 整图旋转。
 func Rotate180(src *image.NRGBA) *image.NRGBA {
 	w, h := src.Rect.Dx(), src.Rect.Dy()
 	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
@@ -178,6 +172,7 @@ func Rotate180(src *image.NRGBA) *image.NRGBA {
 	return dst
 }
 
+// Rotate90CW 执行顺时针 90° 整图旋转。
 func Rotate90CW(src *image.NRGBA) *image.NRGBA {
 	w, h := src.Rect.Dx(), src.Rect.Dy()
 	dst := image.NewNRGBA(image.Rect(0, 0, h, w))
@@ -193,6 +188,7 @@ func Rotate90CW(src *image.NRGBA) *image.NRGBA {
 	return dst
 }
 
+// Rotate270CW 执行顺时针 270° 整图旋转。
 func Rotate270CW(src *image.NRGBA) *image.NRGBA {
 	w, h := src.Rect.Dx(), src.Rect.Dy()
 	dst := image.NewNRGBA(image.Rect(0, 0, h, w))
@@ -209,135 +205,41 @@ func Rotate270CW(src *image.NRGBA) *image.NRGBA {
 	return dst
 }
 
-// ToGray 返回 [0,255] luma 灰度。
-func ToGray(src *image.NRGBA) []float64 {
-	w, h := src.Rect.Dx(), src.Rect.Dy()
-	gray := make([]float64, w*h)
-	pix, stride := src.Pix, src.Stride
-	for y := 0; y < h; y++ {
-		row := pix[y*stride:]
-		base := y * w
-		for x := 0; x < w; x++ {
-			p := x * 4
-			gray[base+x] = 0.299*float64(row[p]) + 0.587*float64(row[p+1]) + 0.114*float64(row[p+2])
-		}
-	}
-	return gray
-}
-
 // 解码尺寸上限。
 const (
 	MaxDecodePixels = 32_000_000
 	MaxDecodeSide   = 16000
 )
 
-// DecodeImage 解码 jpeg/png/webp 并统一为 NRGBA。
-func DecodeImage(data []byte) (*image.NRGBA, error) {
+// Decode 校验格式与尺寸上限后解码图片，返回原图与格式。
+func Decode(data []byte) (image.Image, string, error) {
 	if len(data) == 0 {
-		return nil, fmt.Errorf("空图片")
+		return nil, "", fmt.Errorf("空图片")
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	switch format {
 	case "jpeg", "png", "webp":
 	default:
-		return nil, fmt.Errorf("不支持的图片格式: %s", format)
+		return nil, "", fmt.Errorf("不支持的图片格式: %s", format)
 	}
 	if int64(cfg.Width)*int64(cfg.Height) > MaxDecodePixels || cfg.Width > MaxDecodeSide || cfg.Height > MaxDecodeSide {
-		return nil, fmt.Errorf("图片尺寸超限: %dx%d", cfg.Width, cfg.Height)
+		return nil, "", fmt.Errorf("图片尺寸超限: %dx%d", cfg.Width, cfg.Height)
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", err
+	}
+	return img, format, nil
+}
+
+// DecodeNRGBA 解码 jpeg/png/webp 并统一为 NRGBA。
+func DecodeNRGBA(data []byte) (*image.NRGBA, error) {
+	img, _, err := Decode(data)
 	if err != nil {
 		return nil, err
 	}
 	return ToNRGBA(img), nil
-}
-
-// TopNByArea 按面积取前 n 个文本框（导出版，宿主诊断用）。
-func TopNByArea(boxes []TextBox, n int) []TextBox { return topBoxesByArea(boxes, n) }
-
-// topBoxesByArea 按面积取前 n 个文本框。
-func topBoxesByArea(boxes []TextBox, n int) []TextBox {
-	sorted := append([]TextBox{}, boxes...)
-	for i := 1; i < len(sorted); i++ {
-		for j := i; j > 0; j-- {
-			a, b := sorted[j], sorted[j-1]
-			if a.Quad.Bounds().Dx()*a.Quad.Bounds().Dy() > b.Quad.Bounds().Dx()*b.Quad.Bounds().Dy() {
-				sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
-				continue
-			}
-			break
-		}
-	}
-	if len(sorted) > n {
-		sorted = sorted[:n]
-	}
-	return sorted
-}
-
-// RotateArbitrary 按顺时针角度（度）旋转图像并扩展画布，空白处填证件底色。
-func RotateArbitrary(src *image.NRGBA, deg float64) *image.NRGBA {
-	w, h := src.Rect.Dx(), src.Rect.Dy()
-	if w == 0 || h == 0 || deg == 0 {
-		return src
-	}
-	rad := deg * math.Pi / 180
-	cos, sin := math.Cos(rad), math.Sin(rad)
-	absCos, absSin := math.Abs(cos), math.Abs(sin)
-	nw := int(math.Ceil(float64(w)*absCos + float64(h)*absSin))
-	nh := int(math.Ceil(float64(w)*absSin + float64(h)*absCos))
-	dst := image.NewNRGBA(image.Rect(0, 0, nw, nh))
-	// 逆旋转回源图坐标：dst→src 使用 [-deg]。
-	invCos, invSin := cos, -sin
-	cx, cy := float64(w)/2, float64(h)/2
-	ncx, ncy := float64(nw)/2, float64(nh)/2
-	sw, sh := float64(w), float64(h)
-	for y := 0; y < nh; y++ {
-		for x := 0; x < nw; x++ {
-			dx, dy := float64(x)-ncx, float64(y)-ncy
-			sx := dx*invCos - dy*invSin + cx
-			sy := dx*invSin + dy*invCos + cy
-			dst.SetNRGBA(x, y, sampleBilinear(src, sx-0.5, sy-0.5, sw, sh))
-		}
-	}
-	return dst
-}
-
-// sampleBilinear 双线性采样；超出图像半像素以上返回白色（证件底色近似），
-// 边缘内 clamp 采样。
-func sampleBilinear(src *image.NRGBA, x, y, sw, sh float64) color.NRGBA {
-	white := color.NRGBA{R: 245, G: 245, B: 240, A: 255}
-	if x < -0.5 || y < -0.5 || x > sw-0.5 || y > sh-0.5 {
-		return white
-	}
-	x = clampF(x, 0, sw-1.001)
-	y = clampF(y, 0, sh-1.001)
-	x0, y0 := int(x), int(y)
-	fx, fy := x-float64(x0), y-float64(y0)
-	c00 := src.NRGBAAt(x0, y0)
-	c10 := src.NRGBAAt(x0+1, y0)
-	c01 := src.NRGBAAt(x0, y0+1)
-	c11 := src.NRGBAAt(x0+1, y0+1)
-	lerp := func(a, b uint8, t float64) float64 { return float64(a)*(1-t) + float64(b)*t }
-	mix := func(a, b, c, d uint8) uint8 {
-		return uint8(clampF(lerp(a, b, fx)*(1-fy)+lerp(c, d, fx)*fy, 0, 255))
-	}
-	return color.NRGBA{
-		R: mix(c00.R, c10.R, c01.R, c11.R),
-		G: mix(c00.G, c10.G, c01.G, c11.G),
-		B: mix(c00.B, c10.B, c01.B, c11.B),
-		A: 255,
-	}
-}
-
-func clampF(v, lo, hi float64) float64 {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
 }

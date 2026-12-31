@@ -1,4 +1,4 @@
-package kie
+package document
 
 import (
 	"fmt"
@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	cloudPreviewPromptFile  = "prompts/cloud/preview_kie.txt"
-	cloudVerifyPromptFile   = "prompts/cloud/verify_kie.txt"
+	previewPromptFile       = "prompts/preview.txt"
+	verifyPromptFile        = "prompts/verify.txt"
 	matchCountryField       = "country_matches"
 	matchDocumentTypeField  = "document_type_matches"
 	actualCountryField      = "actual_country"
@@ -19,12 +19,13 @@ const (
 )
 
 var (
-	cloudPreviewPrompt = mustReadPrompt(cloudPreviewPromptFile)
-	cloudVerifyPrompt  = mustReadPrompt(cloudVerifyPromptFile)
-	previewFields      = []string{"name", "cpf", "birth_date", matchCountryField, matchDocumentTypeField, actualCountryField, actualDocumentTypeField}
+	previewPrompt = mustReadPrompt(previewPromptFile)
+	verifyPrompt  = mustReadPrompt(verifyPromptFile)
+	expiryField   = "valid_until"
+	previewFields = []string{"name", "cpf", "birth_date", expiryField, matchCountryField, matchDocumentTypeField, actualCountryField, actualDocumentTypeField}
 )
 
-// PreviewFields 返回预识别固定字段副本：姓名、CPF、出生日期、两项匹配结论与实际证件建议。
+// PreviewFields 返回预识别固定字段副本：姓名、CPF、出生日期、有效期、两项匹配结论与实际证件建议。
 func PreviewFields() []string {
 	return append([]string(nil), previewFields...)
 }
@@ -45,7 +46,7 @@ func PreviewPrompt(documentType, issuingCountry string, imageCount int) string {
 		{"{{country_rule}}", countryRule},
 		{"{{example}}", previewOutputExample()},
 	}
-	out := cloudPreviewPrompt
+	out := previewPrompt
 	for _, pair := range replacements {
 		out = strings.ReplaceAll(out, pair[0], pair[1])
 	}
@@ -54,7 +55,7 @@ func PreviewPrompt(documentType, issuingCountry string, imageCount int) string {
 
 // VerifyFields 返回核验/建档抽取字段副本：证件预设字段加国家与证件类型匹配结论与实际证件建议。
 func VerifyFields(documentType string) []string {
-	fields := append([]string(nil), DocumentPreset(documentType)...)
+	fields := append([]string(nil), PresetFields(documentType)...)
 	fields = append(fields, matchCountryField, matchDocumentTypeField, actualCountryField, actualDocumentTypeField)
 	return fields
 }
@@ -75,7 +76,7 @@ func VerifyPrompt(documentType, issuingCountry string, imageCount int) string {
 		{"{{expected_country}}", expectedCountry},
 		{"{{country_rule}}", countryRule},
 	}
-	out := cloudVerifyPrompt
+	out := verifyPrompt
 	for _, pair := range replacements {
 		out = strings.ReplaceAll(out, pair[0], pair[1])
 	}
@@ -88,18 +89,18 @@ func VerifyPrompt(documentType, issuingCountry string, imageCount int) string {
 }
 
 func previewOutputExample() string {
-	return `{"name": "<持证人全名，无法辨认留空>", "cpf": "<11 位 CPF，无法辨认留空>", "birth_date": "<出生日期，无法辨认留空>", "country_matches": "yes", "document_type_matches": "yes", "actual_country": "BR", "actual_document_type": "br_cin"}`
+	return `{"name": "<持证人全名，无法辨认留空>", "cpf": "<11 位 CPF，无法辨认留空>", "birth_date": "<出生日期，无法辨认留空>", "valid_until": "<有效期/到期日，无或无法辨认留空>", "country_matches": "<yes 或 no>", "document_type_matches": "<yes 或 no>", "actual_country": "<两位国家代码或空>", "actual_document_type": "<证件类型值或空>"}`
 }
 
 func documentImageRolesFor(imageCount int) string {
 	if imageCount <= 1 {
-		return "提供 1 张图片：图片 1 = 正面。"
+		return "以下提供 1 张证件图片。"
 	}
-	return "提供 2 张图片：图片 1 = 正面，图片 2 = 反面（顺序可能颠倒）。结合正反面核验签发国家与证件类型；仅当图片 1 中姓名或 CPF 缺失或无法辨认时使用图片 2。"
+	return fmt.Sprintf("以下提供 %d 张同一证件的图片（可能为正面、反面或不同角度，顺序不限）。请综合所有图片识别所需字段，并结合全部图片核验签发国家与证件类型；同一字段在多张图中出现时，以最清晰可读的一处为准。", imageCount)
 }
 
 func documentExpectation(documentType, issuingCountry string) (expectedDocument, expectedCountry, countryRule string) {
-	base := DocumentBase(documentType)
+	base := Base(documentType)
 	switch base {
 	case "br_cin":
 		return `巴西 CIN（Carteira de Identidade Nacional），国家身份证；其 Registro Geral 为持证人的 11 位 CPF（印有 "Registro Geral - CPF / Personal Number"），并有 "Validade / Expiry" 和 "Nacionalidade / Nationality"；不是旧版 RG（州 RG 短号）、CNH 或护照。`,
@@ -113,10 +114,6 @@ func documentExpectation(documentType, issuingCountry string) (expectedDocument,
 		return `巴西 CNH（Carteira Nacional de Habilitação），巴西驾照；不是巴西身份证（CIN/RG）或护照。`,
 			"巴西 (BR)",
 			`仅当证件由巴西签发时将 "country_matches" 设为 "yes"，否则设为 "no"。`
-	case "cn_resident_id":
-		return `中国居民身份证`,
-			"中国 (CN)",
-			`仅当证件由中国签发时将 "country_matches" 设为 "yes"，否则设为 "no"。`
 	case "passport":
 		label, ok := previewCountryLabel(issuingCountry)
 		if !ok {

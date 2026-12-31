@@ -1,4 +1,4 @@
-package face
+package imageutil
 
 import (
 	"bytes"
@@ -270,6 +270,12 @@ func TestArchiveJPEG(t *testing.T) {
 			if _, err := ArchiveJPEG(data); err == nil {
 				t.Fatalf("%s：损坏的图片应当返回错误", name)
 			}
+		}
+	})
+
+	t.Run("超限图片被拒绝", func(t *testing.T) {
+		if _, err := ArchiveJPEG(pngWithSize(8000, 5000)); err == nil {
+			t.Fatal("超过像素上限的图片应返回错误")
 		}
 	})
 }

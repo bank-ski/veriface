@@ -77,8 +77,8 @@ func (c Config) CallbackTimeoutClamped() time.Duration {
 type Engine interface {
 	ExtractDocument(ctx context.Context, documentType, issuingCountry string,
 		front []byte, frontContentType string, back []byte, backContentType string) (*domain.DocumentExtractionOutcome, error)
-	// ExtractPreview 只读取姓名与 CPF，并校验证件是否符合所选国家与证件类型；
-	// 不要求证件人像，用于预识别回填。
+	// ExtractPreview 只读取姓名与 CPF，用于预识别回填；调用大模型前先做正面人像门禁，
+	// 并校验证件是否符合所选国家与证件类型、是否已过期。打回原因通过 ErrorCode 返回。
 	ExtractPreview(ctx context.Context, documentType, issuingCountry string,
 		front []byte, frontContentType string, back []byte, backContentType string) (*domain.DocumentPreviewOutcome, error)
 	AnalyzeLiveCapture(ctx context.Context, frames [][]byte,

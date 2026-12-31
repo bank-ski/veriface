@@ -5,12 +5,12 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
-	_ "image/png"
 	"log/slog"
 	"math"
 
 	xdraw "golang.org/x/image/draw"
-	_ "golang.org/x/image/webp"
+
+	"veriface/internal/core/imageutil"
 )
 
 // DefaultImageMaxSide 是大模型请求前的图片长边上限。实测 2304×1728
@@ -24,7 +24,7 @@ func PrepareImage(raw []byte, maxSide int) []byte {
 	if maxSide <= 0 || len(raw) == 0 {
 		return raw
 	}
-	src, _, err := image.Decode(bytes.NewReader(raw))
+	src, _, err := imageutil.Decode(raw)
 	if err != nil {
 		slog.Warn("图片预处理解码失败，使用原图", "err", err)
 		return raw

@@ -3,8 +3,9 @@ package onnxruntime
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"sync"
 	"testing"
 )
@@ -136,15 +137,39 @@ func TestInitRace(t *testing.T) {
 		t.Skip("set ORT_LIB_PATH to run the cold-start init race test")
 	}
 
-	cmd := exec.Command(os.Args[0], "-test.run=^TestInitRaceChild$", "-test.v")
-	cmd.Env = append(os.Environ(), initRaceEnv+"=1")
-	out, err := cmd.CombinedOutput()
+	out, err := runInitRaceChild()
 	if bytes.Contains(out, []byte("DATA RACE")) {
 		t.Fatalf("data race between Init and concurrent readers:\n%s", out)
 	}
 	if err != nil {
 		t.Fatalf("init race subprocess failed: %v\n%s", err, out)
 	}
+}
+
+func runInitRaceChild() ([]byte, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	proc, err := os.StartProcess(os.Args[0], []string{os.Args[0], "-test.run=^TestInitRaceChild$", "-test.v"}, &os.ProcAttr{
+		Env:   append(os.Environ(), initRaceEnv+"=1"),
+		Files: []*os.File{os.Stdin, w, w},
+	})
+	if err != nil {
+		_ = w.Close()
+		return nil, err
+	}
+	_ = w.Close()
+	out, readErr := io.ReadAll(r)
+	state, waitErr := proc.Wait()
+	if waitErr != nil {
+		return out, waitErr
+	}
+	if !state.Success() {
+		return out, fmt.Errorf("exit status %d", state.ExitCode())
+	}
+	return out, readErr
 }
 
 // TestInitRaceChild 仅在 TestInitRace 创建的子进程中运行。

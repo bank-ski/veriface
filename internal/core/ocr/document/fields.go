@@ -1,4 +1,4 @@
-package kie
+package document
 
 import (
 	"encoding/json"
@@ -6,7 +6,7 @@ import (
 	"unicode"
 )
 
-// NormalizeRG removes the printed separators from a Brazilian RG number.
+// NormalizeRG 去除巴西 RG 号码中的印刷分隔符。
 func NormalizeRG(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "###" {
@@ -15,9 +15,8 @@ func NormalizeRG(raw string) string {
 	return strings.NewReplacer(".", "", "-", "", "/", "", " ", "").Replace(trimmed)
 }
 
-// ValidateRG checks the visible shape of a state RG number: 8 or 9 digits plus
-// one check digit (0-9 or X). The official 1983 SP model defines no public
-// checksum algorithm, so this is a shape guard, not an authenticity check.
+// ValidateRG 校验证件表面可见的州 RG 号码形态：8 或 9 位数字加一位校验位（0-9 或 X）。
+// 1983 年圣保罗官方模型未定义公开校验算法，因此这里只校验形态，不验证真伪。
 func ValidateRG(raw string) bool {
 	normalized := NormalizeRG(raw)
 	if len(normalized) < 9 || len(normalized) > 10 {
@@ -33,10 +32,9 @@ func ValidateRG(raw string) bool {
 	return (check >= '0' && check <= '9') || check == 'X'
 }
 
-// NormalizeCPF removes the printed separators ".", "-", "/" and whitespace
-// from a CPF. Different Brazilian layouts print the same number as
-// 529982247/25, 529.982.247-25 or 52998224725; callers store only the 11 digits.
-// Empty input and the KIE sentinel "###" are returned unchanged.
+// NormalizeCPF 去除 CPF 中的印刷分隔符 ".", "-", "/" 与空白字符。
+// 不同巴西证件版式会将同一号码印为 529982247/25、529.982.247-25 或 52998224725；调用方只保存 11 位数字。
+// 空输入和字段抽取占位符 "###" 原样返回。
 func NormalizeCPF(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "###" {
@@ -57,8 +55,7 @@ func NormalizeCPF(raw string) string {
 	return b.String()
 }
 
-// ParseJSONObject extracts the first JSON object from model output, tolerating
-// markdown fences or leading prose.
+// ParseJSONObject 从模型输出中提取第一个 JSON 对象，兼容 markdown 代码围栏或前置说明文字。
 func ParseJSONObject(text string) map[string]any {
 	start := strings.Index(text, "{")
 	end := strings.LastIndex(text, "}")
@@ -72,9 +69,8 @@ func ParseJSONObject(text string) map[string]any {
 	return out
 }
 
-// repairUnicodeEscapes keeps valid \uXXXX escapes and turns malformed ones
-// (for example the model's "\u CA" for "ÇA") into literal text. Without this,
-// one bad escape in a name discards every other field in the object.
+// repairUnicodeEscapes 保留合法的 \uXXXX 转义，并将格式错误的转义（例如模型把 "ÇA" 输出成 "\u CA"）改为字面文本。
+// 否则姓名中的一个坏转义会导致整个对象的所有字段被丢弃。
 func repairUnicodeEscapes(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -108,11 +104,9 @@ func isHex4(s string) bool {
 	return true
 }
 
-// RecoverCNHCPF handles a rotated CNH where the model swaps 4d CPF with
-// 5 Nº REGISTRO: when cpf is missing or invalid and register_number carries a
-// CPF-shaped, checksum-valid value, move it to cpf and clear register_number.
-// Only dotted/dashed or slash forms are accepted; a bare 11-digit registration
-// number is left untouched to avoid false positives.
+// RecoverCNHCPF 处理旋转后的 CNH：当 cpf 缺失或无效而 register_number 携带 CPF 形态且校验位有效时，
+// 将其移至 cpf 并清空 register_number。仅接受带点/横杠或斜杠的形态；
+// 裸 11 位登记号保持不变，避免误判。
 func RecoverCNHCPF(cpf, register string) (string, string) {
 	normalized := NormalizeCPF(cpf)
 	if normalized != "" && normalized != "###" && ValidateCPF(normalized) {
@@ -127,7 +121,7 @@ func RecoverCNHCPF(cpf, register string) (string, string) {
 	return normalized, register
 }
 
-// ValidateCPF checks the two mod-11 check digits of a Brazilian CPF.
+// ValidateCPF 校验巴西 CPF 的两位 mod-11 校验位。
 func ValidateCPF(raw string) bool {
 	digits := make([]int, 0, 11)
 	for _, r := range raw {

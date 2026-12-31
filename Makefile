@@ -31,7 +31,7 @@ test:
 	$(GO) test ./...
 
 test-simd:
-	GOEXPERIMENT=simd $(GO) test ./internal/core/ocr/fraud
+	GOEXPERIMENT=simd $(GO) test ./internal/lab/fraud
 
 lint:
 	golangci-lint run -c .golangci.yml ./...

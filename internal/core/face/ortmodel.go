@@ -1,138 +1,13 @@
 package face
 
 import (
-	"context"
-	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
 	"slices"
 
-	ort "github.com/microsoft/onnxruntime/go/onnxruntime"
+	"veriface/internal/core/ort"
 )
-
-// Input 表示一个具名的 ONNX 输入张量。
-type Input struct {
-	Name    string
-	Shape   []int64
-	Float32 []float32
-	Int64   []int64
-}
-
-// Output 保存指定 ONNX 输出张量的形状和数据。
-type Output struct {
-	Shape   []int64
-	Float32 []float32
-	Bool    []bool
-}
-
-// Session 封装 ONNX Runtime 推理会话。
-type Session struct {
-	*ort.Session
-}
-
-// Open 加载模型。绑定通过 ORT_LIB_PATH 或平台默认搜索路径定位原生库。
-func Open(path string) (*Session, error) {
-	return openModel(path, "")
-}
-
-func openModel(path, digest string) (*Session, error) {
-	var model []byte
-	if digest != "" {
-		var err error
-		model, err = os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("读取 ONNX 模型 %s: %w", path, err)
-		}
-		if got := fmt.Sprintf("%x", sha256.Sum256(model)); got != digest {
-			return nil, fmt.Errorf("ONNX 模型 %s SHA-256 不匹配: %s", path, got)
-		}
-	}
-	if err := ort.Init(); err != nil {
-		return nil, fmt.Errorf("初始化 ONNX Runtime（可通过 ORT_LIB_PATH 指定原生库）: %w", err)
-	}
-	var s *ort.Session
-	var err error
-	if digest == "" {
-		s, err = ort.NewSession(path, nil)
-	} else {
-		s, err = ort.NewSessionFromBytes(model, nil)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("加载 ONNX 模型 %s: %w", path, err)
-	}
-	return &Session{Session: s}, nil
-}
-
-// SingleFloatInput 返回模型唯一的 float32 输入。
-func (s *Session) SingleFloatInput() (ort.IOInfo, error) {
-	inputs := s.Inputs()
-	if len(inputs) != 1 || inputs[0].DataType != ort.TensorElementDataTypeFloat32 {
-		return ort.IOInfo{}, fmt.Errorf("模型需要一个 float32 输入，实际为 %v", inputs)
-	}
-	if len(s.Outputs()) == 0 {
-		return ort.IOInfo{}, fmt.Errorf("模型没有输出")
-	}
-	return inputs[0], nil
-}
-
-// Run 执行模型推理，并将输出复制到 Go 管理的切片。
-func (s *Session) Run(outputNames []string, inputs ...Input) ([]Output, error) {
-	nativeInputs := make(map[string]*ort.Tensor, len(inputs))
-	for _, input := range inputs {
-		if _, exists := nativeInputs[input.Name]; exists {
-			return nil, fmt.Errorf("ONNX 输入名称重复: %q", input.Name)
-		}
-		var t *ort.Tensor
-		var err error
-		if input.Int64 != nil {
-			t, err = ort.CreateTensor(input.Shape, input.Int64)
-		} else {
-			t, err = ort.CreateTensor(input.Shape, input.Float32)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("ONNX 输入 %q: %w", input.Name, err)
-		}
-		defer t.Close()
-		nativeInputs[input.Name] = t
-	}
-	if outputNames == nil {
-		for _, info := range s.Outputs() {
-			outputNames = append(outputNames, info.Name)
-		}
-	}
-	nativeOutputs, err := s.Session.Run(context.Background(), nativeInputs, outputNames)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		for _, output := range nativeOutputs {
-			_ = output.Close()
-		}
-	}()
-	outputs := make([]Output, len(outputNames))
-	for i, name := range outputNames {
-		t := nativeOutputs[name]
-		outputs[i].Shape = t.Shape()
-		switch t.DataType() {
-		case ort.TensorElementDataTypeFloat32:
-			data, err := ort.TensorData[float32](t)
-			if err != nil {
-				return nil, err
-			}
-			outputs[i].Float32 = slices.Clone(data)
-		case ort.TensorElementDataTypeBool:
-			data, err := ort.TensorData[bool](t)
-			if err != nil {
-				return nil, err
-			}
-			outputs[i].Bool = slices.Clone(data)
-		default:
-			return nil, fmt.Errorf("ONNX 输出 %q 类型不支持: %s", name, t.DataType())
-		}
-	}
-	return outputs, nil
-}
 
 type modelSpec struct {
 	file   string
@@ -175,7 +50,7 @@ func yunetOutputShapes() map[string][]int64 {
 
 // execModel 保存预处理和解码所用的、已校验的输入输出名称及形状。
 type execModel struct {
-	session  *Session
+	session  *ort.Session
 	input    string
 	outputs  []string
 	outIndex map[string]int
@@ -184,13 +59,32 @@ type execModel struct {
 }
 
 func loadModel(cfg Config, spec modelSpec) (*execModel, error) {
+	dir := cfg.ModelDir
+	if dir == "" {
+		dir = "."
+	}
+	modelPath := dir + "/" + spec.file
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("读取 ONNX 模型 %s: %w", modelPath, err)
+	}
+	defer root.Close()
+	file, err := root.Open(spec.file)
+	if err != nil {
+		return nil, fmt.Errorf("读取 ONNX 模型 %s: %w", modelPath, err)
+	}
+	defer file.Close()
+	modelBytes, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("读取 ONNX 模型 %s: %w", modelPath, err)
+	}
 	digest := spec.sha256
 	if cfg.SkipModelCheck {
 		digest = ""
 	}
-	session, err := openModel(filepath.Join(cfg.ModelDir, spec.file), digest)
+	session, err := ort.NewSession(modelBytes, digest)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("加载 ONNX 模型 %s: %w", modelPath, err)
 	}
 	model, err := configureModel(session, spec)
 	if err != nil {
@@ -200,7 +94,7 @@ func loadModel(cfg Config, spec modelSpec) (*execModel, error) {
 	return model, nil
 }
 
-func configureModel(session *Session, spec modelSpec) (*execModel, error) {
+func configureModel(session *ort.Session, spec modelSpec) (*execModel, error) {
 	input, err := session.SingleFloatInput()
 	if err != nil {
 		return nil, err
@@ -218,8 +112,8 @@ func configureModel(session *Session, spec modelSpec) (*execModel, error) {
 	for i, output := range metadata {
 		expected, known := spec.shapes[output.Name]
 		_, duplicate := index[output.Name]
-		if !known || duplicate || output.DataType != ort.TensorElementDataTypeFloat32 || !matchesModelShape(output.Shape, expected) {
-			return nil, fmt.Errorf("ONNX 输出 %q 类型或形状不符合模型契约: %s %v", output.Name, output.DataType, output.Shape)
+		if !known || duplicate || !output.IsFloat32 || !matchesModelShape(output.Shape, expected) {
+			return nil, fmt.Errorf("ONNX 输出 %q 非 float32 或形状不符合模型契约: %v", output.Name, output.Shape)
 		}
 		names[i], index[output.Name] = output.Name, i
 	}
@@ -238,8 +132,8 @@ func matchesModelShape(metadata, concrete []int64) bool {
 	return true
 }
 
-func (m *execModel) run(input []float32) ([]Output, error) {
-	outputs, err := m.session.Run(m.outputs, Input{Name: m.input, Shape: m.shape, Float32: input})
+func (m *execModel) run(input []float32) ([]ort.Output, error) {
+	outputs, err := m.session.Run(m.outputs, ort.Input{Name: m.input, Shape: m.shape, Float32: input})
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +146,7 @@ func (m *execModel) run(input []float32) ([]Output, error) {
 	return outputs, nil
 }
 
-func (m *execModel) get(outputs []Output, name string) []float32 {
+func (m *execModel) get(outputs []ort.Output, name string) []float32 {
 	return outputs[m.outIndex[name]].Float32
 }
 

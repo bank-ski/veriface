@@ -10,7 +10,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"veriface/internal/core/ocr/onnx/pipeline"
+	"veriface/internal/core/imageutil"
 )
 
 func syntheticDoc(seed int64, w, h int) *image.NRGBA {
@@ -85,8 +85,8 @@ func TestCompareSameSourceSynthetic(t *testing.T) {
 	}
 
 	for name, img := range map[string]*image.NRGBA{
-		"rot180": pipeline.Rotate180(base),
-		"rot90":  pipeline.Rotate90CW(base),
+		"rot180": imageutil.Rotate180(base),
+		"rot90":  imageutil.Rotate90CW(base),
 	} {
 		pb, err := PrepareSameSource(encodePNGBytes(t, img), SameSourceOptions{})
 		if err != nil {
@@ -101,8 +101,8 @@ func TestCompareSameSourceSynthetic(t *testing.T) {
 		}
 	}
 
-	cropped := pipeline.CropRect(base, image.Rect(20, 15, 300, 225))
-	scaled := pipeline.ResizeExact(cropped, 380, 285)
+	cropped := imageutil.CropRect(base, image.Rect(20, 15, 300, 225))
+	scaled := imageutil.ResizeExact(cropped, 380, 285)
 	var jb bytes.Buffer
 	if err := jpeg.Encode(&jb, scaled, &jpeg.Options{Quality: 80}); err != nil {
 		t.Fatal(err)

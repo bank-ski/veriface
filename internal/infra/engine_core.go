@@ -3,25 +3,35 @@ package infra
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
 
 	"veriface/internal/core/face"
 	"veriface/internal/core/llm"
-	"veriface/internal/core/ocr/direction"
-	"veriface/internal/core/ocr/kie"
+	"veriface/internal/core/ocr/document"
 	"veriface/internal/domain"
 )
+
+// FaceEngine 是 CoreEngine 依赖的人脸能力：证件人像提取、帧分析与活体投票；
+// 生产实现为 *face.Engine。
+type FaceEngine interface {
+	Extract(data []byte) ([]float32, []face.FaceBox, error)
+	ExtractPortrait(data []byte) ([]float32, []byte, []face.FaceBox, error)
+	ExtractDocumentPortrait(data []byte) ([]float32, []byte, []face.FaceBox, error)
+	// ExtractDocumentPortraitWithRotation 在内存中按顺时针 clockwiseDegrees 度旋转后的像素上
+	// 做同样的人像检测、质量评估与裁剪，不重新编码原图。
+	ExtractDocumentPortraitWithRotation(data []byte, clockwiseDegrees int) ([]float32, []byte, []face.FaceBox, error)
+	Analyze(frames [][]byte) ([]face.FrameMetric, error)
+	CheckLiveness(frames [][]byte, threshold, liveRatioThreshold float64) (face.LivenessVote, error)
+}
 
 // CoreEngine 在进程内实现身份提取端口：大模型 OCR 读取证件字段，
 // 本地 ONNX 引擎负责人脸与活体；udpay 相关语义（证件类型、字段映射、过期）都留在本层。
 type CoreEngine struct {
-	Face *face.Engine
+	Face FaceEngine
 	OCR  llm.ChatModel
-	// Orient 用专用文档方向分类模型（doc-ori）做 OCR 前置方向归一；
-	// 为空或模型缺失时不旋转（fail closed）。
-	Orient *direction.Normalizer
 
 	// ImageMode 控制 OCR 图片组织：multi（默认）正反面一次请求，single 保持
 	// 正面优先、缺字段再补背面。
@@ -40,15 +50,15 @@ func (e *CoreEngine) imageMode() string {
 
 // fieldsFor 按证件类型返回预设字段副本。
 func (e *CoreEngine) fieldsFor(documentType string) []string {
-	return kie.DocumentPreset(documentType)
+	return document.PresetFields(documentType)
 }
 
-// promptFor 选择单图/多图提示词：多图先说明图片角色，后接通用 KIE 指令。
+// promptFor 选择单图/多图提示词：多图先说明图片数量与同证件关系，后接通用字段抽取指令。
 func (e *CoreEngine) promptFor(fields []string, multi bool) string {
 	if multi {
-		return kie.MultiImagePrompt(fields, 2)
+		return document.MultiImagePrompt(fields, 2)
 	}
-	return kie.Prompt(fields)
+	return document.Prompt(fields)
 }
 
 // coreKIEMaxTokens 只覆盖证件字段 JSON 的输出长度（通常 <300 tokens），
@@ -71,12 +81,12 @@ type coreExtraction struct {
 	actualDocumentType     string
 }
 
-// readFields 识别一张证件图：通用 KIE 指令 + 证件预设字段，
-// 不分国家/版式路由（模型直接读图）。字段集统一由 internal/core/ocr 维护。
+// readFields 识别一张证件图：通用字段抽取指令 + 证件预设字段，
+// 不分国家/版式路由（模型直接读图）。字段集统一由 internal/core/ocr/document 维护。
 func (e *CoreEngine) readFields(ctx context.Context, documentType string, front []byte) (*coreExtraction, error) {
 	fields := e.fieldsFor(documentType)
 	prompt := e.promptFor(fields, false)
-	// 请求时按供应商的结构化输出方式约束输出结构，缺失项按提示词要求填 "###"。
+	// 请求时按供应商的结构化输出方式约束输出结构，缺失项按提示词要求留空字符串。
 	result, err := e.OCR.ChatJSON(ctx, [][]byte{front}, prompt, coreKIEMaxTokens, fields)
 	if err != nil {
 		return nil, err
@@ -100,8 +110,8 @@ func (e *CoreEngine) readFieldsMulti(ctx context.Context, documentType string, f
 
 // readFieldsVerify 在抽取证件字段的同时校验证件是否符合所选国家与证件类型。
 func (e *CoreEngine) readFieldsVerify(ctx context.Context, documentType, issuingCountry string, images [][]byte) (*coreExtraction, error) {
-	fields := kie.VerifyFields(documentType)
-	prompt := kie.VerifyPrompt(documentType, issuingCountry, len(images))
+	fields := document.VerifyFields(documentType)
+	prompt := document.VerifyPrompt(documentType, issuingCountry, len(images))
 	result, err := e.OCR.ChatJSON(ctx, images, prompt, coreKIEMaxTokens, fields)
 	if err != nil {
 		return nil, err
@@ -124,17 +134,17 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 	if truncated {
 		return out
 	}
-	parsed := kie.ParseJSONObject(text)
+	parsed := document.ParseJSONObject(text)
 	if parsed == nil {
 		return out
 	}
 	out.fullName = coreField(parsed, "name", "full_name")
 	out.birthDate = coreField(parsed, "birth_date", "birthDate", "date_of_birth")
-	baseType := kie.DocumentBase(documentType)
+	baseType := document.Base(documentType)
 	out.cpf = coreCPF(parsed)
 	if baseType == "br_cnh" && out.cpf == "" {
 		// 旋转 CNH 可能把 CPF 放进 register_number；只接受 CPF 形状且校验通过的值。
-		if cpf, _ := kie.RecoverCNHCPF(coreField(parsed, "cpf"), coreField(parsed, "register_number")); kie.ValidateCPF(cpf) {
+		if cpf, _ := document.RecoverCNHCPF(coreField(parsed, "cpf"), coreField(parsed, "register_number")); document.ValidateCPF(cpf) {
 			out.cpf = cpf
 		}
 	}
@@ -156,9 +166,14 @@ func parseExtraction(text string, truncated bool, documentType string) *coreExtr
 }
 
 // ExtractDocument 读取证件字段、校验国家与证件类型，并提取清晰人像与嵌入。
+// 正面人像门禁在大模型识别之前执行：正面没有清晰人像时直接打回，不调用模型。
+// 识别与门禁都使用归档后的原图，不做 doc-ori 方向归一。
 func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType, issuingCountry string,
 	front []byte, _ string, back []byte, _ string) (*domain.DocumentExtractionOutcome, error) {
-	front, back = e.normalizeSides(front, back)
+	embedding, portrait, errCode := e.extractFrontPortrait(documentType, front)
+	if errCode != "" {
+		return &domain.DocumentExtractionOutcome{Success: false, ErrorCode: errCode}, nil
+	}
 	multi := e.imageMode() == "multi" && len(back) > 0
 	var read *coreExtraction
 	var err error
@@ -190,44 +205,105 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType, issuingC
 			FullName: fullName, DocumentNumber: docNumber, CPF: cpf, BirthDate: birthDate, IsExpired: isExpired}, nil
 	}
 
-	embedding, portrait, _, faceErr := e.Face.ExtractPortrait(front)
-	if faceErr != nil || len(embedding) == 0 || len(portrait) == 0 {
-		code := "IDENTITY_DOCUMENT_NO_FACE"
-		if kie.DocumentBase(documentType) == "passport" {
-			code = "IDENTITY_PASSPORT_INVALID"
-		}
-		return &domain.DocumentExtractionOutcome{
-			Success: false, ErrorCode: code, FullName: fullName,
-			DocumentNumber: docNumber, CPF: cpf, BirthDate: birthDate, IsExpired: isExpired,
-		}, nil
-	}
 	return &domain.DocumentExtractionOutcome{
 		Success: true, FullName: fullName, DocumentNumber: docNumber, CPF: cpf,
 		BirthDate: birthDate, IsExpired: isExpired, FaceEmbedding: embedding, Portrait: portrait,
 	}, nil
 }
 
-// normalizeSides 用专用文档方向分类模型（doc-ori）归一正反面：两面各判
-// 一次，低置信面用另一面已判定角度作同向先验；未注入模型时按原图继续。
-func (e *CoreEngine) normalizeSides(front, back []byte) ([]byte, []byte) {
-	if e.Orient == nil {
-		return front, back
+// extractFrontPortrait 是证件正面人像门禁：正面必须检出清晰人像，否则在调用大模型前打回。
+// 正面照模糊与正反面顺序相反都表现为正面没有清晰人像。
+// 不再依赖 doc-ori 方向归一：原图方向未通过时依次在内存中旋转 90/180/270° 的像素上重试
+// （只用于人像检测与裁剪，不改写送大模型识别的原图，也不重新编码图片）；
+// 多个方向通过时取检测分最高的方向。通过时返回的人像裁剪图与向量供建档复用，不重复推理。
+func (e *CoreEngine) extractFrontPortrait(documentType string, front []byte) ([]float32, []byte, string) {
+	type match struct {
+		embedding []float32
+		portrait  []byte
+		score     float64
 	}
-	f, b := e.Orient.NormalizePair(front, back)
-	return f.Bytes, b.Bytes
+	evaluate := func(embedding []float32, portrait []byte, boxes []face.FaceBox, faceErr error) (match, error) {
+		if faceErr != nil {
+			return match{}, faceErr
+		}
+		if len(embedding) == 0 || len(portrait) == 0 {
+			return match{}, &face.Error{Code: face.CodeNoFace, Message: "未检出人脸"}
+		}
+		score := 0.0
+		for _, box := range boxes {
+			if box.Score > score {
+				score = box.Score
+			}
+		}
+		return match{embedding: embedding, portrait: portrait, score: score}, nil
+	}
+	lowQuality := false
+	markLowQuality := func(err error) {
+		var detail *face.Error
+		if errors.As(err, &detail) && detail.Code == face.CodeLowQuality {
+			lowQuality = true
+		}
+	}
+	// 原图方向先检：通过直接采用，覆盖绝大多数正向证件。
+	if best, err := evaluate(e.Face.ExtractDocumentPortrait(front)); err == nil {
+		return best.embedding, best.portrait, ""
+	} else {
+		markLowQuality(err)
+	}
+	var best match
+	found := false
+	for _, angle := range []int{90, 180, 270} {
+		candidate, faceErr := evaluate(e.Face.ExtractDocumentPortraitWithRotation(front, angle))
+		if faceErr != nil {
+			markLowQuality(faceErr)
+			continue
+		}
+		if !found || candidate.score > best.score {
+			best, found = candidate, true
+		}
+	}
+	if found {
+		return best.embedding, best.portrait, ""
+	}
+	if lowQuality {
+		return nil, nil, portraitErrorCode(documentType, &face.Error{Code: face.CodeLowQuality})
+	}
+	slog.Info("证件正面人像门禁未通过", "document_type", documentType, "reason", "no clear portrait in any orientation")
+	return nil, nil, portraitErrorCode(documentType, nil)
 }
 
-// ExtractPreview 预识别提取姓名与 CPF，供用户回填；同时提取出生日期用于 18 周岁校验，
-// 并由模型校验证件是否符合所选国家与证件类型；不符合时通过 ErrorCode 返回对应错误，不因不可读返回错误。
+// portraitErrorCode 把证件正面人像门禁失败映射为领域错误码：检测到人脸但清晰度/质量
+// 不达标（face.CodeLowQuality）与完全无人像区分开，护照使用独立的护照错误码。
+func portraitErrorCode(documentType string, faceErr error) string {
+	passport := document.Base(documentType) == "passport"
+	var detail *face.Error
+	if errors.As(faceErr, &detail) && detail.Code == face.CodeLowQuality {
+		if passport {
+			return "IDENTITY_PASSPORT_LOW_QUALITY"
+		}
+		return "IDENTITY_DOCUMENT_LOW_QUALITY"
+	}
+	if passport {
+		return "IDENTITY_PASSPORT_INVALID"
+	}
+	return "IDENTITY_DOCUMENT_NO_FACE"
+}
+
+// ExtractPreview 预识别提取姓名与 CPF，供用户回填；同时提取出生日期用于 18 周岁校验、
+// 有效期用于过期校验，并由模型校验证件是否符合所选国家与证件类型。
+// 正面人像门禁在大模型识别之前执行；打回原因通过 ErrorCode 返回，不因不可读返回错误。
+// 识别使用归档后的原图，不做 doc-ori 方向归一。
 func (e *CoreEngine) ExtractPreview(ctx context.Context, documentType, issuingCountry string,
 	front []byte, _ string, back []byte, _ string) (*domain.DocumentPreviewOutcome, error) {
-	front, back = e.normalizeSides(front, back)
+	if _, _, errCode := e.extractFrontPortrait(documentType, front); errCode != "" {
+		return &domain.DocumentPreviewOutcome{ErrorCode: errCode}, nil
+	}
 	images := [][]byte{front}
 	if len(back) > 0 {
 		images = append(images, back)
 	}
-	prompt := kie.PreviewPrompt(documentType, issuingCountry, len(images))
-	result, err := e.OCR.ChatJSON(ctx, images, prompt, coreKIEMaxTokens, kie.PreviewFields())
+	prompt := document.PreviewPrompt(documentType, issuingCountry, len(images))
+	result, err := e.OCR.ChatJSON(ctx, images, prompt, coreKIEMaxTokens, document.PreviewFields())
 	if err != nil {
 		return nil, err
 	}
@@ -235,13 +311,14 @@ func (e *CoreEngine) ExtractPreview(ctx context.Context, documentType, issuingCo
 	return parsePreviewOutcome(result.Text, result.Truncated()), nil
 }
 
-// parsePreviewOutcome 解析预识别的姓名、CPF 与两项匹配结论；截断或解析失败
-// 按不可读降级为空字段，只有模型明确判定不匹配时才返回错误码。
+// parsePreviewOutcome 解析预识别的姓名、CPF、两项匹配结论与有效期；截断或解析失败
+// 按不可读降级为空字段，只有模型明确判定国家或证件类型不符时才返回错误码。
+// 过期只报告 IsExpired，是否打回由调用方按证件类型判定。
 func parsePreviewOutcome(text string, truncated bool) *domain.DocumentPreviewOutcome {
 	if truncated {
 		return &domain.DocumentPreviewOutcome{}
 	}
-	parsed := kie.ParseJSONObject(text)
+	parsed := document.ParseJSONObject(text)
 	if parsed == nil {
 		return &domain.DocumentPreviewOutcome{}
 	}
@@ -249,6 +326,7 @@ func parsePreviewOutcome(text string, truncated bool) *domain.DocumentPreviewOut
 		FullName:  coreField(parsed, "name", "full_name"),
 		CPF:       coreCPF(parsed),
 		BirthDate: coreField(parsed, "birth_date", "birthDate", "date_of_birth"),
+		IsExpired: coreExpired(coreField(parsed, "valid_until", "expiry_date", "expiry")),
 	}
 	countryMatched, countryKnown := parsePreviewMatch(coreField(parsed, "country_matches"))
 	typeMatched, typeKnown := parsePreviewMatch(coreField(parsed, "document_type_matches"))
@@ -283,7 +361,7 @@ func (e *CoreEngine) mergeBackFields(ctx context.Context, documentType string, b
 	if len(back) == 0 {
 		return
 	}
-	baseType := kie.DocumentBase(documentType)
+	baseType := document.Base(documentType)
 	brIdentity := baseType == "br_cin" || baseType == "br_rg"
 	complete := read.fullName != "" && read.docNumber != "" && read.birthDate != "" && (!brIdentity || read.cpf != "")
 	if !brIdentity || complete {
@@ -402,8 +480,8 @@ func coreCPF(fields map[string]any) string {
 // validCPFValue 是 coreCPF 的纯值版本：去掉格式分隔符后校验位通过返回 11 位
 // 纯数字，否则空串。
 func validCPFValue(raw string) string {
-	normalized := kie.NormalizeCPF(raw)
-	if normalized == "" || normalized == "###" || !kie.ValidateCPF(normalized) {
+	normalized := document.NormalizeCPF(raw)
+	if normalized == "" || normalized == "###" || !document.ValidateCPF(normalized) {
 		return ""
 	}
 	return normalized
@@ -428,17 +506,10 @@ func coreField(fields map[string]any, keys ...string) string {
 	return ""
 }
 
+// coreExpired 判定有效期是否已过：到期日当天起算过期；缺失或无法解析不判过期。
 func coreExpired(raw string) bool {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "###" {
-		return false
-	}
-	for _, layout := range []string{"02/01/2006", "2006-01-02", "02-01-2006", "02/01/2006 15:04:05"} {
-		if parsed, err := time.Parse(layout, raw); err == nil {
-			return parsed.Before(time.Now())
-		}
-	}
-	return false
+	parsed, ok := domain.ParseDocumentDate(raw)
+	return ok && parsed.Before(time.Now())
 }
 
 func coreDecodeBase64(raw string) []byte {

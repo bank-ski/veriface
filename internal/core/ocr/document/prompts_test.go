@@ -1,4 +1,4 @@
-package kie
+package document
 
 import (
 	"strings"
@@ -7,10 +7,10 @@ import (
 
 func TestPromptFor(t *testing.T) {
 	cases := []struct {
-		mode    string
-		custom  string
-		want    string
-		wantKIE bool
+		mode           string
+		custom         string
+		want           string
+		wantStructured bool
 	}{
 		{"", "", taskPrompts["text"], false},
 		{"text", "", taskPrompts["text"], false},
@@ -18,14 +18,12 @@ func TestPromptFor(t *testing.T) {
 		{"custom", "name, cpf", "", true},
 		{"custom", "", taskPrompts["text"], false},
 		{"br_cin", "", "", true},
-		// 旧证件类型版本值无预置，回退文本识别。
-		{"br_cin_2022", "", taskPrompts["text"], false},
 		{"unknown", "", taskPrompts["text"], false},
 	}
 	for _, tc := range cases {
-		got, isKIE := PromptFor(tc.mode, tc.custom)
-		if isKIE != tc.wantKIE {
-			t.Fatalf("PromptFor(%q,%q) isKIE=%v want %v", tc.mode, tc.custom, isKIE, tc.wantKIE)
+		got, isStructured := PromptFor(tc.mode, tc.custom)
+		if isStructured != tc.wantStructured {
+			t.Fatalf("PromptFor(%q,%q) isStructured=%v want %v", tc.mode, tc.custom, isStructured, tc.wantStructured)
 		}
 		if tc.want != "" && got != tc.want {
 			t.Fatalf("PromptFor(%q,%q) = %q want %q", tc.mode, tc.custom, got, tc.want)
@@ -49,12 +47,12 @@ func TestCanonicalPrompt(t *testing.T) {
 	}
 }
 
-func TestDocumentPreset(t *testing.T) {
+func TestPresetFields(t *testing.T) {
 	for documentType, want := range map[string]string{
 		"br_cin": "cpf", "br_rg": "rg_number", "br_cnh": "register_number",
 		"passport": "passport_number", "national_id": "document_number",
 	} {
-		fields := DocumentPreset(documentType)
+		fields := PresetFields(documentType)
 		found := false
 		for _, field := range fields {
 			if field == want {
@@ -65,32 +63,17 @@ func TestDocumentPreset(t *testing.T) {
 			t.Fatalf("%s preset missing %s: %v", documentType, want, fields)
 		}
 	}
-	// 族级别名与后缀归并到基础预设。
-	for documentType, want := range map[string]string{
-		"br_rg_legacy": "rg_number", "br_rg_legacy_MG": "rg_number",
-		"br_cnh_legacy": "register_number", "br_cnh_legacy_denatran": "register_number",
-	} {
-		found := false
-		for _, f := range DocumentPreset(documentType) {
-			if f == want {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("DocumentPreset(%q) missing %s: %v", documentType, want, DocumentPreset(documentType))
-		}
-	}
 	// 返回副本，调用方修改不影响共享预设。
-	fields := DocumentPreset("br_cin")
+	fields := PresetFields("br_cin")
 	fields[0] = "mutated"
-	if DocumentPreset("br_cin")[0] == "mutated" {
-		t.Fatal("DocumentPreset 必须返回副本")
+	if PresetFields("br_cin")[0] == "mutated" {
+		t.Fatal("PresetFields 必须返回副本")
 	}
 }
 
-func TestKIEPrompt(t *testing.T) {
-	if !strings.Contains(cloudPrompt, "{{fields}}") {
-		t.Fatalf("KIE template missing placeholder: %q", cloudPrompt)
+func TestPrompt(t *testing.T) {
+	if !strings.Contains(genericPrompt, "{{fields}}") {
+		t.Fatalf("字段抽取模板缺少占位符: %q", genericPrompt)
 	}
 	plain := Prompt([]string{"store_name", "amount"})
 	for _, want := range []string{
@@ -130,68 +113,41 @@ func TestKIEPrompt(t *testing.T) {
 
 func TestMultiImagePrompt(t *testing.T) {
 	got := MultiImagePrompt([]string{"name", "cpf"}, 2)
-	for _, want := range []string{"提供 2 张图片", "图片 1 = 正面", "图片 2 = 反面", "示例输出：", "- cpf："} {
+	for _, want := range []string{"以下提供 2 张同一证件的图片", "请综合所有图片提取所需字段", "示例输出：", "- cpf："} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("MultiImagePrompt missing %q: %s", want, got)
 		}
 	}
-	three := MultiImagePrompt([]string{"store_name"}, 3)
-	for _, want := range []string{"提供 3 张图片", "图片 3"} {
-		if !strings.Contains(three, want) {
-			t.Fatalf("3-image prompt missing %q: %s", want, three)
+	for _, unwanted := range []string{"图片 1 = 正面", "优先使用图片 1", "不要覆盖"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("MultiImagePrompt should not assign image roles, found %q: %s", unwanted, got)
 		}
+	}
+	three := MultiImagePrompt([]string{"store_name"}, 3)
+	if !strings.Contains(three, "以下提供 3 张同一证件的图片") {
+		t.Fatalf("3-image prompt missing count: %s", three)
 	}
 	if strings.Contains(three, "图片 4") {
 		t.Fatalf("3-image prompt should not mention image 4: %s", three)
 	}
-	if one := MultiImagePrompt([]string{"store_name"}, 0); !strings.HasPrefix(one, "提供 1 张图片：图片 1 = 正面。") {
+	if one := MultiImagePrompt([]string{"store_name"}, 0); !strings.HasPrefix(one, "以下提供 1 张证件图片。") {
 		t.Fatalf("non-positive imageCount should normalize to 1: %s", one)
 	}
 }
 
-func TestResolveDocumentBaseAndDocumentBase(t *testing.T) {
-	cases := map[string]string{
-		"br_cin":                       "br_cin",
-		"br_cin_2022":                  "br_cin",
-		"br_rg_sp_1983":                "br_rg",
-		"br_rg_2018":                   "br_rg",
-		"br_rg_legacy":                 "br_rg",
-		"br_rg_legacy_MG":              "br_rg",
-		"br_rg_legacy_state":           "br_rg",
-		"br_cnh":                       "br_cnh",
-		"br_cnh_2025":                  "br_cnh",
-		"br_cnh_legacy":                "br_cnh",
-		"br_cnh_legacy_denatran":       "br_cnh",
-		"br_cnh_legacy_denatran_infra": "br_cnh",
-	}
-	for input, want := range cases {
-		base, ok := ResolveDocumentBase(input)
-		if !ok || base != want {
-			t.Fatalf("ResolveDocumentBase(%q) = %q,%v want %q", input, base, ok, want)
+func TestBase(t *testing.T) {
+	for _, documentType := range []string{"passport", "br_cin", "br_rg", "br_cnh", "national_id"} {
+		if got := Base(documentType); got != documentType {
+			t.Fatalf("Base(%q) = %q", documentType, got)
 		}
-		if got := DocumentBase(input); got != want {
-			t.Fatalf("DocumentBase(%q) = %q want %q", input, got, want)
-		}
-	}
-	// 非巴西证件只做大小写与空白归一。
-	for _, documentType := range []string{"passport", "national_id", "cn_resident_id"} {
-		if _, ok := ResolveDocumentBase(documentType); ok {
-			t.Fatalf("%s should not resolve to a Brazilian base type", documentType)
-		}
-		if got := DocumentBase(documentType); got != documentType {
-			t.Fatalf("DocumentBase(%s) = %q", documentType, got)
-		}
-	}
-	if got := DocumentBase(" PASSPORT "); got != "passport" {
-		t.Fatalf("DocumentBase(passport) = %q", got)
 	}
 }
 
 func TestPreviewPrompt(t *testing.T) {
 	fields := PreviewFields()
-	if len(fields) != 7 || fields[0] != "name" || fields[1] != "cpf" || fields[2] != "birth_date" ||
-		fields[3] != "country_matches" || fields[4] != "document_type_matches" ||
-		fields[5] != "actual_country" || fields[6] != "actual_document_type" {
+	if len(fields) != 8 || fields[0] != "name" || fields[1] != "cpf" || fields[2] != "birth_date" ||
+		fields[3] != "valid_until" || fields[4] != "country_matches" || fields[5] != "document_type_matches" ||
+		fields[6] != "actual_country" || fields[7] != "actual_document_type" {
 		t.Fatalf("PreviewFields = %v", fields)
 	}
 	fields[0] = "mutated"
@@ -200,13 +156,14 @@ func TestPreviewPrompt(t *testing.T) {
 	}
 	prompt := PreviewPrompt("br_cin", "BR", 2)
 	for _, want := range []string{
-		`"name", "cpf", "birth_date", "country_matches", "document_type_matches", "actual_country", "actual_document_type"`,
-		"提供 2 张图片：图片 1 = 正面，图片 2 = 反面（顺序可能颠倒）",
+		`"name", "cpf", "birth_date", "valid_until", "country_matches", "document_type_matches", "actual_country", "actual_document_type"`,
+		"以下提供 2 张同一证件的图片（可能为正面、反面或不同角度，顺序不限）",
 		"巴西 CIN（Carteira de Identidade Nacional",
 		`"Registro Geral - CPF / Personal Number"`,
 		"预期签发国家：巴西 (BR)",
 		"不是旧版 RG",
 		`"birth_date"：证件持有人出生日期`,
+		`"valid_until"：证件有效期/到期日`,
 		`"document_type_matches"：证件符合预期证件类型填 "yes"`,
 		`"actual_country"`,
 		`"actual_document_type"`,
@@ -217,7 +174,7 @@ func TestPreviewPrompt(t *testing.T) {
 			t.Fatalf("preview prompt missing %q: %s", want, prompt)
 		}
 	}
-	for _, unwanted := range []string{"{{", "document_number", "passport_number", "expiry_date", "valid_until", "###"} {
+	for _, unwanted := range []string{"{{", "document_number", "passport_number", "###"} {
 		if strings.Contains(prompt, unwanted) {
 			t.Fatalf("preview prompt should not contain %q: %s", unwanted, prompt)
 		}
@@ -230,7 +187,7 @@ func TestPreviewPrompt(t *testing.T) {
 		"巴西 RG（Registro Geral）",
 		"不是新版 CIN",
 		"不是 11 位 CPF",
-		"顺序可能颠倒",
+		"顺序不限",
 		"预期证件：",
 		`"actual_country"`,
 		`"actual_document_type"`,
@@ -244,15 +201,22 @@ func TestPreviewPrompt(t *testing.T) {
 	for _, want := range []string{
 		"美国 (US)",
 		"政府身份证件",
-		"提供 1 张图片：图片 1 = 正面。",
-		"示例输出：",
+		"以下提供 1 张证件图片。",
+		"示例输出（仅展示字段与格式，必须按证件实际内容填写，不要照抄示例值）：",
 		`"birth_date": "<出生日期，无法辨认留空>"`,
-		`"country_matches": "yes"`,
-		`"actual_country": "BR"`,
-		`"actual_document_type": "br_cin"`,
+		`"valid_until": "<有效期/到期日，无或无法辨认留空>"`,
+		`"country_matches": "<yes 或 no>"`,
+		`"document_type_matches": "<yes 或 no>"`,
+		`"actual_country": "<两位国家代码或空>"`,
+		`"actual_document_type": "<证件类型值或空>"`,
 	} {
 		if !strings.Contains(cloud, want) {
 			t.Fatalf("cloud preview prompt missing %q: %s", want, cloud)
+		}
+	}
+	for _, unwanted := range []string{`"country_matches": "yes"`, `"actual_country": "BR"`, `"actual_document_type": "br_cin"`} {
+		if strings.Contains(cloud, unwanted) {
+			t.Fatalf("preview example should not anchor concrete values: %s", cloud)
 		}
 	}
 	if strings.Contains(cloud, "{{") {
@@ -341,7 +305,7 @@ func TestValidateCPF(t *testing.T) {
 	if !ValidateCPF("529.982.247-25") {
 		t.Fatal("valid CPF rejected")
 	}
-	// 1983 SP RG prints the CPF with a slash: the same 11 digits must validate.
+	// 1983 SP RG 以斜杠形式印刷 CPF：同一 11 位数字必须能通过校验。
 	if !ValidateCPF("529982247/25") {
 		t.Fatal("slash-format CPF rejected")
 	}
@@ -375,7 +339,7 @@ func TestVerifyPrompt(t *testing.T) {
 		"巴西 CIN（Carteira de Identidade Nacional",
 		"预期国家：巴西 (BR)",
 		`将 "document_type_matches" 设为 "yes"`,
-		"提供 2 张图片：图片 1 = 正面，图片 2 = 反面（顺序可能颠倒）。",
+		"以下提供 2 张同一证件的图片（可能为正面、反面或不同角度，顺序不限）。",
 		"字段规则：", "- cpf：",
 		"ISO 3166-1 alpha-2",
 	} {

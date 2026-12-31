@@ -72,7 +72,7 @@ func decodeBounds(t *testing.T, raw []byte) (image.Rectangle, image.Image) {
 
 func TestNormalizerStaysUpright(t *testing.T) {
 	raw := testOriImage(t)
-	n := New(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
+	n := NewNormalizer(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
 	out, err := n.Normalize(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestNormalizerStaysUpright(t *testing.T) {
 
 func TestNormalizerRotate90(t *testing.T) {
 	raw := testOriImage(t)
-	n := New(&fixedOriRunner{outputs: [][]float32{oriOutput(90)}})
+	n := NewNormalizer(&fixedOriRunner{outputs: [][]float32{oriOutput(90)}})
 	out, err := n.Normalize(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestNormalizerRotate90(t *testing.T) {
 
 func TestNormalizerRotate180(t *testing.T) {
 	raw := testOriImage(t)
-	n := New(&fixedOriRunner{outputs: [][]float32{oriOutput(180)}})
+	n := NewNormalizer(&fixedOriRunner{outputs: [][]float32{oriOutput(180)}})
 	out, err := n.Normalize(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestNormalizerRotate180(t *testing.T) {
 
 func TestNormalizerLowConfidenceFailsClosed(t *testing.T) {
 	raw := testOriImage(t)
-	n := New(&fixedOriRunner{outputs: [][]float32{uniformOri()}})
+	n := NewNormalizer(&fixedOriRunner{outputs: [][]float32{uniformOri()}})
 	out, err := n.Normalize(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestNormalizerNilRunner(t *testing.T) {
 	raw := testOriImage(t)
 	for name, n := range map[string]*Normalizer{
 		"nil receiver": nil,
-		"nil runner":   New(nil),
+		"nil runner":   NewNormalizer(nil),
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := n.Normalize(raw)
@@ -171,7 +171,7 @@ func TestNormalizerNilRunner(t *testing.T) {
 
 func TestNormalizerDecodeError(t *testing.T) {
 	raw := []byte("not an image")
-	n := New(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
+	n := NewNormalizer(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
 	out, err := n.Normalize(raw)
 	if err == nil {
 		t.Fatal("非法图片应返回解码错误")
@@ -186,7 +186,7 @@ func TestNormalizerPairPrior(t *testing.T) {
 	backRaw := testOriImage(t)
 	// front 判 90°，back 低置信 → 用 front 角度作先验重判 back。
 	runner := &fixedOriRunner{outputs: [][]float32{oriOutput(90), uniformOri(), uniformOri()}}
-	n := New(runner)
+	n := NewNormalizer(runner)
 	front, back := n.NormalizePair(frontRaw, backRaw)
 	if front.Info.Angle != 90 || front.Info.DecidedBy != "doc-ori" {
 		t.Fatalf("front info = %+v", front.Info)
@@ -207,7 +207,7 @@ func TestNormalizerPairReversePrior(t *testing.T) {
 	backRaw := testOriImage(t)
 	// front 低置信、back 判 270° → 反向跨面先验修正 front。
 	runner := &fixedOriRunner{outputs: [][]float32{uniformOri(), oriOutput(270), uniformOri()}}
-	n := New(runner)
+	n := NewNormalizer(runner)
 	front, back := n.NormalizePair(frontRaw, backRaw)
 	if front.Info.Angle != 270 || front.Info.DecidedBy != "doc-prior" {
 		t.Fatalf("front info = %+v", front.Info)
@@ -224,7 +224,7 @@ func TestNormalizerPairBothUncertain(t *testing.T) {
 	frontRaw := testOriImage(t)
 	backRaw := testOriImage(t)
 	runner := &fixedOriRunner{outputs: [][]float32{uniformOri(), uniformOri()}}
-	n := New(runner)
+	n := NewNormalizer(runner)
 	front, back := n.NormalizePair(frontRaw, backRaw)
 	if front.Info.Rotated || !front.Info.Uncertain || back.Info.Rotated || !back.Info.Uncertain {
 		t.Fatalf("两面低置信应不旋转：front=%+v back=%+v", front.Info, back.Info)
@@ -239,7 +239,7 @@ func TestNormalizerPairBothUncertain(t *testing.T) {
 
 func TestNormalizerPairEmptyBack(t *testing.T) {
 	frontRaw := testOriImage(t)
-	n := New(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
+	n := NewNormalizer(&fixedOriRunner{outputs: [][]float32{oriOutput(0)}})
 	front, back := n.NormalizePair(frontRaw, nil)
 	if !bytes.Equal(front.Bytes, frontRaw) {
 		t.Fatal("front 应保持原图")

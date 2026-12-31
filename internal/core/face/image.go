@@ -1,14 +1,13 @@
 package face
 
 import (
-	"bytes"
 	"image"
 	"image/draw"
-	_ "image/jpeg"
-	_ "image/png"
 	"math"
 
 	xdraw "golang.org/x/image/draw"
+
+	"veriface/internal/core/imageutil"
 )
 
 // referenceLandmarks 是 ArcFace 112×112 标准 5 点。
@@ -20,11 +19,11 @@ var referenceLandmarks = [5][2]float64{
 	{70.7299, 92.2041},
 }
 
-// decodeImage 解码 JPEG/PNG 并统一为 RGBA。
+// decodeImage 安全解码图片并统一为 RGBA。
 func decodeImage(data []byte) (*image.RGBA, error) {
-	img, _, err := image.Decode(bytes.NewReader(data))
+	img, _, err := imageutil.Decode(data)
 	if err != nil {
-		return nil, newError(CodeLowQuality, "图片解码失败（仅支持 JPEG/PNG）")
+		return nil, newError(CodeLowQuality, "图片解码失败（仅支持 JPEG/PNG/WebP，且尺寸不超限）")
 	}
 	b := img.Bounds()
 	out := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
@@ -36,8 +35,8 @@ func decodeImage(data []byte) (*image.RGBA, error) {
 func letterbox(img *image.RGBA, size int) *image.RGBA {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	scale := math.Min(float64(size)/float64(w), float64(size)/float64(h))
-	paddedW := maxInt(1, int(math.Round(float64(w)*scale)))
-	paddedH := maxInt(1, int(math.Round(float64(h)*scale)))
+	paddedW := max(1, int(math.Round(float64(w)*scale)))
+	paddedH := max(1, int(math.Round(float64(h)*scale)))
 	canvas := image.NewRGBA(image.Rect(0, 0, size, size))
 	xdraw.BiLinear.Scale(canvas, image.Rect(0, 0, paddedW, paddedH), img, img.Bounds(), draw.Src, nil)
 	return canvas
@@ -153,13 +152,6 @@ func sampleBilinear(img *image.RGBA, x, y float64) (byte, byte, byte) {
 	g := lerp(lerp(float64(p00.G), float64(p10.G), fx), lerp(float64(p01.G), float64(p11.G), fx), fy)
 	bl := lerp(lerp(float64(p00.B), float64(p10.B), fx), lerp(float64(p01.B), float64(p11.B), fx), fy)
 	return byte(r), byte(g), byte(bl)
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func largestFace(boxes []FaceBox) *FaceBox {

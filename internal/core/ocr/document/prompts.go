@@ -1,6 +1,5 @@
-// Package kie 基于大模型抽取证件关键字段：提示词模板、证件类型别名、字段预设
-// 与字段解析校验。
-package kie
+// Package document 基于大模型抽取证件关键字段：提示词模板、字段预设与字段解析校验。
+package document
 
 import (
 	"embed"
@@ -9,14 +8,14 @@ import (
 	"strings"
 )
 
-// promptFiles 保存通用 KIE 模板；{{fields}} 会替换为带引号的字段列表。
+// promptFiles 保存通用字段抽取模板；{{fields}} 会替换为带引号的字段列表。
 //
-//go:embed prompts/cloud/*.txt
+//go:embed prompts/*.txt
 var promptFiles embed.FS
 
-const cloudPromptFile = "prompts/cloud/generic_kie.txt"
+const genericPromptFile = "prompts/generic.txt"
 
-var cloudPrompt = mustReadPrompt(cloudPromptFile)
+var genericPrompt = mustReadPrompt(genericPromptFile)
 
 func mustReadPrompt(path string) string {
 	raw, err := promptFiles.ReadFile(path)
@@ -35,10 +34,11 @@ var taskPrompts = map[string]string{
 	"chart":   "将图片中的图表转换为表格。",
 }
 
-// PromptFor 将 UI/API 模式映射到提示词；第二个返回值表示是否为结构化 KIE 抽取。
-// 预置证件类型使用字段预设走通用 KIE 模板，其余按任务指令。
+// PromptFor 将 UI/API 模式映射到提示词；第二个返回值表示是否为结构化字段抽取。
+// 预置证件类型使用字段预设走通用字段抽取模板，其余按任务指令。
 func PromptFor(mode, custom string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	switch mode {
 	case "", "text":
 		return taskPrompts["text"], false
 	case "custom":
@@ -47,8 +47,7 @@ func PromptFor(mode, custom string) (string, bool) {
 		}
 		return taskPrompts["text"], false
 	}
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	if fields, ok := PresetFields[mode]; ok {
+	if fields, ok := brazilianPresets[mode]; ok {
 		return Prompt(fields), true
 	}
 	if prompt, ok := taskPrompts[mode]; ok {
@@ -149,7 +148,7 @@ func Prompt(fields []string) string {
 	for i, field := range fields {
 		quoted[i] = `"` + field + `"`
 	}
-	base := strings.ReplaceAll(cloudPrompt, "{{fields}}", strings.Join(quoted, ", "))
+	base := strings.ReplaceAll(genericPrompt, "{{fields}}", strings.Join(quoted, ", "))
 	base += "\n\n示例输出：" + outputExample(fields)
 	rules := promptFieldRules(fields)
 	if len(rules) == 0 {
@@ -158,7 +157,7 @@ func Prompt(fields []string) string {
 	return base + "\n\n字段规则：\n" + strings.Join(rules, "\n")
 }
 
-// MultiImagePrompt 在多图请求前补充图片角色说明，后接通用 KIE 指令。
+// MultiImagePrompt 在多图请求前补充图片数量说明，后接通用字段抽取指令。
 func MultiImagePrompt(fields []string, imageCount int) string {
 	if imageCount <= 0 {
 		imageCount = 1
@@ -166,26 +165,12 @@ func MultiImagePrompt(fields []string, imageCount int) string {
 	return multiImageRoles(imageCount) + "\n\n" + Prompt(fields)
 }
 
-// multiImageRoles 生成多图角色说明：2 张固定为正面/背面，多张按顺序编号。
+// multiImageRoles 生成多图说明：多张图片属于同一份证件，由模型从所有图片中综合提取字段。
 func multiImageRoles(imageCount int) string {
-	if imageCount == 1 {
-		return "提供 1 张图片：图片 1 = 正面。"
+	if imageCount <= 1 {
+		return "以下提供 1 张证件图片。"
 	}
-	if imageCount == 2 {
-		return "提供 2 张图片：图片 1 = 正面，图片 2 = 反面。优先使用图片 1；仅当图片 1 中字段缺失或无法辨认时使用图片 2；不要覆盖图片 1 中已识别到的值。"
-	}
-	labels := make([]string, 0, imageCount)
-	for i := 1; i <= imageCount; i++ {
-		if i == 1 {
-			labels = append(labels, "图片 1 = 正面")
-		} else if i == 2 {
-			labels = append(labels, "图片 2 = 反面")
-		} else {
-			labels = append(labels, fmt.Sprintf("图片 %d", i))
-		}
-	}
-	return fmt.Sprintf("提供 %d 张图片：%s。优先使用图片 1；仅当后续图片中字段缺失或无法辨认时使用后续图片；不要覆盖图片 1 中已识别到的值。",
-		imageCount, strings.Join(labels, "，"))
+	return fmt.Sprintf("以下提供 %d 张同一证件的图片（可能为正面、反面或不同角度，顺序不限）。请综合所有图片提取所需字段；同一字段在多张图中出现时，以最清晰可读的一处为准。", imageCount)
 }
 
 // SplitFields 拆分逗号/分号分隔的字段列表。

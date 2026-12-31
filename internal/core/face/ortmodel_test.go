@@ -12,7 +12,7 @@ func TestFaceRejectsUnverifiedModelBeforeLoading(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, yunetModel.file), []byte("unexpected model"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := New(DefaultConfig(dir))
+	_, err := NewEngine(DefaultConfig(dir))
 	if err == nil || !strings.Contains(err.Error(), "SHA-256") {
 		t.Fatalf("New = %v, want a digest error", err)
 	}
@@ -23,7 +23,7 @@ func TestFaceONNXModels(t *testing.T) {
 	if dir == "" {
 		t.Skip("set VERIFACE_TEST_FACE_MODELS to the directory with the three model files")
 	}
-	engine, err := New(DefaultConfig(dir))
+	engine, err := NewEngine(DefaultConfig(dir))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -63,7 +63,7 @@ func TestIdentityProfileStatus(t *testing.T) {
 }
 
 func TestIdentityProfileRequiresDocumentPortrait(t *testing.T) {
-	for _, docType := range []string{"cn_resident_id", "br_cin", "br_rg", "br_cnh", "passport", "national_id"} {
+	for _, docType := range []string{"br_cin", "br_rg", "br_cnh", "passport", "national_id"} {
 		value := docType
 		if !(&IdentityProfile{DocumentType: &value}).RequiresDocumentPortrait() {
 			t.Fatalf("%s 应做人证比对", docType)

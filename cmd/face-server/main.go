@@ -1,5 +1,5 @@
-// Package main exposes the local face pipeline (YuNet + SFace + MiniFASNetV2)
-// over HTTP: 1:1 verification and multi-frame silent liveness.
+// Package main 通过 HTTP 暴露本地人脸流水线（YuNet + SFace + MiniFASNetV2）：
+// 1:1 核验与多帧静默活体。
 package main
 
 import (
@@ -23,8 +23,7 @@ import (
 	"veriface/internal/core/llm"
 	"veriface/internal/core/llm/openai"
 	"veriface/internal/core/ocr/direction"
-	"veriface/internal/core/ocr/kie"
-	ocrengine "veriface/internal/core/ocr/onnx"
+	"veriface/internal/core/ocr/document"
 )
 
 const maxImageBytes = 12 << 20
@@ -52,17 +51,17 @@ func main() {
 
 	cfg := face.DefaultConfig(*modelDir)
 	cfg.SkipModelCheck = *skipVerify
-	engine, err := face.New(cfg)
+	engine, err := face.NewEngine(cfg)
 	if err != nil {
 		log.Fatalf("load face engine: %v", err)
 	}
 	defer engine.Close()
 
 	var orient *direction.Normalizer
-	if runner, oerr := ocrengine.OpenDocOri(*ocrModels); oerr != nil {
+	if runner, oerr := direction.OpenDocOri(*ocrModels); oerr != nil {
 		log.Printf("ocr orientation model unavailable (%s): %v; orientation normalization disabled", *ocrModels, oerr)
 	} else {
-		orient = direction.New(runner)
+		orient = direction.NewNormalizer(runner)
 		defer runner.Close()
 	}
 
@@ -129,8 +128,7 @@ func main() {
 
 	log.Printf("face service listening on %s (models %s, match threshold %.2f)", *listen, *modelDir, *matchThreshold)
 	if host, port, err := net.SplitHostPort(*listen); err == nil && host == "127.0.0.1" {
-		// Also serve IPv6 loopback so http://localhost:8092 works when the client
-		// resolves localhost to ::1 first.
+		// 同时监听 IPv6 回环，使客户端将 localhost 解析为 ::1 时 http://localhost:8092 仍可用。
 		if ln6, err := net.Listen("tcp6", "[::1]:"+port); err == nil {
 			go func() {
 				if err := srv.Serve(ln6); err != nil && err != http.ErrServerClosed {
@@ -399,7 +397,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = enc.Encode(payload)
 }
 
-// ---------------------------------------------------------------- OCR proxy
+// ---------------------------------------------------------------- OCR 代理
 
 var ocrPresets = map[string][]string{
 	"br_rg":  {"name", "rg_number", "cpf", "birth_date", "naturalidade", "filiation", "issue_date"},
@@ -457,7 +455,7 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "text"
 	}
-	prompt, isKIE := kie.PromptFor(mode, r.FormValue("fields"))
+	prompt, isStructured := document.PromptFor(mode, r.FormValue("fields"))
 
 	raw, err := readUpload(images[0])
 	if err != nil {
@@ -483,20 +481,20 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 		Truncated: result.Truncated(),
 		Rotation:  rotation,
 	}
-	if isKIE {
-		if fields := kie.ParseJSONObject(out.Text); fields != nil {
+	if isStructured {
+		if fields := document.ParseJSONObject(out.Text); fields != nil {
 			cpf, _ := fields["cpf"].(string)
 			// 旋转 CNH 上 4d CPF 与 5 Nº REGISTRO 常被对调；把 CPF 形状的
 			// register_number 收回到 cpf，避免“图上有 CPF、结果却缺 CPF”。
 			if mode == "br_cnh" {
 				if reg, ok := fields["register_number"].(string); ok {
-					cpf, reg = kie.RecoverCNHCPF(cpf, reg)
+					cpf, reg = document.RecoverCNHCPF(cpf, reg)
 					fields["register_number"] = reg
 				}
 			}
-			cpf = kie.NormalizeCPF(cpf)
+			cpf = document.NormalizeCPF(cpf)
 			if cpf != "" && cpf != "###" {
-				valid := kie.ValidateCPF(cpf)
+				valid := document.ValidateCPF(cpf)
 				out.CPFValid = &valid
 				if !valid {
 					cpf = "###"
@@ -504,7 +502,7 @@ func (s *server) handleOCR(w http.ResponseWriter, r *http.Request) {
 			}
 			fields["cpf"] = cpf
 			if mode == "br_rg" {
-				if raw, ok := fields["rg_number"].(string); ok && !kie.ValidateRG(raw) {
+				if raw, ok := fields["rg_number"].(string); ok && !document.ValidateRG(raw) {
 					fields["rg_number"] = "###"
 				}
 			}
@@ -569,7 +567,7 @@ func (s *server) handleAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// ----------------------------------------------------------- face compare
+// ----------------------------------------------------------- 人脸比对
 
 type compareResponse struct {
 	Similarity float64       `json:"similarity"`
@@ -579,8 +577,7 @@ type compareResponse struct {
 	BFace      *face.BoxJSON `json:"b_face,omitempty"`
 }
 
-// handleCompare computes the SFace cosine similarity of two uploaded faces.
-// Used by the guided capture flow to keep all action frames on the same face.
+// handleCompare 计算两张上传人脸的 SFace 余弦相似度，供引导采集流程保持所有动作帧为同一人脸。
 func (s *server) handleCompare(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "仅支持 POST")
