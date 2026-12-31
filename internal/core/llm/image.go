@@ -3,12 +3,9 @@ package llm
 import (
 	"bytes"
 	"image"
-	"image/color"
 	"image/jpeg"
 	"log/slog"
 	"math"
-
-	xdraw "golang.org/x/image/draw"
 
 	"veriface/internal/core/imageutil"
 )
@@ -49,8 +46,8 @@ func PrepareImage(raw []byte, maxSide int) []byte {
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	// 透明区域铺白底，避免 JPEG 编码成黑色。
-	xdraw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, xdraw.Src)
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, b, xdraw.Over, nil)
+	srcRGBA := imageutil.ToRGBAOnWhite(src)
+	imageutil.ScaleCatmullRomRGBA(dst, dst.Bounds(), srcRGBA, srcRGBA.Bounds())
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 100}); err != nil {
 		slog.Warn("图片预处理编码失败，使用原图", "err", err)

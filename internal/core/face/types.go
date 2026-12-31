@@ -81,6 +81,15 @@ type LivenessVote struct {
 	AttackFrames int            `json:"attack_frames"`
 }
 
+// CaptureAnalysis 是一次多帧采集分析的结果：几何指标、活体投票与自拍帧嵌入。
+type CaptureAnalysis struct {
+	Metrics    []FrameMetric
+	MetricsErr error
+	Liveness   LivenessVote
+	LivenessOK bool
+	Embedding  []float32
+}
+
 // aggregateLiveness 按参考策略聚合：任一攻击帧即判为攻击，否则由活体帧占比区分真人与模糊。
 func aggregateLiveness(live, attack int, minScore, liveRatioThreshold float64) (LivenessVote, bool) {
 	judged := live + attack

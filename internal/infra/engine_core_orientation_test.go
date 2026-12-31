@@ -142,6 +142,10 @@ func (s *orientationFaceStub) attempt(data []byte, degrees int) ([]float32, []by
 
 func (s *orientationFaceStub) Analyze([][]byte) ([]face.FrameMetric, error) { return nil, nil }
 
+func (s *orientationFaceStub) AnalyzeCapture([][]byte, float64, float64, int) face.CaptureAnalysis {
+	return face.CaptureAnalysis{}
+}
+
 func (s *orientationFaceStub) CheckLiveness([][]byte, float64, float64) (face.LivenessVote, error) {
 	return face.LivenessVote{}, nil
 }

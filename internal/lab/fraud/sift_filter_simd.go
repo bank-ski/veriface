@@ -8,18 +8,18 @@ func simdWidth() int {
 	return simd.BroadcastFloat32s(0).Len()
 }
 
-func blurRows(dst, src []float32, w, h int, k []float32) {
+func blurRows(dst, src []float32, w, h int, k []float32, repeat bool) {
 	vl := simdWidth()
 	r := (len(k) - 1) / 2
 	pad := make([]float32, w+2*r)
 	for y := 0; y < h; y++ {
 		row := src[y*w : y*w+w]
 		for i := 0; i < r; i++ {
-			pad[i] = row[mirrorIndex(i-r, w, false)]
+			pad[i] = row[mirrorIndex(i-r, w, repeat)]
 		}
 		copy(pad[r:r+w], row)
 		for i := 0; i < r; i++ {
-			pad[r+w+i] = row[mirrorIndex(w+i, w, false)]
+			pad[r+w+i] = row[mirrorIndex(w+i, w, repeat)]
 		}
 		out := dst[y*w : y*w+w]
 		x := 0
@@ -41,7 +41,7 @@ func blurRows(dst, src []float32, w, h int, k []float32) {
 	}
 }
 
-func blurCols(dst, src []float32, w, h int, k []float32) {
+func blurCols(dst, src []float32, w, h int, k []float32, repeat bool) {
 	vl := simdWidth()
 	r := (len(k) - 1) / 2
 	rows := make([]int, len(k))
@@ -51,7 +51,7 @@ func blurCols(dst, src []float32, w, h int, k []float32) {
 			out[i] = 0
 		}
 		for j := range k {
-			rows[j] = mirrorIndex(y+j-r, h, false) * w
+			rows[j] = mirrorIndex(y+j-r, h, repeat) * w
 		}
 		for j, c := range k {
 			srow := src[rows[j] : rows[j]+w]
@@ -80,6 +80,19 @@ func subSlices(dst, a, b []float32) {
 	}
 	for ; i < len(dst); i++ {
 		dst[i] = a[i] - b[i]
+	}
+}
+
+func multiplySlices(dst, a, b []float32) {
+	vl := simdWidth()
+	i := 0
+	for ; i+vl <= len(dst); i += vl {
+		av := simd.LoadFloat32s(a[i : i+vl])
+		bv := simd.LoadFloat32s(b[i : i+vl])
+		av.Mul(bv).Store(dst[i : i+vl])
+	}
+	for ; i < len(dst); i++ {
+		dst[i] = a[i] * b[i]
 	}
 }
 

@@ -14,6 +14,7 @@ var errFaceDecode = errors.New("图片解码失败")
 type stubFaceEngine struct {
 	embedding []float32
 	portrait  []byte
+	capture   face.CaptureAnalysis
 	err       error
 	calls     int
 }
@@ -41,6 +42,10 @@ func (s *stubFaceEngine) ExtractDocumentPortraitWithRotation(data []byte, _ int)
 }
 
 func (s *stubFaceEngine) Analyze([][]byte) ([]face.FrameMetric, error) { return nil, nil }
+
+func (s *stubFaceEngine) AnalyzeCapture([][]byte, float64, float64, int) face.CaptureAnalysis {
+	return s.capture
+}
 
 func (s *stubFaceEngine) CheckLiveness([][]byte, float64, float64) (face.LivenessVote, error) {
 	return face.LivenessVote{}, nil

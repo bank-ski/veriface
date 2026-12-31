@@ -143,8 +143,8 @@ func gaussianBlur(src []float32, w, h int, sigma float64) []float32 {
 	}
 	tmp := make([]float32, len(src))
 	out := make([]float32, len(src))
-	blurRows(tmp, src, w, h, k)
-	blurCols(out, tmp, w, h, k)
+	blurRows(tmp, src, w, h, k, false)
+	blurCols(out, tmp, w, h, k, false)
 	return out
 }
 

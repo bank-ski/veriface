@@ -162,25 +162,30 @@ func (e *Engine) extractLargest(img *image.RGBA) ([]float32, *FaceBox, []FaceBox
 		return nil, nil, nil, err
 	}
 	box := largestFace(boxes)
+	feat, err := e.embeddingForBox(img, box)
+	return feat, box, boxes, err
+}
+
+func (e *Engine) embeddingForBox(img *image.RGBA, box *FaceBox) ([]float32, error) {
 	if box == nil {
-		return nil, nil, boxes, newError(CodeNoFace, "未检测到人脸")
+		return nil, newError(CodeNoFace, "未检测到人脸")
 	}
 	if !box.HasLandmarks {
-		return nil, nil, boxes, newError(CodeNoFace, "关键点缺失，无法对齐")
+		return nil, newError(CodeNoFace, "关键点缺失，无法对齐")
 	}
 	if box.Area() <= 0 {
-		return nil, nil, boxes, newError(CodeNoFace, "人像区域无效")
+		return nil, newError(CodeNoFace, "人像区域无效")
 	}
 	aligned := alignCrop(img, box.Landmarks)
 	out, err := e.rec.run(toCHW(aligned, false))
 	if err != nil {
-		return nil, nil, boxes, err
+		return nil, err
 	}
 	feat := out[0].Float32
 	if !l2Normalize(feat) {
-		return nil, nil, boxes, fmt.Errorf("SFace 输出无效的人脸特征")
+		return nil, fmt.Errorf("SFace 输出无效的人脸特征")
 	}
-	return feat, box, boxes, nil
+	return feat, nil
 }
 
 // ExtractLargest 从多帧中选择最大人脸并返回其嵌入。
@@ -270,6 +275,107 @@ func (e *Engine) CheckLiveness(frames [][]byte, threshold, liveRatioThreshold fl
 	vote.LiveFrames = live
 	vote.AttackFrames = attack
 	return vote, nil
+}
+
+// AnalyzeCapture 单次解码并逐帧完成检测、动作指标、活体投票与自拍帧嵌入提取，
+// 避免多帧采集链路重复解码和重复检测；selfieFrames 限定只从最前面的该数量帧中选择自拍帧。
+func (e *Engine) AnalyzeCapture(frames [][]byte, threshold, liveRatioThreshold float64, selfieFrames int) CaptureAnalysis {
+	out := CaptureAnalysis{Metrics: make([]FrameMetric, 0, len(frames))}
+	live, attack, faces := 0, 0, 0
+	minScore := 1.0
+	scores := make([]float64, 0, len(frames))
+	livenessFailed := false
+
+	var bestImg *image.RGBA
+	var bestBox FaceBox
+	bestIndex := -1
+	bestArea := -1.0
+
+	for i, frame := range frames {
+		img, err := decodeImage(frame)
+		if err != nil {
+			out.MetricsErr = err
+			out.Metrics = nil
+			return out
+		}
+		boxes, err := e.detect(img, e.cfg.AnalysisThreshold)
+		if err != nil {
+			out.MetricsErr = err
+			out.Metrics = nil
+			return out
+		}
+		box := largestFace(boxes)
+		metric := FrameMetric{}
+		if box != nil {
+			metric = metricsOf(*box)
+		}
+		out.Metrics = append(out.Metrics, metric)
+
+		if !livenessFailed {
+			if box == nil {
+				scores = append(scores, 0)
+				minScore = 0
+				attack++
+			} else {
+				faces++
+				crop, cropErr := cropWithMargin(img, *box, e.cfg.LivenessCropScale, fasInputSize)
+				if cropErr != nil {
+					livenessFailed = true
+				} else {
+					raw, runErr := e.fas.run(toCHW(crop, true))
+					if runErr != nil {
+						livenessFailed = true
+					} else {
+						probs := softmax(raw[0].Float32)
+						score := probs[liveIndex]
+						if math.IsNaN(score) || math.IsInf(score, 0) {
+							score = 0
+							scores = append(scores, score)
+							minScore = 0
+							attack++
+						} else {
+							scores = append(scores, score)
+							minScore = math.Min(minScore, score)
+							if score >= threshold || argmax(probs) == liveIndex {
+								live++
+							} else {
+								attack++
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if i < selfieFrames && metric.FaceFound && metric.Area > bestArea {
+			bestArea = metric.Area
+			bestIndex = i
+			bestBox = *box
+			bestImg = cloneRGBA(img)
+		}
+	}
+
+	if !livenessFailed && faces > 0 {
+		if vote, ok := aggregateLiveness(live, attack, minScore, liveRatioThreshold); ok {
+			vote.FrameScores = scores
+			vote.LiveFrames = live
+			vote.AttackFrames = attack
+			out.Liveness = vote
+			out.LivenessOK = true
+		}
+	}
+	if bestIndex >= 0 && bestImg != nil {
+		if feat, err := e.embeddingForBox(bestImg, &bestBox); err == nil {
+			out.Embedding = feat
+		}
+	}
+	return out
+}
+
+func cloneRGBA(src *image.RGBA) *image.RGBA {
+	dst := image.NewRGBA(src.Bounds())
+	copy(dst.Pix, src.Pix)
+	return dst
 }
 
 // Compare 返回两个 L2 归一化嵌入的余弦相似度。

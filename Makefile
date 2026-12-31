@@ -2,7 +2,8 @@ SHELL := /bin/bash
 
 GO ?= go
 CGO_ENABLED ?= 0
-export CGO_ENABLED
+GOEXPERIMENT ?= simd
+export CGO_ENABLED GOEXPERIMENT
 
 .PHONY: help fmt vet build build-simd test test-simd lint check
 

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 
 	// 解码格式随本包注册；格式集合须与 TestDecodeNRGBAFormats 保持一致。
@@ -14,6 +15,19 @@ import (
 
 	xdraw "golang.org/x/image/draw"
 )
+
+// ToRGBAOnWhite 将图像绘制到白底 RGBA 画布上，透明区域变为白色。
+func ToRGBAOnWhite(src image.Image) *image.RGBA {
+	b := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	if opaque, ok := src.(interface{ Opaque() bool }); ok && opaque.Opaque() {
+		draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
+		return dst
+	}
+	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Over)
+	return dst
+}
 
 // ToNRGBA 将图像统一转换为 NRGBA。
 func ToNRGBA(src image.Image) *image.NRGBA {

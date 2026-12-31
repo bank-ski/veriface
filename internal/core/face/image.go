@@ -5,8 +5,6 @@ import (
 	"image/draw"
 	"math"
 
-	xdraw "golang.org/x/image/draw"
-
 	"veriface/internal/core/imageutil"
 )
 
@@ -38,7 +36,7 @@ func letterbox(img *image.RGBA, size int) *image.RGBA {
 	paddedW := max(1, int(math.Round(float64(w)*scale)))
 	paddedH := max(1, int(math.Round(float64(h)*scale)))
 	canvas := image.NewRGBA(image.Rect(0, 0, size, size))
-	xdraw.BiLinear.Scale(canvas, image.Rect(0, 0, paddedW, paddedH), img, img.Bounds(), draw.Src, nil)
+	imageutil.ScaleRGBA(canvas, image.Rect(0, 0, paddedW, paddedH), img, img.Bounds())
 	return canvas
 }
 
@@ -82,7 +80,7 @@ func cropWithMargin(img *image.RGBA, b FaceBox, cropScale float64, inputSize int
 		return nil, newError(CodeLivenessFailed, "裁剪入参为空")
 	}
 	out := image.NewRGBA(image.Rect(0, 0, inputSize, inputSize))
-	xdraw.BiLinear.Scale(out, out.Bounds(), img, image.Rect(x1, y1, x2, y2), draw.Src, nil)
+	imageutil.ScaleRGBA(out, out.Bounds(), img, image.Rect(x1, y1, x2, y2))
 	return out, nil
 }
 
@@ -145,13 +143,19 @@ func sampleBilinear(img *image.RGBA, x, y float64) (byte, byte, byte) {
 		return 0, 0, 0
 	}
 	fx, fy := x-float64(x0), y-float64(y0)
-	p00, p10 := img.RGBAAt(x0, y0), img.RGBAAt(x0+1, y0)
-	p01, p11 := img.RGBAAt(x0, y0+1), img.RGBAAt(x0+1, y0+1)
-	lerp := func(a, b, t float64) float64 { return a + (b-a)*t }
-	r := lerp(lerp(float64(p00.R), float64(p10.R), fx), lerp(float64(p01.R), float64(p11.R), fx), fy)
-	g := lerp(lerp(float64(p00.G), float64(p10.G), fx), lerp(float64(p01.G), float64(p11.G), fx), fy)
-	bl := lerp(lerp(float64(p00.B), float64(p10.B), fx), lerp(float64(p01.B), float64(p11.B), fx), fy)
-	return byte(r), byte(g), byte(bl)
+	pix, stride := img.Pix, img.Stride
+	o00 := (y0-img.Rect.Min.Y)*stride + (x0-img.Rect.Min.X)*4
+	o10 := o00 + 4
+	o01 := o00 + stride
+	o11 := o01 + 4
+	mix := func(c00, c10, c01, c11 byte) byte {
+		top := float64(c00) + (float64(c10)-float64(c00))*fx
+		bottom := float64(c01) + (float64(c11)-float64(c01))*fx
+		return byte(top + (bottom-top)*fy)
+	}
+	return mix(pix[o00], pix[o10], pix[o01], pix[o11]),
+		mix(pix[o00+1], pix[o10+1], pix[o01+1], pix[o11+1]),
+		mix(pix[o00+2], pix[o10+2], pix[o01+2], pix[o11+2])
 }
 
 func largestFace(boxes []FaceBox) *FaceBox {

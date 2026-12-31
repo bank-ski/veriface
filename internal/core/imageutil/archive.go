@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"image"
-	"image/color"
 	"image/draw"
 	"image/jpeg"
 	"math"
-
-	xdraw "golang.org/x/image/draw"
 )
 
 // 归档规格：预识别、核验与建档识别使用的证件图是重新编码的 JPEG（质量 ArchiveJPEGQuality）；
@@ -37,15 +34,15 @@ func ArchiveJPEG(data []byte) ([]byte, error) {
 		scale := float64(ArchiveMaxSide) / float64(max(w, h))
 		smallW := max(1, int(math.Round(float64(w)*scale)))
 		smallH := max(1, int(math.Round(float64(h)*scale)))
+		srcRGBA := ToRGBAOnWhite(src)
 		small := image.NewRGBA(image.Rect(0, 0, smallW, smallH))
-		draw.Draw(small, small.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-		xdraw.CatmullRom.Scale(small, small.Bounds(), src, src.Bounds(), draw.Over, nil)
+		ScaleCatmullRomRGBA(small, small.Bounds(), srcRGBA, srcRGBA.Bounds())
 		return encodeJPEG(applyOrientation(small, orientation))
 	}
 	// JPEG 没有透明通道，直接编码；其他格式先铺白底，避免透明区域编码成黑色。
 	upright := image.Image(src)
 	if format != "jpeg" {
-		upright = onWhite(src)
+		upright = ToRGBAOnWhite(src)
 	}
 	if orientation >= 2 && orientation <= 8 {
 		upright = applyOrientation(toRGBA(upright), orientation)
@@ -68,14 +65,6 @@ func toRGBA(src image.Image) *image.RGBA {
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, src.Bounds().Dx(), src.Bounds().Dy()))
 	draw.Draw(dst, dst.Bounds(), src, src.Bounds().Min, draw.Src)
-	return dst
-}
-
-// onWhite 在白色背景上绘制图片，透明区域变成白色。
-func onWhite(src image.Image) image.Image {
-	dst := image.NewRGBA(image.Rect(0, 0, src.Bounds().Dx(), src.Bounds().Dy()))
-	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-	draw.Draw(dst, dst.Bounds(), src, src.Bounds().Min, draw.Over)
 	return dst
 }
 

@@ -48,52 +48,22 @@ func sameSourceGaussian(a []float32, w, h int, sigma float64, r int, repeat bool
 	for i := range k {
 		k[i] /= float32(sum)
 	}
-	xx, yy := make([]int, w*len(k)), make([]int, h*len(k))
-	for x := 0; x < w; x++ {
-		for j := range k {
-			xx[x*len(k)+j] = mirrorIndex(x+j-r, w, repeat)
-		}
-	}
-	for y := 0; y < h; y++ {
-		for j := range k {
-			yy[y*len(k)+j] = mirrorIndex(y+j-r, h, repeat) * w
-		}
-	}
-	tmp, out := make([]float32, len(a)), make([]float32, len(a))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			var v float32
-			for j, c := range k {
-				v += a[y*w+xx[x*len(k)+j]] * c
-			}
-			tmp[y*w+x] = v
-		}
-	}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			var v float32
-			for j, c := range k {
-				v += tmp[yy[y*len(k)+j]+x] * c
-			}
-			out[y*w+x] = v
-		}
-	}
+	tmp := make([]float32, len(a))
+	out := make([]float32, len(a))
+	blurRows(tmp, a, w, h, k, repeat)
+	blurCols(out, tmp, w, h, k, repeat)
 	return out
 }
 
 func sameSourceProduct(a, b []float32) []float32 {
 	c := make([]float32, len(a))
-	for i := range a {
-		c[i] = a[i] * b[i]
-	}
+	multiplySlices(c, a, b)
 	return c
 }
 
 func sameSourceSubtract(a, b []float32) []float32 {
 	c := make([]float32, len(a))
-	for i := range a {
-		c[i] = a[i] - b[i]
-	}
+	subSlices(c, a, b)
 	return c
 }
 

@@ -24,6 +24,7 @@ type FaceEngine interface {
 	// 做同样的人像检测、质量评估与裁剪，不重新编码原图。
 	ExtractDocumentPortraitWithRotation(data []byte, clockwiseDegrees int) ([]float32, []byte, []face.FaceBox, error)
 	Analyze(frames [][]byte) ([]face.FrameMetric, error)
+	AnalyzeCapture(frames [][]byte, livenessThreshold, liveRatioThreshold float64, selfieFrames int) face.CaptureAnalysis
 	CheckLiveness(frames [][]byte, threshold, liveRatioThreshold float64) (face.LivenessVote, error)
 }
 
@@ -408,12 +409,12 @@ func (e *CoreEngine) AnalyzeLiveCapture(_ context.Context, frames [][]byte,
 		ratio = 0.5
 	}
 
-	frameMetrics, metricsErr := e.Face.Analyze(frames)
+	frameAnalysis := e.Face.AnalyzeCapture(frames, threshold, ratio, framesPerAction)
 	actionPassed := false
 	actionReason := "metrics"
-	if metricsErr == nil {
-		metrics := make([]domain.LivenessMetric, len(frameMetrics))
-		for i, metric := range frameMetrics {
+	if frameAnalysis.MetricsErr == nil {
+		metrics := make([]domain.LivenessMetric, len(frameAnalysis.Metrics))
+		for i, metric := range frameAnalysis.Metrics {
 			metrics[i] = domain.LivenessMetric{
 				FaceFound: metric.FaceFound, YawRatio: metric.YawRatio,
 				MouthRatio: metric.MouthRatio, Area: metric.Area,
@@ -425,34 +426,16 @@ func (e *CoreEngine) AnalyzeLiveCapture(_ context.Context, frames [][]byte,
 	score := 0.0
 	livenessOK := false
 	livenessStatus := face.LivenessStatus("")
-	if vote, err := e.Face.CheckLiveness(frames, threshold, ratio); err == nil {
-		score = vote.MinScore
-		livenessStatus = vote.Status
-		livenessOK = vote.Status == face.LivenessReal
+	if frameAnalysis.LivenessOK {
+		score = frameAnalysis.Liveness.MinScore
+		livenessStatus = frameAnalysis.Liveness.Status
+		livenessOK = livenessStatus == face.LivenessReal
 	}
 
-	selfieIndex := -1
-	bestArea := -1.0
-	limit := framesPerAction
-	if limit > len(frameMetrics) {
-		limit = len(frameMetrics)
-	}
-	for i := 0; i < limit; i++ {
-		metric := frameMetrics[i]
-		if metric.FaceFound && metric.Area > bestArea {
-			bestArea = metric.Area
-			selfieIndex = i
-		}
-	}
-	var embedding []float32
-	if selfieIndex >= 0 {
-		if feature, _, err := e.Face.Extract(frames[selfieIndex]); err == nil {
-			embedding = feature
-		}
-	}
+	embedding := frameAnalysis.Embedding
 	if len(embedding) == 0 {
-		if metricsErr != nil {
-			slog.Warn("活体采集帧分析失败", "err", metricsErr)
+		if frameAnalysis.MetricsErr != nil {
+			slog.Warn("活体采集帧分析失败", "err", frameAnalysis.MetricsErr)
 		}
 		return &domain.LiveCaptureOutcome{
 			Success: false, ErrorCode: "FACE_DEMO_NO_FACE",
