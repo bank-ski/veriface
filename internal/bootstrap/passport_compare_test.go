@@ -41,13 +41,13 @@ func TestPassportAuthenticateComparesDocumentEmbedding(t *testing.T) {
 	caller := &domain.AuthenticatedCaller{TenantID: tenantID}
 	userID := "passport-face-user"
 	if _, apiErr := svc.SaveDocument(t.Context(), caller, userID, "passport", "US",
-		pngBytes(), "image/png", nil, "", nil, nil, "", ""); apiErr != nil {
+		pngBytes(), "image/png", nil, "", nil, nil, "", "", false, ""); apiErr != nil {
 		t.Fatalf("save passport: %+v", apiErr)
 	}
 
 	// 人脸向量与证件人像正交：必须判定人证不符，不能只凭活体通过。
 	g.engine.liveEmbedding = []float32{0, 1, 0, 0, 0, 0, 0, 0}
-	_, token, apiErr := svc.CreateSession(t.Context(), tenantID, userID, "authenticate", "https://pay.example.com", "")
+	_, token, apiErr := svc.CreateSession(t.Context(), tenantID, userID, "authenticate", "https://pay.example.com", "", false)
 	if apiErr != nil {
 		t.Fatalf("create mismatch session: %+v", apiErr)
 	}
@@ -63,7 +63,7 @@ func TestPassportAuthenticateComparesDocumentEmbedding(t *testing.T) {
 
 	// 人脸向量与证件人像一致：人证比对通过后才完成认证。
 	g.engine.liveEmbedding = []float32{1, 0, 0, 0, 0, 0, 0, 0}
-	_, token, apiErr = svc.CreateSession(t.Context(), tenantID, userID, "authenticate", "https://pay.example.com", "")
+	_, token, apiErr = svc.CreateSession(t.Context(), tenantID, userID, "authenticate", "https://pay.example.com", "", false)
 	if apiErr != nil {
 		t.Fatalf("create match session: %+v", apiErr)
 	}
@@ -117,7 +117,7 @@ func TestLegacyProfileBackfillsPortraitAndEmbeddingOnAuthenticate(t *testing.T) 
 	g.engine.documentPortrait = portrait
 	g.engine.liveEmbedding = embedding
 
-	_, token, apiErr := svc.CreateSession(t.Context(), tenantID, userID, "authenticate", "https://pay.example.com", "")
+	_, token, apiErr := svc.CreateSession(t.Context(), tenantID, userID, "authenticate", "https://pay.example.com", "", false)
 	if apiErr != nil {
 		t.Fatalf("create legacy session: %+v", apiErr)
 	}

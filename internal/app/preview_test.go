@@ -24,6 +24,10 @@ func (s stubEngine) ExtractDocument(context.Context, string, string, []byte, str
 	return &domain.DocumentExtractionOutcome{}, nil
 }
 
+func (s stubEngine) ExtractPortraitOnly(context.Context, string, []byte) (*domain.DocumentExtractionOutcome, error) {
+	return &domain.DocumentExtractionOutcome{Success: true, FaceEmbedding: []float32{0.1}, Portrait: []byte("portrait")}, nil
+}
+
 func (s stubEngine) ExtractPreview(context.Context, string, string, []byte, string, []byte, string) (*domain.DocumentPreviewOutcome, error) {
 	return s.preview, s.previewErr
 }
@@ -45,6 +49,7 @@ type countingEngine struct {
 	extracted           *domain.DocumentExtractionOutcome
 	previewCalls        int
 	documentCalls       int
+	portraitCalls       int
 	lastPreviewType     string
 	lastPreviewCountry  string
 	lastDocumentType    string
@@ -57,6 +62,15 @@ func (e *countingEngine) ExtractDocument(_ context.Context, documentType, issuin
 	e.lastDocumentCountry = issuingCountry
 	if e.extracted == nil {
 		return &domain.DocumentExtractionOutcome{Success: true}, nil
+	}
+	return e.extracted, nil
+}
+
+func (e *countingEngine) ExtractPortraitOnly(_ context.Context, documentType string, _ []byte) (*domain.DocumentExtractionOutcome, error) {
+	e.portraitCalls++
+	e.lastDocumentType = documentType
+	if e.extracted == nil {
+		return &domain.DocumentExtractionOutcome{Success: true, FaceEmbedding: []float32{0.1}, Portrait: []byte("portrait")}, nil
 	}
 	return e.extracted, nil
 }

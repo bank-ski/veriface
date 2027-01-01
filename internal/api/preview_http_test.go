@@ -31,6 +31,10 @@ func (previewEngine) ExtractDocument(context.Context, string, string, []byte, st
 	return &domain.DocumentExtractionOutcome{}, nil
 }
 
+func (previewEngine) ExtractPortraitOnly(context.Context, string, []byte) (*domain.DocumentExtractionOutcome, error) {
+	return &domain.DocumentExtractionOutcome{Success: true, FaceEmbedding: []float32{0.1}, Portrait: []byte("portrait")}, nil
+}
+
 func (p previewEngine) ExtractPreview(context.Context, string, string, []byte, string, []byte, string) (*domain.DocumentPreviewOutcome, error) {
 	return p.preview, nil
 }

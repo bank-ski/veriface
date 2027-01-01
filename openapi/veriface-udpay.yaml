@@ -136,12 +136,19 @@ paths:
         识别出有效期且已过期返回 422 `IDENTITY_DOCUMENT_EXPIRED`（护照 `IDENTITY_PASSPORT_EXPIRED`）。
         档案只保存人像裁剪图与人脸向量（不保存证件正反面完整照片）。
         成功返回 201 Profile；正反面字节相同时除 br_cnh 外返回 422。
+        人工审核补建档模式：带 `X-Identity-Portrait-Only: true`（与字段回执、核验票据互斥）时尝试正面人像门禁并保存
+        人像裁剪图与人脸向量，不调用大模型；门禁未通过（人像缺失或质量不达标）按无人像兜底绑定证件与图片摘要建档，
+        不保存人像/向量；跳过证件识别、字段校验与签发国校验；
+        可传 `document_number`（人工确认的证件号）做证件号指纹查重；部署前需执行
+        `docs/需求/2606/sql/2606-profile-binding-optional-portrait.sql` 放宽档案绑定约束，并执行
+        `docs/需求/2606/sql/2606-embed-sessions-face-review.sql` 增加会话人工审核标记。
       security:
         - ApiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/OperationId'
         - $ref: '#/components/parameters/VerificationId'
         - $ref: '#/components/parameters/IncludeDocumentFields'
+        - $ref: '#/components/parameters/PortraitOnly'
       requestBody:
         required: true
         content:
@@ -263,6 +270,32 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v2/identities/face/embedding:
+    post:
+      tags: [Documents]
+      summary: 替换档案人脸向量
+      operationId: replaceFaceEmbedding
+      description: |
+        上传用户正面人脸照片，提取最大人脸向量替换该用户档案保存的人脸向量并轮换生命周期版本；
+        保留证件绑定与人像裁剪图。档案不存在返回 404 `IDENTITY_NOT_FOUND`，未检出人脸返回 422 `FACE_DEMO_NO_FACE`。
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FaceEmbeddingRequest'
+      responses:
+        '204':
+          description: 人脸向量已替换
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v2/identities/sessions:
     post:
       tags: [Sessions]
@@ -274,6 +307,8 @@ paths:
         `authenticate` 要求档案已绑定证件且未认证（否则 409 `IDENTITY_DOCUMENT_REQUIRED` / `IDENTITY_ALREADY_AUTHENTICATED`），
         `verify` 要求已认证（否则 409 `IDENTITY_NOT_AUTHENTICATED`）。档案不存在时不创建空壳，直接按未满足前提拒绝。
         `callback_host` 不传时回退 `IDENTITY_FACE_WEBHOOK_HOST`；配置了回调主机时返回 `callback_enabled=true`。
+        `face_review_required=true` 表示证件认证走人工审核：authenticate 活体通过后跳过人像比对直接回调送审，
+        不要求档案保存人像或人脸向量。
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -299,6 +334,10 @@ paths:
                   type: string
                   format: uri
                   description: 可选回调主机（协议+域名+端口）；不传使用服务端默认
+                face_review_required:
+                  type: boolean
+                  default: false
+                  description: 证件认证走人工审核；authenticate 活体通过后跳过人像比对直接回调送审
       responses:
         '201':
           description: 会话已创建
@@ -471,6 +510,17 @@ components:
         documentType、front/back 图片 SHA-256。需要同时传 `X-Identity-Operation-ID`。
       schema:
         type: string
+    PortraitOnly:
+      name: X-Identity-Portrait-Only
+      in: header
+      required: false
+      description: |
+        传 `true` 时为人工审核补建档模式：尝试正面人像门禁并保存人像裁剪图与人脸向量，
+        门禁未通过按无人像兜底建档；不调用大模型、跳过证件识别、字段校验与签发国校验，
+        按请求证件类型与图片摘要绑定档案；与 `X-Identity-Include-Document-Fields`、`X-Identity-Verification-ID` 互斥。
+      schema:
+        type: string
+        enum: ["true"]
     IfMatch:
       name: If-Match
       in: header
@@ -653,6 +703,20 @@ components:
           type: string
           format: binary
           description: 证件背面图片（JPEG/PNG，≤10MB）；护照不传，非护照且非 CNH 必传，CNH 可缺省
+        document_number:
+          type: string
+          description: 人工审核确认的证件号；仅 `X-Identity-Portrait-Only: true` 时用于证件号指纹查重
+    FaceEmbeddingRequest:
+      type: object
+      required: [user_id, image]
+      properties:
+        user_id:
+          type: string
+          maxLength: 256
+        image:
+          type: string
+          format: binary
+          description: 用户正面人脸照片（JPEG/PNG，≤10MB）
     DocumentVerifyRequest:
       type: object
       required: [user_id, document_type, front]

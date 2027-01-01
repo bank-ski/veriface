@@ -93,6 +93,21 @@ func (e *engineStub) ExtractDocument(_ context.Context, documentType, issuingCou
 	return out, nil
 }
 
+func (e *engineStub) ExtractPortraitOnly(_ context.Context, documentType string, _ []byte) (*domain.DocumentExtractionOutcome, error) {
+	if e.noFace {
+		out := &domain.DocumentExtractionOutcome{ErrorCode: "IDENTITY_DOCUMENT_NO_FACE"}
+		if documentType == "passport" {
+			out.ErrorCode = "IDENTITY_PASSPORT_INVALID"
+		}
+		return out, nil
+	}
+	out := &domain.DocumentExtractionOutcome{Success: true, FaceEmbedding: e.documentEmbedding, Portrait: e.documentPortrait}
+	if len(out.Portrait) == 0 {
+		out.Portrait = []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}
+	}
+	return out, nil
+}
+
 func (e *engineStub) ExtractPreview(_ context.Context, _, _ string,
 	front []byte, _ string, _ []byte, _ string) (*domain.DocumentPreviewOutcome, error) {
 	e.lastPreviewFront = front
@@ -217,9 +232,7 @@ func newIntegration(t *testing.T) *integration {
 		CONSTRAINT identity_profiles_document_binding_check CHECK (
 			(passport_digest IS NULL AND passport_ciphertext IS NULL AND passport_fields_ciphertext IS NULL
 				AND document_type IS NULL AND document_back_ciphertext IS NULL AND face_portrait_base64 IS NULL)
-			OR (passport_digest IS NOT NULL AND document_type IS NOT NULL
-				AND (passport_ciphertext IS NOT NULL OR face_portrait_base64 IS NOT NULL)
-				AND (passport_fields_ciphertext IS NOT NULL OR face_embedding IS NOT NULL))
+			OR (passport_digest IS NOT NULL AND document_type IS NOT NULL)
 		)
 	)`).Error; err != nil {
 		t.Fatalf("create legacy identity_profiles: %v", err)

@@ -206,9 +206,10 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken, challengeID, nonce
 	// 人脸认证必须与已录入的证件人像比对：新档案直接读取独立保存的人脸向量，
 	// 旧档案没有向量时解密证件正面密文/认证参考照后实时抽取；旧档案首次人证比对
 	// 提取成功后回填独立字段。取不到参考向量时本次认证失败，不跳过比对。
+	// 证件认证走人工审核（FaceReviewRequired）时活体通过即进入人工审核，不要求档案存在参考向量。
 	var referenceEmbedding []float32
 	var legacyDocumentPortrait []byte
-	compareDocument := session.Mode == "authenticate"
+	compareDocument := session.Mode == "authenticate" && !session.FaceReviewRequired
 	if (compareDocument || session.Mode == "verify") && live.Success && len(live.FaceEmbedding) > 0 {
 		embedding, embErr := s.Repos.Profiles.OpenFaceEmbedding(row)
 		if embErr == nil && len(embedding) > 0 {
@@ -325,7 +326,7 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken, challengeID, nonce
 		needSavedFollowUp = session.Mode == "authenticate" && cbResult.ReviewAfterEnrollment
 	}
 
-	if matched && session.Mode == "authenticate" {
+	if matched && session.Mode == "authenticate" && !session.FaceReviewRequired {
 		snapshots := snapshotsFromFrames(frames, session.ChallengeActions,
 			session.ChallengeFramesPerAction, now)
 		if len(snapshots) != 3 {
