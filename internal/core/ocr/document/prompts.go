@@ -1,0 +1,188 @@
+// Package document 基于大模型抽取证件关键字段：提示词模板、字段预设与字段解析校验。
+package document
+
+import (
+	"embed"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// promptFiles 保存通用字段抽取模板；{{fields}} 会替换为带引号的字段列表。
+//
+//go:embed prompts/*.txt
+var promptFiles embed.FS
+
+const genericPromptFile = "prompts/generic.txt"
+
+var genericPrompt = mustReadPrompt(genericPromptFile)
+
+func mustReadPrompt(path string) string {
+	raw, err := promptFiles.ReadFile(path)
+	if err != nil {
+		panic(fmt.Sprintf("embedded prompt %s: %v", path, err))
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// taskPrompts 是通用 OCR 任务指令（面向云端视觉大模型）。
+var taskPrompts = map[string]string{
+	"text":    "识别图片中的全部文字，按原文顺序返回。",
+	"table":   "识别图片中的表格，以 Markdown 表格返回。",
+	"formula": "识别图片中的公式，以 LaTeX 返回。",
+	"seal":    "识别图片中的印章文字。",
+	"chart":   "将图片中的图表转换为表格。",
+}
+
+// PromptFor 将 UI/API 模式映射到提示词；第二个返回值表示是否为结构化字段抽取。
+// 预置证件类型使用字段预设走通用字段抽取模板，其余按任务指令。
+func PromptFor(mode, custom string) (string, bool) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	switch mode {
+	case "", "text":
+		return taskPrompts["text"], false
+	case "custom":
+		if fields := SplitFields(custom); len(fields) > 0 {
+			return Prompt(fields), true
+		}
+		return taskPrompts["text"], false
+	}
+	if fields, ok := brazilianPresets[mode]; ok {
+		return Prompt(fields), true
+	}
+	if prompt, ok := taskPrompts[mode]; ok {
+		return prompt, false
+	}
+	return taskPrompts["text"], false
+}
+
+// TextPrompt 是默认文本识别指令。
+func TextPrompt() string { return taskPrompts["text"] }
+
+// promptAliases 将人类可读名称（中文和英文）映射到标准任务指令。
+var promptAliases = map[string]string{
+	"ocr":                 taskPrompts["text"],
+	"text":                taskPrompts["text"],
+	"text recognition":    taskPrompts["text"],
+	"文本识别":                taskPrompts["text"],
+	"文字识别":                taskPrompts["text"],
+	"识别":                  taskPrompts["text"],
+	"证件识别":                taskPrompts["text"],
+	"table":               taskPrompts["table"],
+	"table recognition":   taskPrompts["table"],
+	"表格识别":                taskPrompts["table"],
+	"表格":                  taskPrompts["table"],
+	"formula":             taskPrompts["formula"],
+	"formula recognition": taskPrompts["formula"],
+	"公式识别":                taskPrompts["formula"],
+	"公式":                  taskPrompts["formula"],
+	"seal":                taskPrompts["seal"],
+	"seal recognition":    taskPrompts["seal"],
+	"印章识别":                taskPrompts["seal"],
+	"印章":                  taskPrompts["seal"],
+	"chart":               taskPrompts["chart"],
+	"chart to table":      taskPrompts["chart"],
+	"图表转表":                taskPrompts["chart"],
+	"图表识别":                taskPrompts["chart"],
+}
+
+// CanonicalPrompt 归一化自由提示词：已知别名转标准指令，空输入转文本识别，
+// 其余原样透传（用于 KIE 模板和自定义指令）。
+func CanonicalPrompt(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return taskPrompts["text"]
+	}
+	key := strings.ToLower(strings.TrimRight(trimmed, "：:"))
+	if canonical, ok := promptAliases[key]; ok {
+		return canonical
+	}
+	return trimmed
+}
+
+// fieldRules 是证件事务字段的补充规则，仅当请求字段命中时才追加到通用
+// KIE 模板之后，避免污染无关字段的自定义抽取。
+var fieldRules = map[string]string{
+	"name":            "仅证件持有人本人全名；排除父母/抚养人（Filiação、Nome do Pai、Nome da Mãe）、社会姓名、签发人。",
+	"full_name":       "仅证件持有人本人全名；排除父母/抚养人（Filiação、Nome do Pai、Nome da Mãe）、社会姓名、签发人。",
+	"cpf":             "仅本人 CPF；11 位数字，去 . - / 空格；排除 RG/CNH 登记号、条码、二维码。",
+	"rg_number":       "RG 登记号；不要填 CPF；按卡面保留点线或纯数字，不臆造。",
+	"register_number": "CNH 登记号（Nº REGISTRO，通常 9+2 位）；不要填 CPF。",
+	"passport_number": "护照号码；优先 TD3 机读区，其次 Passport No / Nº do Passaporte 标签。",
+	"document_number": "证件号码本身；只取明确标注的证件号，不把姓名、日期、地址或其它号码填入。",
+	"expiry_date":     "有效期/到期日；按卡面原样日期格式填写，不推测。",
+	"valid_until":     "有效期/到期日；按卡面原样日期格式填写，不推测。",
+	"birth_date":      "出生日期；与签发日期/首次领证日期区分。",
+	"filiation":       "父母姓名（FILIAÇÃO）；用空格连接；不含本人姓名。",
+	"naturalidade":    "出生地/籍贯（城市 + UF），按卡面填写。",
+	"sex":             "性别（M/F 或卡面原文）。",
+	"nationality":     "国籍，按卡面原文填写。",
+	"category":        "CNH 准驾类别；只取 CAT. HAB. 合法值，不取其它框内字母。",
+	"doc_identity":    "CNH 身份证明文件号（4c DOC. IDENTIDADE / ORG. EMISSOR / UF），不是日期。",
+	"issue_date":      "签发日期；与出生日期、有效期区分。",
+}
+
+// outputExample 按字段生成输出示例，固定键集与取值形式。
+func outputExample(fields []string) string {
+	parts := make([]string, len(fields))
+	for i, field := range fields {
+		parts[i] = strconv.Quote(field) + `: "<字段值，无法辨认留空>"`
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+func promptFieldRules(fields []string) []string {
+	rules := make([]string, 0, len(fields))
+	for _, field := range fields {
+		if rule, ok := fieldRules[strings.ToLower(strings.TrimSpace(field))]; ok && rule != "" {
+			rules = append(rules, "- "+field+"："+rule)
+		}
+	}
+	return rules
+}
+
+// Prompt 用通用 KIE 模板生成指令（{{fields}} 替换为带引号的字段列表），
+// 对命中的证件事务字段追加补充规则，并附输出示例。
+func Prompt(fields []string) string {
+	quoted := make([]string, len(fields))
+	for i, field := range fields {
+		quoted[i] = `"` + field + `"`
+	}
+	base := strings.ReplaceAll(genericPrompt, "{{fields}}", strings.Join(quoted, ", "))
+	base += "\n\n示例输出：" + outputExample(fields)
+	rules := promptFieldRules(fields)
+	if len(rules) == 0 {
+		return base
+	}
+	return base + "\n\n字段规则：\n" + strings.Join(rules, "\n")
+}
+
+// MultiImagePrompt 在多图请求前补充图片数量说明，后接通用字段抽取指令。
+func MultiImagePrompt(fields []string, imageCount int) string {
+	if imageCount <= 0 {
+		imageCount = 1
+	}
+	return multiImageRoles(imageCount) + "\n\n" + Prompt(fields)
+}
+
+// multiImageRoles 生成多图说明：多张图片属于同一份证件，由模型从所有图片中综合提取字段。
+func multiImageRoles(imageCount int) string {
+	if imageCount <= 1 {
+		return "以下提供 1 张证件图片。"
+	}
+	return fmt.Sprintf("以下提供 %d 张同一证件的图片（可能为正面、反面或不同角度，顺序不限）。请综合所有图片提取所需字段；同一字段在多张图中出现时，以最清晰可读的一处为准。", imageCount)
+}
+
+// SplitFields 拆分逗号/分号分隔的字段列表。
+func SplitFields(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；'
+	})
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if field := strings.TrimSpace(part); field != "" {
+			out = append(out, field)
+		}
+	}
+	return out
+}

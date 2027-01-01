@@ -20,8 +20,6 @@ import (
 	"veriface/internal/app"
 	"veriface/internal/core/face"
 	"veriface/internal/core/llm/openai"
-	"veriface/internal/core/ocr/direction"
-	ocrengine "veriface/internal/core/ocr/onnx"
 	"veriface/internal/domain"
 	"veriface/internal/infra"
 )
@@ -182,25 +180,17 @@ func serve(addr string, handler http.Handler) error {
 }
 
 // buildEngine 只装配项目内的 CoreEngine：ONNX 人脸 + 大模型 OCR；
-// doc-ori 方向分类模型用于 OCR 前置方向归一，缺失时告警并降级为不旋转。
+// 主链路不做 doc-ori 方向归一，人像门禁在需要时尝试多个旋转方向。
 func buildEngine(cfg infra.Config) (app.Engine, func(), error) {
 	provider, err := openai.LookupProvider(cfg.OCRProvider)
 	if err != nil {
 		return nil, nil, err
 	}
-	faceEngine, err := face.New(face.DefaultConfig(cfg.FaceModelDir))
+	faceEngine, err := face.NewEngine(face.DefaultConfig(cfg.FaceModelDir))
 	if err != nil {
 		return nil, nil, err
 	}
-	var orient *direction.Normalizer
 	closers := []func(){faceEngine.Close}
-	if runner, derr := ocrengine.OpenDocOri(cfg.OCRModelDir); derr != nil {
-		slog.Warn("文档方向模型未加载，OCR 方向归一降级为不旋转",
-			"dir", cfg.OCRModelDir, "err", derr)
-	} else {
-		orient = direction.New(runner)
-		closers = append(closers, runner.Close)
-	}
 	ocrClient, err := openai.NewClient(context.Background(), openai.Config{
 		Provider: provider, BaseURL: cfg.OCRBaseURL, Model: cfg.OCRModel,
 		APIKey: cfg.OCRAPIKey, Timeout: cfg.OCRTimeout,
@@ -216,6 +206,6 @@ func buildEngine(cfg infra.Config) (app.Engine, func(), error) {
 			closeFn()
 		}
 	}
-	engine := &infra.CoreEngine{Face: faceEngine, OCR: ocrClient, Orient: orient, ImageMode: cfg.OCRImageMode}
+	engine := &infra.CoreEngine{Face: faceEngine, OCR: ocrClient, ImageMode: cfg.OCRImageMode}
 	return engine, closeAll, nil
 }

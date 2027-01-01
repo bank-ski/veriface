@@ -14,7 +14,7 @@
 | 业务后端 | 携带 `X-API-Key` 调用预识别、核验、建档、人脸解绑、删除与会话管理，接收同步 webhook |
 | 采集页前端 | `veriface-frontend`（`/identity/face`），启动时调 `/session-exchange` 轮换令牌，随后携带 `X-Face-Embed-Token` 调用 `/session-info` 与 `/capture` |
 | `udpay` | `cmd/udpay` + `internal/bootstrap` + `internal/{api,app,domain,infra}`（`/api/v2/identities/*`） |
-| `CoreEngine` | 进程内 `internal/core/face`（ONNX）+ `internal/core/ocr/kie` + `internal/core/ocr/direction` |
+| `CoreEngine` | 进程内 `internal/core/face`（ONNX）+ `internal/core/ocr/document` + `internal/core/ocr/direction` |
 | `云端 OCR 模型服务` | OpenAI 兼容云端推理服务（`OCR_PROVIDER` 默认 `openrouter`，须配置 `OCR_API_KEY`） |
 | PostgreSQL | 外部库 `public` schema（档案表 + 适配层 5 张表） |
 
@@ -28,13 +28,16 @@ flowchart TD
     D --> E{"正反面字节相同?"}
     E -->|是且非 br_cnh| F["200 空字段"]
     E -->|否 或 br_cnh 忽略 back| G["CoreEngine.ExtractPreview"]
-    G --> G1["doc-ori 方向归一"]
-    G1 --> H{"OCR_IMAGE_MODE=multi 且有背面?"}
+    G --> G2{"正面有清晰人像?（原图 + 90/180/270° 多方向）"}
+    G2 -->|否| G3["422 IDENTITY_DOCUMENT_NO_FACE / IDENTITY_DOCUMENT_LOW_QUALITY（不调用大模型）"]
+    G2 -->|是| H{"OCR_IMAGE_MODE=multi 且有背面?"}
     H -->|是| I["ChatJSON([front, back])"]
     H -->|否| J["读正面，缺字段补 back"]
     I --> K["云端 OCR 模型服务 /chat/completions"]
     J --> K
-    K --> L["过期/截断降级空字段，否则返回 full_name / document_number / cpf"]
+    K --> L1{"国家/类型不符、已过期或未满 18 周岁?"}
+    L1 -->|是| L2["422 对应错误码"]
+    L1 -->|否| L["截断降级空字段，否则返回 full_name / document_number / cpf"]
 ```
 
 ```mermaid
@@ -47,14 +50,15 @@ sequenceDiagram
 
     C->>U: POST /api/v2/identities/documents/preview（multipart + X-API-Key）
     U->>E: ExtractPreview(document_type, 归档图 front/back)
-    E->>E: doc-ori 方向归一
-    E->>L: POST /chat/completions（json_object）
+    E->>E: 正面人像门禁（原图 + 90/180/270° 多方向；无清晰人像返回 422，不调用大模型）
+    E->>L: POST /chat/completions（response_format 按供应商）
     L-->>E: JSON
-    E-->>U: full_name / document_number / cpf / is_expired
+    E-->>U: full_name / document_number / cpf / birth_date / is_expired
+    U->>U: 国家/证件类型不符、已过期、未满 18 周岁打回 422
     U-->>C: 200 {full_name, document_number, cpf}
 ```
 
-关键异常：缺/错 Key `401`；类型或缺少必填背面 `400`；OCR 不可用 `503 FACE_DEMO_UNAVAILABLE`；过期/字节相同/截断降级 `200` 空字段。
+关键异常：缺/错 Key `401`；类型或缺少必填背面 `400`；OCR 不可用 `503 FACE_DEMO_UNAVAILABLE`；正面无清晰人像、国家/证件类型不符、已过期、未满 18 周岁 `422`；字节相同/截断降级 `200` 空字段。
 
 ## 2. 只读核验与票据签发（POST /documents/verify）
 
@@ -62,7 +66,7 @@ sequenceDiagram
 flowchart TD
     A["业务后端"] --> B["udpay POST /api/v2/identities/documents/verify"]
     B --> C["X-API-Key 鉴权 + 参数/正反面/字节相同校验"]
-    C --> D["CoreEngine.ExtractDocument（OCR + ONNX 人像）"]
+    C --> D["CoreEngine.ExtractDocument（正面人像门禁 → OCR → ONNX 人像裁剪图与向量）"]
     D --> E["强校验：人像 + 姓名 + 未过期 + 号码"]
     E -->|失败| F["422"]
     E -->|通过| G["检查指纹全局查重 + 用户未绑定"]
@@ -82,16 +86,16 @@ sequenceDiagram
 
     C->>U: POST /api/v2/identities/documents/verify（multipart + X-API-Key）
     U->>E: ExtractDocument(document_type, front, back)
+    E->>E: 正面人像门禁（无清晰人像直接打回，不调用大模型）
     E->>L: ChatJSON
     L-->>E: 字段 JSON
-    E->>E: ONNX 人像检测与嵌入提取
-    E-->>U: DocumentExtractionOutcome
+    E-->>U: DocumentExtractionOutcome（字段 + 人像裁剪图 + 人脸向量）
     U->>P: 查重 identity_profiles（指纹 + 用户绑定）
     U->>P: 写入 public.identity_verifications
     U-->>C: 200 verification_id + 识别字段
 ```
 
-关键异常：缺人像/缺姓名/过期/号码非法 `422`；指纹重复或用户已绑定 `409`；引擎不可用 `503`。
+关键异常：正面无清晰人像/缺姓名/过期/号码非法 `422`；指纹重复或用户已绑定 `409`；引擎不可用 `503`。
 
 ## 3. 证件建档（POST /documents）
 
@@ -102,7 +106,7 @@ flowchart TD
     C -->|命中幂等快照| D["201 返回原快照"]
     C -->|未命中| E{"带 X-Identity-Verification-ID?"}
     E -->|是| F["加载并校验票据（租户/用户/类型/图片摘要/有效期）"]
-    E -->|否| G["CoreEngine.ExtractDocument（OCR + 国家/类型校验 + 清晰人像提取与向量）"]
+    E -->|否| G["CoreEngine.ExtractDocument（正面人像门禁 → OCR + 国家/类型校验 → 人像裁剪图与向量）"]
     F --> H["事务：查重 + 落库 public.identity_profiles（人脸照片 base64 + 向量 JSON）"]
     G --> H
     H --> I["写 public.identity_history（同一份人像裁剪图）+ identity_operations + 删除票据"]
@@ -135,7 +139,7 @@ sequenceDiagram
 flowchart TD
     A["业务后端 / 采集页"] --> B["POST /sessions（X-API-Key）"]
     B --> C["parent_origin 同源校验 + callback_host SSRF 校验"]
-    C --> D["校验档案认证状态（authenticate 未认证 / verify 已认证）"]
+    C --> D["校验档案状态（authenticate 需已绑证件且未认证 / verify 需已认证）"]
     D --> E["写 public.embed_sessions（token SHA-256）"]
     E --> F["201 embed_url + session"]
 
@@ -284,5 +288,5 @@ sequenceDiagram
 | 预识别、建档、会话、人脸解绑、删除 | `internal/app/document.go`、`profile.go`、`results.go` |
 | 只读核验与票据 | `internal/app/verification.go` |
 | 抓拍认证、回调与删除 | `internal/app/capture.go`、`internal/infra/webhook.go` |
-| 核心引擎 | `internal/infra/engine_core.go`、`engine_core_face.go`、`internal/core/face`、`internal/core/ocr/kie`、`internal/core/ocr/direction` |
+| 核心引擎 | `internal/infra/engine_core.go`、`engine_core_face.go`、`internal/core/face`、`internal/core/ocr/document`、`internal/core/ocr/direction` |
 | 档案存储与 IDSW 加密 | `internal/infra/profile_repository.go`、`idswyft.go`、`crypto.go` |

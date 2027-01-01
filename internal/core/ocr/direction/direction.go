@@ -6,7 +6,7 @@ import (
 	"image/jpeg"
 	"log/slog"
 
-	"veriface/internal/core/ocr/onnx/pipeline"
+	"veriface/internal/core/imageutil"
 )
 
 // Info 是一次方向归一的结果摘要。
@@ -32,11 +32,11 @@ type Normalized struct {
 // 归一为正向，供大模型 OCR 调用前置使用；模型缺失或低置信时 fail closed
 // 按 0° 原图继续，不做启发式旋转猜测。
 type Normalizer struct {
-	runner pipeline.OnnxRunner
+	runner ONNXRunner
 }
 
-// New 构造方向归一器；runner 可为 nil（不判向）。
-func New(runner pipeline.OnnxRunner) *Normalizer {
+// NewNormalizer 构造方向归一器；runner 可为 nil（不判向）。
+func NewNormalizer(runner ONNXRunner) *Normalizer {
 	return &Normalizer{runner: runner}
 }
 
@@ -45,7 +45,7 @@ func New(runner pipeline.OnnxRunner) *Normalizer {
 func (n *Normalizer) Normalize(raw []byte) (Normalized, error) {
 	s := &orientSide{raw: raw, empty: len(raw) == 0}
 	if !s.empty {
-		s.img, s.decodeErr = pipeline.DecodeImage(raw)
+		s.img, s.decodeErr = imageutil.DecodeNRGBA(raw)
 	}
 	n.classifySide(s, nil)
 	return n.encodeSide(s), s.decodeErr
@@ -57,10 +57,10 @@ func (n *Normalizer) NormalizePair(frontRaw, backRaw []byte) (Normalized, Normal
 	front := &orientSide{raw: frontRaw, empty: len(frontRaw) == 0}
 	back := &orientSide{raw: backRaw, empty: len(backRaw) == 0}
 	if !front.empty {
-		front.img, front.decodeErr = pipeline.DecodeImage(frontRaw)
+		front.img, front.decodeErr = imageutil.DecodeNRGBA(frontRaw)
 	}
 	if !back.empty {
-		back.img, back.decodeErr = pipeline.DecodeImage(backRaw)
+		back.img, back.decodeErr = imageutil.DecodeNRGBA(backRaw)
 	}
 	n.classifySide(front, nil)
 	n.classifySide(back, nil)
@@ -83,30 +83,30 @@ type orientSide struct {
 	decodeErr error
 	empty     bool
 	final     *image.NRGBA
-	res       pipeline.OrientationResult
+	res       OrientationResult
 }
 
 // runnerOrNil 兼容 nil 接收者：未注入归一器时返回 nil runner（fail closed）。
-func (n *Normalizer) runnerOrNil() pipeline.OnnxRunner {
+func (n *Normalizer) runnerOrNil() ONNXRunner {
 	if n == nil {
 		return nil
 	}
 	return n.runner
 }
 
-// classifySide 用 pipeline.Orient 判向并旋转。prior 仅用于跨面同向重判。
+// classifySide 用 Orient 判向并旋转。prior 仅用于跨面同向重判。
 func (n *Normalizer) classifySide(s *orientSide, prior *int) {
 	if s.empty {
 		return
 	}
 	if s.decodeErr != nil {
-		s.res = pipeline.OrientationResult{DecidedBy: "decode-error", Uncertain: true}
+		s.res = OrientationResult{DecidedBy: "decode-error", Uncertain: true}
 		return
 	}
-	final, res, err := pipeline.Orient(s.img, n.runnerOrNil(), prior)
+	final, res, err := Orient(s.img, n.runnerOrNil(), prior)
 	if err != nil {
 		slog.Warn("文档方向判定失败，按原方向继续", "err", err)
-		s.res = pipeline.OrientationResult{DecidedBy: "uncertain", Uncertain: true}
+		s.res = OrientationResult{DecidedBy: "uncertain", Uncertain: true}
 		return
 	}
 	s.final, s.res = final, res

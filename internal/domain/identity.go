@@ -63,12 +63,6 @@ func (p *IdentityProfile) Status() string {
 	return "passport_saved"
 }
 
-// RequiresDocumentPortrait 表示 authenticate 时必须与已录入的证件人像比对：
-// 所有已绑定证件类型的档案都需要做人证比对。
-func (p *IdentityProfile) RequiresDocumentPortrait() bool {
-	return p != nil && p.DocumentType != nil && strings.TrimSpace(*p.DocumentType) != ""
-}
-
 // MatchesDeleteCondition 判定档案是否满足条件删除：未认证且生命周期版本与期望一致
 // （未指定期望版本时按初始版本）。
 func (p *IdentityProfile) MatchesDeleteCondition(expectedProfileID uuid.UUID, expectedRevision *string) bool {

@@ -15,7 +15,7 @@
 | --- | --- |
 | 业务调用方 | 携带 `X-API-Key` 调用管理/建档/会话接口；采集页携带 `X-Face-Embed-Token` 调用会话与抓拍接口 |
 | 适配层 | `cmd/udpay` + `internal/bootstrap` + `internal/{api,app,domain,infra}` |
-| 引擎 | `CoreEngine`（进程内 `internal/core/face` + `internal/core/ocr/kie` + `internal/core/ocr/direction`，唯一生产实现） |
+| 引擎 | `CoreEngine`（进程内 `internal/core/face` + `internal/core/ocr/document` + `internal/core/ocr/direction`，唯一生产实现） |
 | 存储 | 外部 PostgreSQL `public` schema：档案表 `identity_profiles`、`identity_profile_tombstones`（配套 SQL 维护）；适配层 5 张表（AutoMigrate） |
 | 回调目标 | 业务方 webhook 端点（`/w/v1/webhooks/face-kyc/{approved,failed}`） |
 
@@ -40,7 +40,7 @@ flowchart TD
     E -->|是且非 br_cnh| F["422 IDENTITY_DOCUMENT_DUPLICATE_SIDES"]
     E -->|否 或 br_cnh 忽略 back| G{"带 X-Identity-Verification-ID?"}
     G -->|是| H["校验并加载 10 分钟票据（免推理）"]
-    G -->|否| I["CoreEngine.ExtractDocument（OCR + 国家/类型校验 + 清晰人像提取与向量）"]
+    G -->|否| I["CoreEngine.ExtractDocument（正面人像门禁 → OCR + 国家/类型校验 → 人像裁剪图与向量）"]
     H --> J["校验成功 / 国家与证件类型 / 未过期 / 号码 / 姓名 / 清晰人像"]
     I --> J
     J -->|失败| K["422 对应错误码"]
@@ -54,17 +54,18 @@ flowchart TD
 校验规则：
 
 - 正反面字节相同：`front`/`back` 字节完全相同时，非 `br_cnh` 返回 `422 IDENTITY_DOCUMENT_DUPLICATE_SIDES`，`br_cnh` 忽略背面；主链路不做同源检测，字节不同的同源变体（PS/裁剪/缩放）正常进入识别流程；
-- 支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`、`cn_resident_id`；`passport` 与 `br_cnh` 允许仅传正面，其余类型缺背面返回 `400 IDENTITY_DOCUMENT_BACK_REQUIRED`；
-- 国家与证件类型：`issuing_country` 与 `document_type` 随请求进入 `CoreEngine.ExtractDocument`，模型抽取字段时一并判断；不符返回 `422 IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`，模型识别出实际证件时错误体附带 `suggested_country`/`suggested_document_type`（`br_cin`/`br_rg`/`br_cnh`/`passport`/`national_id`，与 cpay-app 证件认证页选项对应），`message` 追加应选择的国家与证件类型。未传 `issuing_country` 时护照/外国身份证只校验证件类型，巴西证件按巴西校验；带票据建档复用 verify 已校验的结果，并校验签发国与票据一致；
-- 清晰人像：`face.Engine.ExtractPortrait` 以 YuNet 检测置信度阈值、五点关键点有效、人脸区域非空与 SFace 向量有效判定清晰人像；无法提取时返回 `422 IDENTITY_DOCUMENT_NO_FACE`（护照返回 `IDENTITY_PASSPORT_INVALID`）；提取结果包含 512×512 JPEG 人像裁剪图与 128 维向量；
-- 年龄校验：建档与核验要求识别出可解析的 `birth_date` 且申请人已满 18 周岁；缺失或无法解析返回 `422 IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE`，未满 18 周岁返回 `422 IDENTITY_DOCUMENT_UNDERAGE`；预识别抽取 `birth_date`，可解析且未满 18 周岁时同样返回 `422 IDENTITY_DOCUMENT_UNDERAGE`；
+- 支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`；`passport` 与 `br_cnh` 允许仅传正面，其余类型缺背面返回 `400 IDENTITY_DOCUMENT_BACK_REQUIRED`；
+- 国家与证件类型：`issuing_country` 与 `document_type` 随请求进入 `CoreEngine.ExtractDocument`，模型抽取字段时一并判断；不符返回 `422 IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`，模型识别出实际证件时错误体附带 `suggested_country`/`suggested_document_type`（`br_cin`/`br_rg`/`br_cnh`/`passport`/`national_id`，与 cpay-app 证件认证页选项对应），`message` 追加应选择的国家与证件类型。未传 `issuing_country` 时护照/外国身份证只校验证件类型，巴西证件按巴西校验；`national_id` 不接受 `issuing_country=BR`（返回 422 `IDENTITY_DOCUMENT_COUNTRY_MISMATCH`）；带票据建档复用 verify 已校验的结果，并校验签发国与票据一致；
+- 正面人像门禁：预识别、只读核验与建档在调用大模型之前检查正面是否有清晰人像——`face.Engine.ExtractDocumentPortrait` 在 YuNet 检测阈值 0.6、五点关键点有效、人脸区域非空与 SFace 向量有效之外，还校验质量门槛：检测置信度 ≥0.70、眼距 ≥20px、对齐人像亮度 35~225、对比度 ≥12、清晰度（112×112 灰度拉普拉斯方差）≥20、五官几何与反光/过曝（亮度 >165 且对比度 <25）；原图方向不通过时依次尝试顺时针旋转 90/180/270° 的正面图做多方向检测（仅用于人像检测与裁剪，不改写送大模型的图片）；没有清晰人像时不调用大模型，直接返回 `422 IDENTITY_DOCUMENT_NO_FACE`（护照 `IDENTITY_PASSPORT_INVALID`），检出但质量不达标返回 `422 IDENTITY_DOCUMENT_LOW_QUALITY`（护照 `IDENTITY_PASSPORT_LOW_QUALITY`）；照片模糊与正反面顺序相反都表现为正面没有清晰人像，`IDENTITY_DOCUMENT_NO_FACE` 的文案同时提示两种情况。门禁通过后得到 512×512 JPEG 人像裁剪图与 128 维向量，建档直接复用；旧档案回填仍用不做质量门槛的 `ExtractPortrait`；门禁只评价正面人像的可提取性与向量质量（服务后续人脸认证比对），不单独检查整张证件清晰度，整张证件文字/版面不清晰只在模型字段识别失败（字段不可读/缺失）时打回；
+- 有效期：预识别、只读核验与建档在识别出有效期且已过期时返回 `422 IDENTITY_DOCUMENT_EXPIRED`（护照 `IDENTITY_PASSPORT_EXPIRED`），到期日当天起算过期；有效期缺失或无法解析不判定过期；预识别中国家/证件类型不符优先于过期；
+- 年龄校验：建档与核验要求识别出可解析的 `birth_date` 且申请人已满 18 周岁；缺失或无法解析返回 `422 IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE`，未满 18 周岁返回 `422 IDENTITY_DOCUMENT_UNDERAGE`；预识别抽取 `birth_date`，可解析且未满 18 周岁时同样返回 `422 IDENTITY_DOCUMENT_UNDERAGE`（排在过期之后）；
 - 号码规则：`passport` 与 `national_id` 允许未识别到证件号（跳过查重，指纹写 `NULL`）；其余类型缺失/非法返回 `422 IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID`；
 - 姓名规则：仅在携带 `X-Identity-Include-Document-Fields` 时强校验姓名非空（缺失返回 `422 IDENTITY_DOCUMENT_FIELDS_UNREADABLE`）；
 - 并发首建：事务内再次检查 `operation_id` 快照，发生唯一冲突时回读已提交快照或返回 `409 IDENTITY_EXISTS`。
 
-证件图归档规格：上传的证件图在预识别、只读核验、建档入口先经 `face.ArchiveJPEG` 处理，识别与人像提取都使用归档后的证件图。规格是长边 ≤1280 的 JPEG（质量 90，透明铺白底，按 EXIF 方向摆正）；长边超过 1280 的图等比缩到 1280，不放大；压完没有变小的图、解不开的图都保留上传原图，不阻断请求。
+证件图归档规格：上传的证件图在预识别、只读核验、建档入口先经 `imageutil.ArchiveJPEG` 处理，识别与人像提取都使用归档后的证件图。规格是长边 ≤1280 的 JPEG（质量 90，透明铺白底，按 EXIF 方向摆正）；长边超过 1280 的图等比缩到 1280，不放大；压完没有变小的图、解不开的图都保留上传原图，不阻断请求。
 
-档案存储：核验/建档从方向归一后的证件图提取人像，`public.identity_profiles` 只保存人脸照片（512×512 JPEG 质量 90，`face_portrait_base64` 简单 base64）与人脸向量（独立列 `face_embedding` 明文 JSON 数组），不保存证件字段 JSON、证件正反面完整照片、认证自拍与三相抓拍完整照片；建档历史 `identity_history.photos_enc` 只记录同一份人像裁剪图（`document_portrait`）。旧档案仍保留原证件字段 JSON、证件照、认证照与抓拍字段，读取与认证比对兼容旧路径。
+档案存储：核验/建档从归档证件图提取人像（原图方向不通过时依次尝试 90/180/270° 旋转做多方向人像检测，不做 doc-ori 方向归一），`public.identity_profiles` 只保存人脸照片（512×512 JPEG 质量 90，`face_portrait_base64` 简单 base64）与人脸向量（独立列 `face_embedding` 明文 JSON 数组），不保存证件字段 JSON、证件正反面完整照片、认证自拍与三相抓拍完整照片；建档历史 `identity_history.photos_enc` 只记录同一份人像裁剪图（`document_portrait`）。旧档案仍保留原证件字段 JSON、证件照、认证照与抓拍字段，读取与认证比对兼容旧路径。
 
 长边上限与大模型 OCR 侧一致（模型请求前同样把长边缩到 1280、JPEG 质量 100），归档后的图送模型时不二次缩放。HMAC 回执、票据摘要、同图判定与证件摘要仍按上传原图计算。抓拍认证写入的历史照片（参考照与动作帧）不在档案存储范围内。
 
@@ -72,26 +73,33 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["POST /documents/preview<br/>X-API-Key + document_type + issuing_country + front(/back)"] --> B["鉴权 + 类型/正反面校验"]
+    A["POST /documents/preview<br/>X-API-Key + document_type + issuing_country + front(/back)"] --> B["鉴权 + 类型/正反面校验 + 归档图"]
     B --> C{"正反面字节相同?"}
     C -->|是且非 br_cnh| D["200 返回空字段"]
-    C -->|否 或 br_cnh 忽略 back| E["CoreEngine.ExtractPreview（模型抽取 name/cpf 并校验国家与证件类型）"]
+    C -->|否 或 br_cnh 忽略 back| P{"正面有清晰人像?<br/>（不调用大模型）"}
+    P -->|否| Q["422 IDENTITY_DOCUMENT_NO_FACE / IDENTITY_DOCUMENT_LOW_QUALITY<br/>（护照 IDENTITY_PASSPORT_INVALID / IDENTITY_PASSPORT_LOW_QUALITY）"]
+    P -->|是| E["CoreEngine.ExtractPreview（模型抽取 name/cpf/birth_date/valid_until 并校验国家与证件类型）"]
     E --> F{"国家或证件类型不匹配?"}
     F -->|是| G["422 IDENTITY_DOCUMENT_COUNTRY_MISMATCH / IDENTITY_DOCUMENT_TYPE_MISMATCH"]
-    F -->|否| H{"输出截断或解析失败?"}
+    F -->|否| X{"识别出有效期且已过期?"}
+    X -->|是| Y["422 IDENTITY_DOCUMENT_EXPIRED / IDENTITY_PASSPORT_EXPIRED"]
+    X -->|否| AG{"可解析出生日期且未满 18 周岁?"}
+    AG -->|是| U["422 IDENTITY_DOCUMENT_UNDERAGE"]
+    AG -->|否| H{"输出截断或解析失败?"}
     H -->|是| D
     H -->|否| I["200 返回 {full_name, document_number: 空, cpf}"]
 ```
 
-要点：不传 `user_id`，不写档案与历史；只识别姓名与 CPF（CPF 仅卡面印刷且校验位有效时返回，无 CPF 为空字符串、可由用户手填），不提取证件号（`document_number` 固定空字符串）；模型按 `issuing_country` 与 `document_type` 判断证件是否符合所选国家与证件类型，不匹配返回 422 并附带 `suggested_country`/`suggested_document_type` 建议字段；已上传的正反面一起送模型；仅请求参数非法或引擎不可用返回其它非 200。
+要点：不传 `user_id`，不写档案与历史；识别前先做正面人像门禁，没有清晰人像直接 422 且不调用大模型；只识别姓名与 CPF（CPF 仅卡面印刷且校验位有效时返回，无 CPF 为空字符串、可由用户手填），不提取证件号（`document_number` 固定空字符串）；模型按 `issuing_country` 与 `document_type` 判断证件是否符合所选国家与证件类型，不匹配返回 422 并附带 `suggested_country`/`suggested_document_type` 建议字段；识别出有效期且已过期、或可解析出生日期且未满 18 周岁时返回 422（国家/证件类型不符优先，其次过期）；已上传的正反面一起送模型；请求参数非法或引擎不可用返回其它非 200。
 
 ## 只读核验与票据复用
 
 ```mermaid
 flowchart TD
-    A["POST /documents/verify<br/>X-API-Key + user_id + document_type + issuing_country + front(/back)"] --> B["参数/正反面/字节相同校验"]
-    B --> C["CoreEngine.ExtractDocument（OCR + 国家/类型校验 + 清晰人像提取与向量）"]
-    C --> D["校验国家与证件类型 + 清晰人像 + 姓名 + 有效期 + 年龄 + 号码"]
+    A["POST /documents/verify<br/>X-API-Key + user_id + document_type + issuing_country + front(/back)"] --> B["参数/正反面/字节相同校验 + 归档图"]
+    B --> C{"正面有清晰人像?<br/>（不调用大模型）"}
+    C -->|否| C1["422 IDENTITY_DOCUMENT_NO_FACE / IDENTITY_DOCUMENT_LOW_QUALITY（护照 PASSPORT_*）"]
+    C -->|是| D["CoreEngine.ExtractDocument：校验国家与证件类型 + 有效期 + 年龄 + 号码 + 姓名"]
     D -->|失败| E["422 打回"]
     D -->|通过| F["检查指纹重复 + 用户是否已绑定"]
     F -->|冲突| G["409 打回"]
@@ -206,7 +214,7 @@ flowchart LR
     S["app.Service"] --> I{"app.Engine 端口"}
     I --> C["infra.CoreEngine（生产）"]
     C --> F["internal/core/face"]
-    C --> O["internal/core/ocr/kie"]
+    C --> O["internal/core/ocr/document"]
 ```
 
 ## 关键错误码
@@ -222,7 +230,7 @@ flowchart LR
 | 档案 / 历史 / 回调不存在 | `IDENTITY_NOT_FOUND` / `IDENTITY_HISTORY_NOT_FOUND` / `IDENTITY_CALLBACK_NOT_FOUND` | 404 |
 | 用户已绑其他证件 | `IDENTITY_EXISTS` | 409 |
 | 同证件号已录入 | `IDENTITY_DOCUMENT_ALREADY_RECORDED` | 409 |
-| 已认证 / 未认证模式冲突 | `IDENTITY_ALREADY_AUTHENTICATED` / `IDENTITY_NOT_AUTHENTICATED` | 409 |
+| 模式冲突：未绑定证件 authenticate / 已认证 authenticate / 未认证 verify | `IDENTITY_DOCUMENT_REQUIRED` / `IDENTITY_ALREADY_AUTHENTICATED` / `IDENTITY_NOT_AUTHENTICATED` | 409 |
 | 核验票据无效或与提交不匹配 | `IDENTITY_VERIFICATION_INVALID` | 409 |
 | 会话已完成 / 处理中 | `IDENTITY_SESSION_USED` / `FACE_EMBED_BUSY` | 409 |
 | 活体挑战无效、已消费或编号/nonce 不匹配 | `LIVENESS_CHALLENGE_INVALID` | 409 |
@@ -231,9 +239,10 @@ flowchart LR
 | 档案并发变化或条件删除不匹配 | `IDENTITY_CHANGED` | 412 |
 | 正反面字节相同 | `IDENTITY_DOCUMENT_DUPLICATE_SIDES` | 422 |
 | 证件签发国家/类型与所选不符 | `IDENTITY_DOCUMENT_COUNTRY_MISMATCH` / `IDENTITY_DOCUMENT_TYPE_MISMATCH`（可附 `suggested_country`/`suggested_document_type`） | 422 |
-| 证件无人像 / 护照无效 | `IDENTITY_DOCUMENT_NO_FACE` / `IDENTITY_PASSPORT_INVALID` | 422 |
+| 正面无清晰人像（照片不清晰或正反面顺序相反）/ 护照无效 | `IDENTITY_DOCUMENT_NO_FACE` / `IDENTITY_PASSPORT_INVALID` | 422 |
+| 证件人像不清晰（模糊/反光/过小）/ 护照人像不清晰 | `IDENTITY_DOCUMENT_LOW_QUALITY` / `IDENTITY_PASSPORT_LOW_QUALITY` | 422 |
 | 活体动作未按要求完成 / 静默活体失败 | `LIVENESS_ACTION_MISMATCH` / `FACE_DEMO_LIVENESS_FAILED` | 422 |
-| 证件 / 护照已过期 | `IDENTITY_DOCUMENT_EXPIRED` / `IDENTITY_PASSPORT_EXPIRED` | 422 |
+| 证件 / 护照已过期（预识别、核验、建档） | `IDENTITY_DOCUMENT_EXPIRED` / `IDENTITY_PASSPORT_EXPIRED` | 422 |
 | 出生日期不可读 / 未满 18 周岁 | `IDENTITY_DOCUMENT_BIRTH_DATE_UNREADABLE` / `IDENTITY_DOCUMENT_UNDERAGE` | 422 |
 | 号码缺失 / 非法 / 字段不可读 | `IDENTITY_DOCUMENT_NUMBER_REQUIRED` / `IDENTITY_DOCUMENT_NUMBER_INVALID` / `IDENTITY_DOCUMENT_FIELDS_UNREADABLE` | 422 |
 | 活体帧无人脸 | `FACE_DEMO_NO_FACE` | 422 |

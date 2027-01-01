@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"veriface/internal/app"
-	"veriface/internal/core/face"
+	"veriface/internal/core/imageutil"
 	"veriface/internal/domain"
 	"veriface/internal/infra"
 )
@@ -35,7 +35,7 @@ func TestSaveDocumentStoresPortraitAndEmbedding(t *testing.T) {
 	}
 
 	// 识别仍使用归档规格的证件图：长边超 1280 的正面被缩到 1280x960 再送引擎。
-	if cfg, format, err := image.DecodeConfig(bytes.NewReader(g.engine.lastDocumentFront)); err != nil || format != "jpeg" || cfg.Width != face.ArchiveMaxSide || cfg.Height != 960 {
+	if cfg, format, err := image.DecodeConfig(bytes.NewReader(g.engine.lastDocumentFront)); err != nil || format != "jpeg" || cfg.Width != imageutil.ArchiveMaxSide || cfg.Height != 960 {
 		t.Fatalf("引擎收到的正面不是归档图：%s %dx%d %v", format, cfg.Width, cfg.Height, err)
 	}
 	var history infra.IdentityHistoryRow
@@ -112,7 +112,7 @@ func TestVerifyAndSaveUseSameArchivedImage(t *testing.T) {
 	if apiErr != nil || preview.FullName != g.engine.fullName {
 		t.Fatalf("preview: %+v %+v", preview, apiErr)
 	}
-	if cfg, format, err := image.DecodeConfig(bytes.NewReader(g.engine.lastPreviewFront)); err != nil || format != "jpeg" || cfg.Width != face.ArchiveMaxSide || cfg.Height != 960 {
+	if cfg, format, err := image.DecodeConfig(bytes.NewReader(g.engine.lastPreviewFront)); err != nil || format != "jpeg" || cfg.Width != imageutil.ArchiveMaxSide || cfg.Height != 960 {
 		t.Fatalf("预识别收到的不是归档图：%s %dx%d %v", format, cfg.Width, cfg.Height, err)
 	}
 

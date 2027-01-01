@@ -100,13 +100,17 @@ func TestSessionModeRules(t *testing.T) {
 		t.Fatalf("未知模式应拒绝: %v", apiErr)
 	}
 	now := time.Now().UTC()
-	unauthenticated := &IdentityProfile{}
-	authenticated := &IdentityProfile{AuthenticatedAt: &now}
-	if apiErr := SessionModeConflict("authenticate", nil); apiErr != nil {
-		t.Fatalf("无档案不判冲突: %v", apiErr)
+	digest := "digest-1"
+	documentBound := &IdentityProfile{DocumentDigest: &digest}
+	authenticated := &IdentityProfile{DocumentDigest: &digest, AuthenticatedAt: &now}
+	if apiErr := SessionModeConflict("authenticate", nil); apiErr == nil || apiErr.Code != "IDENTITY_DOCUMENT_REQUIRED" {
+		t.Fatalf("无档案不能 authenticate: %v", apiErr)
 	}
-	if apiErr := SessionModeConflict("authenticate", unauthenticated); apiErr != nil {
-		t.Fatalf("未认证档案可 authenticate: %v", apiErr)
+	if apiErr := SessionModeConflict("authenticate", &IdentityProfile{}); apiErr == nil || apiErr.Code != "IDENTITY_DOCUMENT_REQUIRED" {
+		t.Fatalf("未绑定证件不能 authenticate: %v", apiErr)
+	}
+	if apiErr := SessionModeConflict("authenticate", documentBound); apiErr != nil {
+		t.Fatalf("已绑定证件的未认证档案可 authenticate: %v", apiErr)
 	}
 	if apiErr := SessionModeConflict("authenticate", authenticated); apiErr == nil || apiErr.Code != "IDENTITY_ALREADY_AUTHENTICATED" {
 		t.Fatalf("已认证档案不能 authenticate: %v", apiErr)
@@ -114,8 +118,11 @@ func TestSessionModeRules(t *testing.T) {
 	if apiErr := SessionModeConflict("verify", authenticated); apiErr != nil {
 		t.Fatalf("已认证档案可 verify: %v", apiErr)
 	}
-	if apiErr := SessionModeConflict("verify", unauthenticated); apiErr == nil || apiErr.Code != "IDENTITY_NOT_AUTHENTICATED" {
+	if apiErr := SessionModeConflict("verify", documentBound); apiErr == nil || apiErr.Code != "IDENTITY_NOT_AUTHENTICATED" {
 		t.Fatalf("未认证档案不能 verify: %v", apiErr)
+	}
+	if apiErr := SessionModeConflict("verify", nil); apiErr == nil || apiErr.Code != "IDENTITY_NOT_AUTHENTICATED" {
+		t.Fatalf("无档案不能 verify: %v", apiErr)
 	}
 }
 

@@ -8,7 +8,7 @@ import (
 	"image/jpeg"
 	"testing"
 
-	"veriface/internal/core/face"
+	"veriface/internal/core/imageutil"
 )
 
 func pngBytes() []byte {
@@ -25,8 +25,8 @@ func TestArchivePhotoKeepsOriginalWhenNotSmaller(t *testing.T) {
 		source := archiveTestJPEG(t, 2600, 1950, 98)
 		got, contentType := archiver.Archive(source, "image/jpeg")
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(got))
-		if err != nil || format != "jpeg" || cfg.Width != face.ArchiveMaxSide || cfg.Height != 960 {
-			t.Fatalf("归档图 = %s %dx%d %v，want jpeg %dx960", format, cfg.Width, cfg.Height, err, face.ArchiveMaxSide)
+		if err != nil || format != "jpeg" || cfg.Width != imageutil.ArchiveMaxSide || cfg.Height != 960 {
+			t.Fatalf("归档图 = %s %dx%d %v，want jpeg %dx960", format, cfg.Width, cfg.Height, err, imageutil.ArchiveMaxSide)
 		}
 		if bytes.Equal(got, source) || len(got) >= len(source) {
 			t.Fatalf("存得很精的图应被重新编码且变小：same=%v %d -> %d 字节", bytes.Equal(got, source), len(source), len(got))
@@ -48,8 +48,8 @@ func TestArchivePhotoKeepsOriginalWhenNotSmaller(t *testing.T) {
 		source := archiveNoiseJPEG(t, 3200, 2400)
 		got, _ := archiver.Archive(source, "image/jpeg")
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(got))
-		if err != nil || format != "jpeg" || cfg.Width != face.ArchiveMaxSide || cfg.Height != 960 {
-			t.Fatalf("归档图 = %s %dx%d %v，want jpeg %dx960", format, cfg.Width, cfg.Height, err, face.ArchiveMaxSide)
+		if err != nil || format != "jpeg" || cfg.Width != imageutil.ArchiveMaxSide || cfg.Height != 960 {
+			t.Fatalf("归档图 = %s %dx%d %v，want jpeg %dx960", format, cfg.Width, cfg.Height, err, imageutil.ArchiveMaxSide)
 		}
 	})
 

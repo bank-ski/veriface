@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"testing"
+	"time"
 
 	"veriface/internal/domain"
 )
@@ -112,14 +113,19 @@ func TestPreviewDocument(t *testing.T) {
 		body.FullName != "" || body.DocumentNumber != "" || body.CPF != "" {
 		t.Fatalf("重复正反面应返回空字段: %+v %v", body, apiErr)
 	}
-	// 过期同样降级为空字段。
+	// 识别出有效期且已过期：预识别直接打回，护照使用独立的护照错误码。
 	service.Engine = stubEngine{preview: &domain.DocumentPreviewOutcome{FullName: "X", IsExpired: true}}
-	if body, apiErr := service.PreviewDocument(context.Background(), "br_cin", "BR", front, "image/png", back, "image/png"); apiErr != nil ||
-		body.FullName != "" {
-		t.Fatalf("过期应返回空字段: %+v %v", body, apiErr)
+	if _, apiErr := service.PreviewDocument(context.Background(), "br_cin", "BR", front, "image/png", back, "image/png"); apiErr == nil ||
+		apiErr.Code != "IDENTITY_DOCUMENT_EXPIRED" || apiErr.Status != 422 {
+		t.Fatalf("过期预识别应拒绝: %v", apiErr)
+	}
+	if _, apiErr := service.PreviewDocument(context.Background(), "passport", "US", front, "image/png", nil, ""); apiErr == nil ||
+		apiErr.Code != "IDENTITY_PASSPORT_EXPIRED" || apiErr.Status != 422 {
+		t.Fatalf("过期护照预识别应拒绝: %v", apiErr)
 	}
 	// 预识别识别出可解析的出生日期时校验未满 18 周岁；不可读仍保持降级。
-	service.Engine = stubEngine{preview: &domain.DocumentPreviewOutcome{FullName: "X", BirthDate: "29/12/2008"}}
+	minorBirthDate := time.Now().UTC().AddDate(-17, 0, 1).Format("02/01/2006")
+	service.Engine = stubEngine{preview: &domain.DocumentPreviewOutcome{FullName: "X", BirthDate: minorBirthDate}}
 	if _, apiErr := service.PreviewDocument(context.Background(), "br_cin", "BR", front, "image/png", back, "image/png"); apiErr == nil ||
 		apiErr.Code != "IDENTITY_DOCUMENT_UNDERAGE" || apiErr.Status != 422 {
 		t.Fatalf("未满18周岁预识别应拒绝: %v", apiErr)
@@ -143,11 +149,16 @@ func TestPreviewDocumentReturnsMismatchErrorsAndPassesCountry(t *testing.T) {
 	}{
 		{"IDENTITY_DOCUMENT_COUNTRY_MISMATCH", 422},
 		{"IDENTITY_DOCUMENT_TYPE_MISMATCH", 422},
+		// 正面人像门禁的打回原因由引擎经 ErrorCode 返回，预识别原样透传。
+		{"IDENTITY_DOCUMENT_NO_FACE", 422},
+		{"IDENTITY_DOCUMENT_LOW_QUALITY", 422},
+		{"IDENTITY_PASSPORT_INVALID", 422},
+		{"IDENTITY_PASSPORT_LOW_QUALITY", 422},
 	} {
 		service := &Service{Engine: stubEngine{preview: &domain.DocumentPreviewOutcome{ErrorCode: tc.code}}}
 		if _, apiErr := service.PreviewDocument(context.Background(), "br_cin", "BR", front, "image/png", back, "image/png"); apiErr == nil ||
 			apiErr.Code != tc.code || apiErr.Status != tc.status {
-			t.Fatalf("mismatch %s: %v", tc.code, apiErr)
+			t.Fatalf("reject %s: %v", tc.code, apiErr)
 		}
 	}
 
@@ -161,38 +172,27 @@ func TestPreviewDocumentReturnsMismatchErrorsAndPassesCountry(t *testing.T) {
 	}
 }
 
-func TestPreviewAndVerifyAcceptLayoutAliases(t *testing.T) {
+// TestPreviewAndVerifyRejectHistoricalTypeAliases 验证历史版式别名不再是合法证件类型：
+// 预识别与核验直接 400 IDENTITY_INVALID，且不调用引擎。
+func TestPreviewAndVerifyRejectHistoricalTypeAliases(t *testing.T) {
 	front := pngBytes()
 	back := append(pngBytes(), 1)
-
-	engine := &countingEngine{}
-	service := &Service{Engine: engine}
-	if _, apiErr := service.PreviewDocument(context.Background(), "br_rg_2018", "BR", front, "image/png", back, "image/png"); apiErr != nil {
-		t.Fatalf("br_rg_2018 预识别失败: %v", apiErr)
-	}
-	if engine.lastPreviewType != "br_rg" {
-		t.Fatalf("引擎应收到基础类型 br_rg，实际 %q", engine.lastPreviewType)
-	}
-
-	// br_cnh_legacy 归并到 br_cnh，允许缺背面。
-	engine = &countingEngine{}
-	service.Engine = engine
-	if _, apiErr := service.PreviewDocument(context.Background(), "br_cnh_legacy", "BR", front, "image/png", nil, ""); apiErr != nil {
-		t.Fatalf("br_cnh_legacy 缺背面应允许: %v", apiErr)
-	}
-	if engine.lastPreviewType != "br_cnh" {
-		t.Fatalf("引擎应收到基础类型 br_cnh，实际 %q", engine.lastPreviewType)
-	}
-
-	// 核验入口同样把归并后的基础类型传给引擎；字段不可读时在查库前返回。
-	engine = &countingEngine{extracted: &domain.DocumentExtractionOutcome{Success: false, ErrorCode: "IDENTITY_DOCUMENT_FIELDS_UNREADABLE"}}
-	service.Engine = engine
-	if _, apiErr := service.VerifyDocument(context.Background(), &domain.AuthenticatedCaller{}, "user-1",
-		"br_cnh_legacy_denatran", "BR", front, "image/png", nil, ""); apiErr == nil || apiErr.Code != "IDENTITY_DOCUMENT_FIELDS_UNREADABLE" {
-		t.Fatalf("核验别名应调用引擎并返回字段错误: %v", apiErr)
-	}
-	if engine.lastDocumentType != "br_cnh" {
-		t.Fatalf("引擎应收到基础类型 br_cnh，实际 %q", engine.lastDocumentType)
+	for _, alias := range []string{
+		"br_cin_2022", "br_rg_sp_1983", "br_rg_2018", "br_rg_legacy", "br_rg_legacy_MG",
+		"br_cnh_2025", "br_cnh_legacy", "br_cnh_legacy_denatran",
+	} {
+		engine := &countingEngine{}
+		service := &Service{Engine: engine}
+		if _, apiErr := service.PreviewDocument(context.Background(), alias, "BR", front, "image/png", back, "image/png"); apiErr == nil || apiErr.Code != "IDENTITY_INVALID" {
+			t.Fatalf("预识别应拒绝历史别名 %q: %v", alias, apiErr)
+		}
+		if _, apiErr := service.VerifyDocument(context.Background(), &domain.AuthenticatedCaller{}, "user-1",
+			alias, "BR", front, "image/png", back, "image/png"); apiErr == nil || apiErr.Code != "IDENTITY_INVALID" {
+			t.Fatalf("核验应拒绝历史别名 %q: %v", alias, apiErr)
+		}
+		if engine.previewCalls != 0 || engine.documentCalls != 0 {
+			t.Fatalf("历史别名 %q 不应调用引擎，preview=%d document=%d", alias, engine.previewCalls, engine.documentCalls)
+		}
 	}
 }
 

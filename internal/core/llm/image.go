@@ -3,14 +3,11 @@ package llm
 import (
 	"bytes"
 	"image"
-	"image/color"
 	"image/jpeg"
-	_ "image/png"
 	"log/slog"
 	"math"
 
-	xdraw "golang.org/x/image/draw"
-	_ "golang.org/x/image/webp"
+	"veriface/internal/core/imageutil"
 )
 
 // DefaultImageMaxSide 是大模型请求前的图片长边上限。实测 2304×1728
@@ -24,7 +21,7 @@ func PrepareImage(raw []byte, maxSide int) []byte {
 	if maxSide <= 0 || len(raw) == 0 {
 		return raw
 	}
-	src, _, err := image.Decode(bytes.NewReader(raw))
+	src, _, err := imageutil.Decode(raw)
 	if err != nil {
 		slog.Warn("图片预处理解码失败，使用原图", "err", err)
 		return raw
@@ -49,8 +46,8 @@ func PrepareImage(raw []byte, maxSide int) []byte {
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	// 透明区域铺白底，避免 JPEG 编码成黑色。
-	xdraw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, xdraw.Src)
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, b, xdraw.Over, nil)
+	srcRGBA := imageutil.ToRGBAOnWhite(src)
+	imageutil.ScaleCatmullRomRGBA(dst, dst.Bounds(), srcRGBA, srcRGBA.Bounds())
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 100}); err != nil {
 		slog.Warn("图片预处理编码失败，使用原图", "err", err)

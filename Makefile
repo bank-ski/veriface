@@ -2,7 +2,8 @@ SHELL := /bin/bash
 
 GO ?= go
 CGO_ENABLED ?= 0
-export CGO_ENABLED
+GOEXPERIMENT ?= simd
+export CGO_ENABLED GOEXPERIMENT
 
 .PHONY: help fmt vet build build-simd test test-simd lint check
 
@@ -31,7 +32,7 @@ test:
 	$(GO) test ./...
 
 test-simd:
-	GOEXPERIMENT=simd $(GO) test ./internal/core/ocr/fraud
+	GOEXPERIMENT=simd $(GO) test ./internal/lab/fraud
 
 lint:
 	golangci-lint run -c .golangci.yml ./...

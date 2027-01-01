@@ -154,3 +154,52 @@ func TestPreviewHTTPMismatchReturns422WithErrorCode(t *testing.T) {
 		t.Fatalf("mismatch message missing suggestion: %q", message)
 	}
 }
+
+// TestPreviewHTTPPortraitRejectReturns422 验证正面没有清晰人像时预识别返回 422 与错误码，
+// 文案同时提示照片不清晰与前后顺序相反。
+func TestPreviewHTTPPortraitRejectReturns422(t *testing.T) {
+	server := &Server{
+		Config: Config{RateLimitPerMinute: 120},
+		Auth:   staticAuth{key: "ik_test", tenant: uuid.New()},
+		Service: &app.Service{Engine: previewEngine{preview: &domain.DocumentPreviewOutcome{
+			ErrorCode: "IDENTITY_DOCUMENT_NO_FACE",
+		}}},
+	}
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	_ = writer.WriteField("document_type", "br_cin")
+	_ = writer.WriteField("issuing_country", "BR")
+	for _, name := range []string{"front", "back"} {
+		part, err := writer.CreateFormFile(name, name+".jpg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(append(pngBytes(), byte(len(name)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/identities/documents/preview", body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	request.Header.Set("X-API-Key", "ik_test")
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("preview status %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var response map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response["code"] != "IDENTITY_DOCUMENT_NO_FACE" || response["status"] != "error" {
+		t.Fatalf("unexpected portrait reject response: %v", response)
+	}
+	message, _ := response["message"].(string)
+	if message != "证件照片不清晰或者照片前后顺序相反，请重新上传。" {
+		t.Fatalf("unexpected portrait reject message: %q", message)
+	}
+}

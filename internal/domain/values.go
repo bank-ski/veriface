@@ -61,13 +61,14 @@ type DocumentExtractionOutcome struct {
 }
 
 // DocumentPreviewOutcome 是仅识别不建档的预识别结果；未识别项为空字符串。
-// ErrorCode 非空表示预识别被证件国家/类型校验阻断，调用方按错误目录返回。
+// ErrorCode 非空表示预识别被打回（正面无清晰人像、国家/证件类型不符或证件已过期），
+// 调用方按错误目录返回。
 type DocumentPreviewOutcome struct {
 	FullName              string
 	DocumentNumber        string
 	CPF                   string
 	BirthDate             string // 预识别抽取的出生日期原文，仅用于未满 18 周岁校验
-	IsExpired             bool
+	IsExpired             bool   // 识别出有效期且已过期
 	ErrorCode             string
 	SuggestedCountry      string // 国家/类型不符时模型识别出的实际签发国（ISO 3166-1 alpha-2）
 	SuggestedDocumentType string // 国家/类型不符时模型识别出的实际证件类型

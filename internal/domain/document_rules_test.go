@@ -165,9 +165,6 @@ func TestResolvePreviewFields(t *testing.T) {
 	if fields.FullName != "MARIA SOUZA" || fields.DocumentNumber != "" || fields.CPF != "52998224725" {
 		t.Fatalf("预识别只应返回姓名与 CPF: %+v", fields)
 	}
-	if expired := ResolvePreviewFields(&DocumentPreviewOutcome{FullName: "X", DocumentNumber: "123", IsExpired: true}); expired != (DocumentFields{}) {
-		t.Fatalf("过期应降级为空字段: %+v", expired)
-	}
 	if nilFields := ResolvePreviewFields(nil); nilFields != (DocumentFields{}) {
 		t.Fatalf("nil 应降级为空字段: %+v", nilFields)
 	}
@@ -245,9 +242,10 @@ func TestValidateDocumentIssuingCountry(t *testing.T) {
 		{"br_cin", "US", "IDENTITY_DOCUMENT_COUNTRY_MISMATCH"},
 		{"br_rg", "US", "IDENTITY_DOCUMENT_COUNTRY_MISMATCH"},
 		{"br_cnh", "US", "IDENTITY_DOCUMENT_COUNTRY_MISMATCH"},
-		{"cn_resident_id", "US", "IDENTITY_DOCUMENT_COUNTRY_MISMATCH"},
 		{"passport", "US", ""},
 		{"national_id", "JP", ""},
+		{"national_id", "", ""},
+		{"national_id", "BR", "IDENTITY_DOCUMENT_COUNTRY_MISMATCH"},
 	} {
 		apiErr := ValidateDocumentIssuingCountry(tc.documentType, tc.country)
 		if tc.wantCode == "" {
@@ -271,7 +269,6 @@ func TestNormalizeDocumentSuggestion(t *testing.T) {
 		{"", "br_cin", "BR", "br_cin"},
 		{"br", "cnh", "BR", "br_cnh"},
 		{"US", "passport", "US", "passport"},
-		{"CN", "cn_resident_id", "CN", "national_id"},
 		{"CN", "national_id", "CN", "national_id"},
 		{"BR", "national_id", "", ""},
 		{"US", "br_rg", "", ""},

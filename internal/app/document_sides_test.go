@@ -11,8 +11,8 @@ import (
 	"net/http"
 	"testing"
 
-	"veriface/internal/core/ocr/fraud"
 	"veriface/internal/domain"
+	"veriface/internal/lab/fraud"
 )
 
 // syntheticSourceDoc 生成带纹理与细节块的确定性合成证件图，供正反面校验用例使用。

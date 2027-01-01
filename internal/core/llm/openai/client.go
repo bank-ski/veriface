@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -116,12 +117,60 @@ func (c *Client) Chat(ctx context.Context, images [][]byte, prompt string, maxTo
 }
 
 // ChatJSON 按供应商的结构化输出方式约束响应。
-func (c *Client) ChatJSON(ctx context.Context, images [][]byte, prompt string, maxTokens int, _ []string) (llm.Result, error) {
-	var format map[string]any
-	if c.responseFormat == ResponseFormatJSONObject {
-		format = map[string]any{"type": "json_object"}
+// json_schema 请求被 4xx 拒绝时回退一次 json_object，兼容不支持 JSON Schema 的路由端点。
+func (c *Client) ChatJSON(ctx context.Context, images [][]byte, prompt string, maxTokens int, fields []string) (llm.Result, error) {
+	switch c.responseFormat {
+	case ResponseFormatJSONObject:
+		return c.generate(ctx, images, prompt, maxTokens, map[string]any{"type": "json_object"})
+	case ResponseFormatJSONSchema:
+		schema := jsonSchemaFormat(fields)
+		if schema == nil {
+			return c.generate(ctx, images, prompt, maxTokens, map[string]any{"type": "json_object"})
+		}
+		result, err := c.generate(ctx, images, prompt, maxTokens, schema)
+		if err == nil {
+			return result, nil
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Kind != KindRejected {
+			return result, err
+		}
+		slog.Warn("JSON Schema 请求被拒，回退 json_object", "model", c.modelName, "status", apiErr.Status)
+		return c.generate(ctx, images, prompt, maxTokens, map[string]any{"type": "json_object"})
+	default:
+		return c.generate(ctx, images, prompt, maxTokens, nil)
 	}
-	return c.generate(ctx, images, prompt, maxTokens, format)
+}
+
+// jsonSchemaFormat 按字段生成严格对象 Schema：每个字段均为必填字符串，禁止额外字段。
+func jsonSchemaFormat(fields []string) map[string]any {
+	properties := make(map[string]any, len(fields))
+	required := make([]string, 0, len(fields))
+	seen := make(map[string]bool, len(fields))
+	for _, field := range fields {
+		if field == "" || seen[field] {
+			continue
+		}
+		seen[field] = true
+		properties[field] = map[string]any{"type": "string"}
+		required = append(required, field)
+	}
+	if len(required) == 0 {
+		return nil
+	}
+	return map[string]any{
+		"type": "json_schema",
+		"json_schema": map[string]any{
+			"name":   "document_fields",
+			"strict": true,
+			"schema": map[string]any{
+				"type":                 "object",
+				"properties":           properties,
+				"required":             required,
+				"additionalProperties": false,
+			},
+		},
+	}
 }
 
 func (c *Client) generate(ctx context.Context, images [][]byte, prompt string, maxTokens int, format map[string]any) (llm.Result, error) {

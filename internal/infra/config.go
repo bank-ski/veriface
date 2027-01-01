@@ -25,7 +25,6 @@ type Config struct {
 	EncryptionKeyPrevious string
 
 	FaceModelDir string // FACE_MODEL_DIR，默认 models/face
-	OCRModelDir  string // OCR_MODEL_DIR，默认 models/ppocr（doc_ori.onnx 方向分类）
 	// OCRProvider 选择模型服务供应商（OCR_PROVIDER），空值按默认云端供应商 openrouter；供应商是否内置由启动校验确认。
 	OCRProvider string
 	// OCRBaseURL / OCRModel / OCRTimeout 覆盖供应商默认值（OCR_BASE_URL / OCR_MODEL /
@@ -124,7 +123,6 @@ func LoadConfig() Config {
 		EncryptionKey:         os.Getenv("ENCRYPTION_KEY"),
 		EncryptionKeyPrevious: os.Getenv("ENCRYPTION_KEY_PREVIOUS"),
 		FaceModelDir:          envStr("FACE_MODEL_DIR", "models/face"),
-		OCRModelDir:           envStr("OCR_MODEL_DIR", "models/ppocr"),
 		OCRProvider:           strings.ToLower(strings.TrimSpace(envStr("OCR_PROVIDER", "openrouter"))),
 		OCRBaseURL:            strings.TrimSpace(os.Getenv("OCR_BASE_URL")),
 		OCRModel:              strings.TrimSpace(os.Getenv("OCR_MODEL")),

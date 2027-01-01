@@ -10,14 +10,23 @@ func ValidateSessionMode(mode string) *APIError {
 	return nil
 }
 
-// SessionModeConflict 按档案认证状态判定模式冲突：已认证不能再 authenticate，未认证不能 verify。
+// SessionModeConflict 按档案状态判定模式冲突：authenticate 需要已绑定证件的未认证档案，
+// verify 需要已完成人脸认证的档案；档案不存在时同样按未满足前提拒绝。
 func SessionModeConflict(mode string, profile *IdentityProfile) *APIError {
 	if profile == nil {
+		switch mode {
+		case "authenticate":
+			return NewError("IDENTITY_DOCUMENT_REQUIRED")
+		case "verify":
+			return NewError("IDENTITY_NOT_AUTHENTICATED")
+		}
 		return nil
 	}
 	switch {
 	case mode == "authenticate" && profile.AuthenticatedAt != nil:
 		return NewError("IDENTITY_ALREADY_AUTHENTICATED")
+	case mode == "authenticate" && !profile.DocumentBound():
+		return NewError("IDENTITY_DOCUMENT_REQUIRED")
 	case mode == "verify" && profile.AuthenticatedAt == nil:
 		return NewError("IDENTITY_NOT_AUTHENTICATED")
 	}

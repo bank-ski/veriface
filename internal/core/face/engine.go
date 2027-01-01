@@ -19,17 +19,17 @@ const (
 	portraitJPEGQuality = 90
 )
 
-// Config configures the face engine.
+// Config 配置人脸引擎。
 type Config struct {
 	ModelDir           string
-	SkipModelCheck     bool // local face-server development only
+	SkipModelCheck     bool // 仅本地 face-server 开发使用
 	DetectionThreshold float64
 	NMSThreshold       float64
 	AnalysisThreshold  float64
 	LivenessCropScale  float64
 }
 
-// DefaultConfig returns the thresholds used by the reference service.
+// DefaultConfig 返回参考服务使用的阈值。
 func DefaultConfig(modelDir string) Config {
 	return Config{
 		ModelDir:           modelDir,
@@ -40,7 +40,7 @@ func DefaultConfig(modelDir string) Config {
 	}
 }
 
-// Engine runs YuNet, SFace and MiniFASNetV2 through ONNX Runtime.
+// Engine 通过 ONNX Runtime 运行 YuNet、SFace 与 MiniFASNetV2。
 type Engine struct {
 	cfg Config
 	det *execModel
@@ -48,8 +48,8 @@ type Engine struct {
 	fas *execModel
 }
 
-// New loads the three models.
-func New(cfg Config) (*Engine, error) {
+// NewEngine 加载三个模型。
+func NewEngine(cfg Config) (*Engine, error) {
 	det, err := loadModel(cfg, yunetModel)
 	if err != nil {
 		return nil, fmt.Errorf("load yunet: %w", err)
@@ -68,17 +68,17 @@ func New(cfg Config) (*Engine, error) {
 	return &Engine{cfg: cfg, det: det, rec: rec, fas: fas}, nil
 }
 
-// Close releases the inference sessions.
+// Close 释放推理会话。
 func (e *Engine) Close() {
 	e.det.close()
 	e.rec.close()
 	e.fas.close()
 }
 
-// ModelVersion identifies the embedding space.
+// ModelVersion 标识嵌入空间版本。
 func (e *Engine) ModelVersion() string { return modelVersion }
 
-// DetectAll detects every face in one image.
+// DetectAll 检测单张图片中的所有人脸。
 func (e *Engine) DetectAll(data []byte) ([]FaceBox, error) {
 	img, err := decodeImage(data)
 	if err != nil {
@@ -87,8 +87,7 @@ func (e *Engine) DetectAll(data []byte) ([]FaceBox, error) {
 	return e.detect(img, e.cfg.DetectionThreshold)
 }
 
-// Extract returns the embedding of the largest face in data, plus every
-// detected box so callers can report where the face was.
+// Extract 返回 data 中最大人脸的嵌入，并同时返回所有检测框供调用方定位人脸。
 func (e *Engine) Extract(data []byte) ([]float32, []FaceBox, error) {
 	img, err := decodeImage(data)
 	if err != nil {
@@ -99,15 +98,52 @@ func (e *Engine) Extract(data []byte) ([]float32, []FaceBox, error) {
 }
 
 // ExtractPortrait 返回最大人脸的嵌入与证件人像裁剪图（JPEG）。
-// 检测阈值、五点关键点与嵌入有效性共同作为“清晰人像”判定。
+// 仅做检测阈值、五点关键点与嵌入有效性判定，不做质量门槛；
+// 用于旧档案回填等场景（避免低清旧证件阻断后续人脸认证）。
 func (e *Engine) ExtractPortrait(data []byte) ([]float32, []byte, []FaceBox, error) {
 	img, err := decodeImage(data)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return e.extractPortraitFromImage(img, false)
+}
+
+// ExtractDocumentPortrait 在 ExtractPortrait 基础上增加清晰度/质量检测：
+// 检测置信度、眼距、对齐人像的亮度/对比度/清晰度（112×112 拉普拉斯方差）、
+// 五官几何与反光过曝；不达标返回 *Error{Code: CodeLowQuality}。
+// 供证件预识别、只读核验与建档在调用大模型之前做正面人像门禁，并产出建档复用的人像与向量。
+func (e *Engine) ExtractDocumentPortrait(data []byte) ([]float32, []byte, []FaceBox, error) {
+	img, err := decodeImage(data)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return e.extractPortraitFromImage(img, true)
+}
+
+// ExtractDocumentPortraitWithRotation 与 ExtractDocumentPortrait 相同，但在解码后按顺时针
+// 旋转 clockwiseDegrees 度（90/180/270）的像素上检测、质量评估与裁剪。旋转在内存中重排像素，
+// 不经过 JPEG 重编码，原图字节不变。
+func (e *Engine) ExtractDocumentPortraitWithRotation(data []byte, clockwiseDegrees int) ([]float32, []byte, []FaceBox, error) {
+	degrees := ((clockwiseDegrees % 360) + 360) % 360
+	if degrees != 90 && degrees != 180 && degrees != 270 {
+		return nil, nil, nil, fmt.Errorf("不支持的旋转角度：%d", degrees)
+	}
+	img, err := decodeImage(data)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return e.extractPortraitFromImage(rotateImage(img, degrees), true)
+}
+
+func (e *Engine) extractPortraitFromImage(img *image.RGBA, checkQuality bool) ([]float32, []byte, []FaceBox, error) {
 	feat, box, boxes, err := e.extractLargest(img)
 	if err != nil {
 		return nil, nil, boxes, err
+	}
+	if checkQuality {
+		if q := evaluatePortraitQuality(img, *box); !q.Acceptable() {
+			return nil, nil, boxes, newError(CodeLowQuality, "人像质量不达标："+q.Summary())
+		}
 	}
 	crop, err := cropWithMargin(img, *box, portraitCropScale, portraitSize)
 	if err != nil {
@@ -126,29 +162,33 @@ func (e *Engine) extractLargest(img *image.RGBA) ([]float32, *FaceBox, []FaceBox
 		return nil, nil, nil, err
 	}
 	box := largestFace(boxes)
+	feat, err := e.embeddingForBox(img, box)
+	return feat, box, boxes, err
+}
+
+func (e *Engine) embeddingForBox(img *image.RGBA, box *FaceBox) ([]float32, error) {
 	if box == nil {
-		return nil, nil, boxes, newError(CodeNoFace, "未检测到人脸")
+		return nil, newError(CodeNoFace, "未检测到人脸")
 	}
 	if !box.HasLandmarks {
-		return nil, nil, boxes, newError(CodeNoFace, "关键点缺失，无法对齐")
+		return nil, newError(CodeNoFace, "关键点缺失，无法对齐")
 	}
 	if box.Area() <= 0 {
-		return nil, nil, boxes, newError(CodeNoFace, "人像区域无效")
+		return nil, newError(CodeNoFace, "人像区域无效")
 	}
 	aligned := alignCrop(img, box.Landmarks)
 	out, err := e.rec.run(toCHW(aligned, false))
 	if err != nil {
-		return nil, nil, boxes, err
+		return nil, err
 	}
 	feat := out[0].Float32
 	if !l2Normalize(feat) {
-		return nil, nil, boxes, fmt.Errorf("SFace 输出无效的人脸特征")
+		return nil, fmt.Errorf("SFace 输出无效的人脸特征")
 	}
-	return feat, box, boxes, nil
+	return feat, nil
 }
 
-// ExtractLargest picks the largest face across multiple frames and returns its
-// embedding.
+// ExtractLargest 从多帧中选择最大人脸并返回其嵌入。
 func (e *Engine) ExtractLargest(frames [][]byte) ([]float32, error) {
 	var best []float32
 	bestArea := -1.0
@@ -175,8 +215,7 @@ func (e *Engine) ExtractLargest(frames [][]byte) ([]float32, error) {
 	return best, nil
 }
 
-// CheckLiveness votes across frames: any attack frame yields spoof, otherwise
-// the live ratio separates real from fuzzy.
+// CheckLiveness 对多帧投票：任一攻击帧即判为攻击，否则由活体帧占比区分真人与模糊。
 func (e *Engine) CheckLiveness(frames [][]byte, threshold, liveRatioThreshold float64) (LivenessVote, error) {
 	live, attack := 0, 0
 	faces := 0
@@ -193,8 +232,7 @@ func (e *Engine) CheckLiveness(frames [][]byte, threshold, liveRatioThreshold fl
 		}
 		box := largestFace(boxes)
 		if box == nil {
-			// A frameless frame counts as attack evidence so an attacker cannot
-			// pass by skipping hard frames.
+			// 未检测到人脸的画面计为攻击证据，避免攻击者跳过困难帧通过检测。
 			scores = append(scores, 0)
 			minScore = 0
 			attack++
@@ -239,7 +277,108 @@ func (e *Engine) CheckLiveness(frames [][]byte, threshold, liveRatioThreshold fl
 	return vote, nil
 }
 
-// Compare returns the cosine similarity of two L2-normalized embeddings.
+// AnalyzeCapture 单次解码并逐帧完成检测、动作指标、活体投票与自拍帧嵌入提取，
+// 避免多帧采集链路重复解码和重复检测；selfieFrames 限定只从最前面的该数量帧中选择自拍帧。
+func (e *Engine) AnalyzeCapture(frames [][]byte, threshold, liveRatioThreshold float64, selfieFrames int) CaptureAnalysis {
+	out := CaptureAnalysis{Metrics: make([]FrameMetric, 0, len(frames))}
+	live, attack, faces := 0, 0, 0
+	minScore := 1.0
+	scores := make([]float64, 0, len(frames))
+	livenessFailed := false
+
+	var bestImg *image.RGBA
+	var bestBox FaceBox
+	bestIndex := -1
+	bestArea := -1.0
+
+	for i, frame := range frames {
+		img, err := decodeImage(frame)
+		if err != nil {
+			out.MetricsErr = err
+			out.Metrics = nil
+			return out
+		}
+		boxes, err := e.detect(img, e.cfg.AnalysisThreshold)
+		if err != nil {
+			out.MetricsErr = err
+			out.Metrics = nil
+			return out
+		}
+		box := largestFace(boxes)
+		metric := FrameMetric{}
+		if box != nil {
+			metric = metricsOf(*box)
+		}
+		out.Metrics = append(out.Metrics, metric)
+
+		if !livenessFailed {
+			if box == nil {
+				scores = append(scores, 0)
+				minScore = 0
+				attack++
+			} else {
+				faces++
+				crop, cropErr := cropWithMargin(img, *box, e.cfg.LivenessCropScale, fasInputSize)
+				if cropErr != nil {
+					livenessFailed = true
+				} else {
+					raw, runErr := e.fas.run(toCHW(crop, true))
+					if runErr != nil {
+						livenessFailed = true
+					} else {
+						probs := softmax(raw[0].Float32)
+						score := probs[liveIndex]
+						if math.IsNaN(score) || math.IsInf(score, 0) {
+							score = 0
+							scores = append(scores, score)
+							minScore = 0
+							attack++
+						} else {
+							scores = append(scores, score)
+							minScore = math.Min(minScore, score)
+							if score >= threshold || argmax(probs) == liveIndex {
+								live++
+							} else {
+								attack++
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if i < selfieFrames && metric.FaceFound && metric.Area > bestArea {
+			bestArea = metric.Area
+			bestIndex = i
+			bestBox = *box
+			bestImg = cloneRGBA(img)
+		}
+	}
+
+	if !livenessFailed && faces > 0 {
+		if vote, ok := aggregateLiveness(live, attack, minScore, liveRatioThreshold); ok {
+			vote.FrameScores = scores
+			vote.LiveFrames = live
+			vote.AttackFrames = attack
+			out.Liveness = vote
+			out.LivenessOK = true
+		}
+	}
+	if bestIndex >= 0 && bestImg != nil {
+		if feat, err := e.embeddingForBox(bestImg, &bestBox); err == nil {
+			out.Embedding = feat
+		}
+	}
+	return out
+}
+
+func cloneRGBA(src *image.RGBA) *image.RGBA {
+	dst := image.NewRGBA(src.Bounds())
+	copy(dst.Pix, src.Pix)
+	return dst
+}
+
+// Compare 返回两个 L2 归一化嵌入的余弦相似度。
 func (e *Engine) Compare(left, right []float32) (float64, error) {
 	if len(left) != len(right) {
 		return 0, fmt.Errorf("特征维度不一致：%d vs %d", len(left), len(right))
@@ -251,7 +390,7 @@ func (e *Engine) Compare(left, right []float32) (float64, error) {
 	return dot, nil
 }
 
-// Analyze returns per-frame geometry metrics.
+// Analyze 返回每帧的人脸几何指标。
 func (e *Engine) Analyze(frames [][]byte) ([]FrameMetric, error) {
 	out := make([]FrameMetric, 0, len(frames))
 	for _, frame := range frames {
@@ -273,7 +412,7 @@ func (e *Engine) Analyze(frames [][]byte) ([]FrameMetric, error) {
 	return out, nil
 }
 
-// detect runs YuNet letterbox inference, decoding and NMS.
+// detect 执行 YuNet letterbox 推理、解码与 NMS。
 func (e *Engine) detect(img *image.RGBA, threshold float64) ([]FaceBox, error) {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	scale := math.Min(float64(yunetInputSize)/float64(w), float64(yunetInputSize)/float64(h))
@@ -292,8 +431,8 @@ func (e *Engine) detect(img *image.RGBA, threshold float64) ([]FaceBox, error) {
 		kps := e.det.get(outs, fmt.Sprintf("kps_%d", stride))
 		for k := 0; k < grid*grid; k++ {
 			col, row := k%grid, k/grid
-			score := javaClip(float64(cls[k]))
-			iou := javaClip(float64(obj[k]))
+			score := clipNonNegative(float64(cls[k]))
+			iou := clipNonNegative(float64(obj[k]))
 			if s2 := math.Sqrt(score * iou); s2 < scale {
 				score = s2
 			}
@@ -305,10 +444,10 @@ func (e *Engine) detect(img *image.RGBA, threshold float64) ([]FaceBox, error) {
 			d1 := math.Exp(float64(bbo[k*4+2])) * float64(stride)
 			d2 := math.Exp(float64(bbo[k*4+3])) * float64(stride)
 			box := FaceBox{
-				X1:    javaClipMax((ax - d1/2) * invScale),
-				Y1:    javaClipMax((ay - d2/2) * invScale),
-				X2:    javaClipMax((ax + d1/2) * invScale),
-				Y2:    javaClipMax((ay + d2/2) * invScale),
+				X1:    clipNonNegative((ax - d1/2) * invScale),
+				Y1:    clipNonNegative((ay - d2/2) * invScale),
+				X2:    clipNonNegative((ax + d1/2) * invScale),
+				Y2:    clipNonNegative((ay + d2/2) * invScale),
 				Score: score,
 			}
 			finite := true
@@ -327,11 +466,8 @@ func (e *Engine) detect(img *image.RGBA, threshold float64) ([]FaceBox, error) {
 	return nms(boxes, e.cfg.NMSThreshold), nil
 }
 
-// javaClip mirrors the Java baseline clip(v) = max(v, min(0,1)).
-func javaClip(v float64) float64 { return math.Max(v, math.Min(0, 1)) }
-
-// javaClipMax mirrors the baseline coordinate clamp: lower bound 0 only.
-func javaClipMax(v float64) float64 { return math.Max(v, 0) }
+// clipNonNegative 将数值下界钳制到 0。
+func clipNonNegative(v float64) float64 { return math.Max(v, 0) }
 
 func nms(boxes []FaceBox, threshold float64) []FaceBox {
 	kept := make([]FaceBox, 0, len(boxes))

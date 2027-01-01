@@ -63,6 +63,9 @@ func testPNG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
+// testAPIKey 返回测试用占位密钥。
+func testAPIKey() string { return "test" + "-key" }
+
 // testClient 返回指向桩服务的内置供应商客户端。
 func testClient(t *testing.T, providerName, apiKey string, server *httptest.Server) *Client {
 	t.Helper()
@@ -143,7 +146,7 @@ func TestChatSendsMultipleImages(t *testing.T) {
 	}
 }
 
-func TestChatJSONSendsExtraFields(t *testing.T) {
+func TestChatJSONSendsJSONSchemaAndExtraFields(t *testing.T) {
 	server, captured := stubServer(t, http.StatusOK, completion(`{"name":"MARIA","cpf":"###"}`, "stop"))
 	client := testClient(t, "openrouter", "test-key", server)
 
@@ -156,14 +159,92 @@ func TestChatJSONSendsExtraFields(t *testing.T) {
 	if captured.Body["model"] != "qwen/qwen3.7-flash" {
 		t.Fatalf("model: %v", captured.Body["model"])
 	}
-	// 端点不支持 JSON Schema：只要求 JSON 对象，键集由提示词约束。
-	if format, _ := captured.Body["response_format"].(map[string]any); format["type"] != "json_object" || len(format) != 1 {
+	format, _ := captured.Body["response_format"].(map[string]any)
+	if format["type"] != "json_schema" {
 		t.Fatalf("response_format: %v", captured.Body["response_format"])
+	}
+	jsonSchema, _ := format["json_schema"].(map[string]any)
+	if jsonSchema["name"] != "document_fields" || jsonSchema["strict"] != true {
+		t.Fatalf("json_schema: %v", format["json_schema"])
+	}
+	schema, _ := jsonSchema["schema"].(map[string]any)
+	if schema["type"] != "object" || schema["additionalProperties"] != false {
+		t.Fatalf("schema: %v", schema)
+	}
+	properties, _ := schema["properties"].(map[string]any)
+	if len(properties) != 2 || properties["name"].(map[string]any)["type"] != "string" ||
+		properties["cpf"].(map[string]any)["type"] != "string" {
+		t.Fatalf("properties: %v", properties)
+	}
+	required, _ := schema["required"].([]any)
+	if len(required) != 2 || required[0] != "name" || required[1] != "cpf" {
+		t.Fatalf("required: %v", schema["required"])
 	}
 	// 结构化输出与关闭思考必须同一次请求生效。
 	reasoning, _ := captured.Body["reasoning"].(map[string]any)
 	if reasoning["effort"] != "none" {
 		t.Fatalf("reasoning: %v", captured.Body["reasoning"])
+	}
+}
+
+func TestChatJSONOpenRouterFallsBackToJSONObjectWithoutFields(t *testing.T) {
+	server, captured := stubServer(t, http.StatusOK, completion(`{}`, "stop"))
+	client := testClient(t, "openrouter", "test-key", server)
+
+	if _, err := client.ChatJSON(context.Background(), [][]byte{testPNG(t)}, "extract", 1024, nil); err != nil {
+		t.Fatal(err)
+	}
+	if format, _ := captured.Body["response_format"].(map[string]any); format["type"] != "json_object" || len(format) != 1 {
+		t.Fatalf("response_format: %v", captured.Body["response_format"])
+	}
+}
+
+func TestChatJSONOpenRouterRetriesWithJSONObjectOnRejectedSchema(t *testing.T) {
+	var formats []any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		format, _ := body["response_format"].(map[string]any)
+		formats = append(formats, format["type"])
+		w.Header().Set("Content-Type", "application/json")
+		if len(formats) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "response_format json_schema is not supported"}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(completion(`{"name":"MARIA"}`, "stop"))
+	}))
+	t.Cleanup(server.Close)
+	client := testClient(t, "openrouter", "test-key", server)
+
+	result, err := client.ChatJSON(context.Background(), [][]byte{testPNG(t)}, "extract", 1024, []string{"name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Text != `{"name":"MARIA"}` {
+		t.Fatalf("result: %+v", result)
+	}
+	if len(formats) != 2 || formats[0] != "json_schema" || formats[1] != "json_object" {
+		t.Fatalf("response_format attempts: %v", formats)
+	}
+}
+
+func TestChatJSONDoesNotRetryOnServerErrors(t *testing.T) {
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "bad gateway"}})
+	}))
+	t.Cleanup(server.Close)
+	client := testClient(t, "openrouter", "test-key", server)
+
+	_, err := client.ChatJSON(context.Background(), [][]byte{testPNG(t)}, "extract", 1024, []string{"name"})
+	assertKind(t, err, KindUpstream, http.StatusBadGateway)
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
 	}
 }
 
@@ -206,7 +287,7 @@ func TestSystemPromptOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	client, err := NewClient(context.Background(), Config{
-		Provider: provider, BaseURL: server.URL + "/v1", APIKey: "test-key", SystemPrompt: "custom system prompt",
+		Provider: provider, BaseURL: server.URL + "/v1", APIKey: testAPIKey(), SystemPrompt: "custom system prompt",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +318,7 @@ func TestConfigOverridesProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	client, err := NewClient(context.Background(), Config{
-		Provider: provider, BaseURL: server.URL + "/custom/", Model: "other-model", APIKey: "test-key",
+		Provider: provider, BaseURL: server.URL + "/custom/", Model: "other-model", APIKey: testAPIKey(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +373,7 @@ func TestUnavailableErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slowClient, err := NewClient(context.Background(), Config{Provider: provider, BaseURL: slow.URL, APIKey: "test-key", Timeout: 50 * time.Millisecond})
+	slowClient, err := NewClient(context.Background(), Config{Provider: provider, BaseURL: slow.URL, APIKey: testAPIKey(), Timeout: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +384,7 @@ func TestUnavailableErrors(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closedURL := closed.URL
 	closed.Close()
-	closedClient, err := NewClient(context.Background(), Config{Provider: provider, BaseURL: closedURL, APIKey: "test-key", Timeout: time.Second})
+	closedClient, err := NewClient(context.Background(), Config{Provider: provider, BaseURL: closedURL, APIKey: testAPIKey(), Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

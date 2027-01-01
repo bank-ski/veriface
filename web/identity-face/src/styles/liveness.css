@@ -3,7 +3,7 @@
 .lv-frame--app .lv-preview video { position: absolute; inset: 0; }
 .lv-frame--app .lv-bar { flex: none; }
 
-/* ── Pre-camera intro + camera-error screens ── */
+/* ── 相机前引导与相机异常页 ── */
 .lv-intro {
   display: flex; flex-direction: column; align-items: center;
   text-align: center; gap: 14px;
@@ -50,13 +50,13 @@
 }
 .lv-btn-ghost:hover { border-color: var(--ink); color: var(--ink); }
 
-/* ── Ambient Glow (removed for v2 -- kept as invisible placeholder) ── */
+/* ── 环境光晕（v2 已移除，保留为不可见占位） ── */
 .lv-glow {
   position: absolute; pointer-events: none; z-index: 0; display: none;
 }
 .lv-glow-tl { display: none; }
 
-/* ── Scan Line ── */
+/* ── 扫描线 ── */
 .lv-scan {
   position: absolute; left: 18%; right: 18%;
   height: 1px; z-index: 3; pointer-events: none;
@@ -65,17 +65,17 @@
 }
 .lv-scan--fast { animation-duration: 0.9s; }
 
-/* ── Oval Border Animations ── */
+/* ── 椭圆边框动画 ── */
 .lv-oval { transition: stroke 0.3s, filter 0.3s; }
 .lv-oval--idle   { animation: lv-borderIdle 2.4s ease infinite; }
 .lv-oval--active { animation: lv-borderActive 0.8s ease infinite; }
 .lv-oval--success { animation: lv-borderSuccess 0.6s ease forwards; }
 .lv-oval--fail   { filter: drop-shadow(0 0 30px rgba(255,59,92,0.35)); }
 
-/* ── Direction Arrow ── */
+/* ── 方向箭头 ── */
 .lv-arrow-pulse { animation: lv-arrowPulse 1.2s ease-in-out infinite; }
 
-/* ── Cancel Pill ── */
+/* ── 取消按钮 ── */
 .lv-cancel {
   position: absolute; top: 12px; left: 12px; z-index: 10;
   padding: 6px 14px;
@@ -88,7 +88,7 @@
 }
 .lv-cancel:hover { border-color: var(--ink); color: var(--ink); }
 
-/* ── Instructions below the camera preview ── */
+/* ── 相机预览下方提示 ── */
 .lv-bar {
   padding: 14px 20px 18px;
   background: var(--panel);
@@ -121,7 +121,7 @@
 .lv-step--current span { box-shadow: 0 0 0 2px var(--accent); }
 .lv-steps .lv-step--done { color: var(--ink); }
 
-/* ── Retry Button ── */
+/* ── 重试按钮 ── */
 .lv-btn-retry {
   margin-top: 2px; padding: 10px 28px; border: 1px solid var(--ink);
   background: var(--ink); color: var(--paper);
@@ -133,7 +133,7 @@
 }
 .lv-btn-retry:hover { transform: translateY(-1px); }
 
-/* ── Processing Overlay ── */
+/* ── 处理中遮罩 ── */
 .lv-processing {
   position: absolute; inset: 0; z-index: 20;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
@@ -159,7 +159,7 @@
   letter-spacing: 0.04em;
 }
 
-/* ── Keyframes ── */
+/* ── 关键帧 ── */
 @keyframes lv-fscan {
   0%   { top: 18%; opacity: 0; }
   8%   { opacity: 1; }

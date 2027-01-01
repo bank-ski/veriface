@@ -12,9 +12,9 @@ const DefaultSystemPrompt = "You are an international identity document recognit
 // ChatModel 是大模型对话补全的调用端口。
 type ChatModel interface {
 	// Chat 发送一张或多张图片与提示词，返回模型输出。
-	// 图片按 image 1、image 2… 顺序排列，提示词追加在图片之后。
+	// 图片按传入顺序作为多个图片内容块，提示词追加在图片之后。
 	Chat(ctx context.Context, images [][]byte, prompt string, maxTokens int) (Result, error)
-	// ChatJSON 在 Chat 基础上按模型服务的能力约束响应：只输出指定字符串字段的对象。
+	// ChatJSON 在 Chat 基础上按模型服务的能力约束响应：支持字段级 JSON Schema 的供应商固定键集与类型，其余供应商使用 JSON 对象并依赖提示词约束字段集。
 	ChatJSON(ctx context.Context, images [][]byte, prompt string, maxTokens int, fields []string) (Result, error)
 }
 
