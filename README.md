@@ -142,8 +142,7 @@ curl -fsS http://127.0.0.1:3001/health/ready
 docker login udpay-registry.us-east-1.cr.aliyuncs.com
 bash scripts/docker-build-app-amd64.sh <RELEASE>
 bash scripts/docker-build-frontend-amd64.sh <RELEASE>
-bash scripts/docker-build-face-models-amd64.sh 1.0
-# 批量构建 frontend / api / face 模型镜像、打包归档并推送：
+# 批量构建并直推 frontend / api / face 模型镜像，同时打包归档（不保留本地镜像）：
 bash scripts/deploy_all.sh <RELEASE>
 ```
 

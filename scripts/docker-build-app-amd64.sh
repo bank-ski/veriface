@@ -29,10 +29,9 @@ done
 REVISION="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-docker buildx build --platform "${PLATFORM}" --load --progress=plain \
+docker buildx build --platform "${PLATFORM}" --push --progress=plain \
   --build-arg VERSION="${TAG}" --build-arg REVISION="${REVISION}" --build-arg BUILD_DATE="${BUILD_DATE}" \
   -f Dockerfile.app -t "${IMAGE}" .
-actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${IMAGE}")
+actual=$(docker buildx imagetools inspect "${IMAGE}" --format '{{.Image.OS}}/{{.Image.Architecture}}')
 [[ $actual == "${PLATFORM}" ]] || { printf 'Expected %s, got %s\n' "${PLATFORM}" "${actual}" >&2; exit 1; }
-docker push "${IMAGE}"
 printf 'pushed %s (%s)\n' "${IMAGE}" "${actual}"
