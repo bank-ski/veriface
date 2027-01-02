@@ -112,13 +112,19 @@ type WebhookDeliveryResult struct {
 	FailureCode           string
 }
 
+// FaceTarget 是采集时的档案快照，供审核后条件更新。
+type FaceTarget struct {
+	ProfileID string
+	Revision  string
+}
+
 // Webhook 是 face-kyc approved/failed 回调投递端口。
 type Webhook interface {
 	// SendApproved 投递 approved 回调（enrollmentPhase 为 prepare/saved/空）。
 	SendApproved(ctx context.Context, callbackHost, userID string,
-		photos []domain.FacePhoto, enrollmentPhase string) WebhookDeliveryResult
+		photos []domain.FacePhoto, enrollmentPhase string, target FaceTarget) WebhookDeliveryResult
 	SendFailed(ctx context.Context, callbackHost, userID, eventID,
-		occurredAt, failureCode string, photos []domain.FacePhoto) WebhookDeliveryResult
+		occurredAt, failureCode string, photos []domain.FacePhoto, target FaceTarget) WebhookDeliveryResult
 }
 
 // ValidatedCallbackHost 是回调主机校验结果。

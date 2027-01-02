@@ -20,9 +20,9 @@ type ProfileRepository interface {
 	// 按生命周期版本条件更新，不轮换版本。
 	BackfillFacePortrait(ctx context.Context, row *IdentityProfile, portrait []byte, embedding []float32) (bool, error)
 	UnlinkDocument(ctx context.Context, developerID uuid.UUID, userID string) error
-	UnlinkFace(ctx context.Context, developerID uuid.UUID, userID string) error
-	// ReplaceFaceEmbedding 用新的人脸向量替换档案人脸向量并轮换生命周期版本；档案不存在返回 ErrNotFound。
-	ReplaceFaceEmbedding(ctx context.Context, developerID uuid.UUID, userID string, embedding []float32) error
+	UnlinkFace(ctx context.Context, developerID uuid.UUID, userID string) (*IdentityProfile, error)
+	// ReplaceFaceEmbedding 仅在指定档案及生命周期版本未变时更新向量。
+	ReplaceFaceEmbedding(ctx context.Context, row *IdentityProfile, embedding []float32, revision string) error
 	// DeleteByUser 物理删除该用户的档案（幂等，无档案时也成功）。
 	DeleteByUser(ctx context.Context, developerID uuid.UUID, userID string) error
 	// DeleteIfRevision 按档案 ID 与生命周期版本条件删除未认证档案；返回是否删除了一行。

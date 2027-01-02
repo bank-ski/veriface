@@ -13,43 +13,12 @@ import (
 )
 
 // UnlinkFace 复刻 UnlinkFaceAsync：清空人脸绑定并轮换生命周期版本。
-func (s *Service) UnlinkFace(ctx context.Context, tenantID uuid.UUID, userID string) *domain.APIError {
-	if err := s.Repos.Profiles.UnlinkFace(ctx, tenantID, userID); err != nil {
-		return apiError(err, "IDENTITY_UNAVAILABLE")
-	}
-	return nil
-}
-
-// ReplaceFaceEmbedding 用当前用户正面人脸图片提取的向量替换档案保存的证件人像向量。
-func (s *Service) ReplaceFaceEmbedding(ctx context.Context, tenantID uuid.UUID, userID string, image []byte) *domain.APIError {
-	if _, err := s.Repos.Profiles.Find(ctx, tenantID, userID); err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			return domain.NewError("IDENTITY_NOT_FOUND")
-		}
-		slog.Error("查询人脸向量替换目标档案失败", "err", err, "user_id", userID)
-		return domain.NewError("IDENTITY_UNAVAILABLE")
-	}
-	embedding, _, err := s.Engine.ExtractFacePortrait(ctx, image)
+func (s *Service) UnlinkFace(ctx context.Context, tenantID uuid.UUID, userID string) (*domain.IdentityProfile, *domain.APIError) {
+	row, err := s.Repos.Profiles.UnlinkFace(ctx, tenantID, userID)
 	if err != nil {
-		if apiErr, ok := domain.AsAPIError(err); ok {
-			return apiErr
-		}
-		slog.Warn("提取人脸向量失败", "err", err, "user_id", userID)
-		return domain.NewError("FACE_DEMO_UNAVAILABLE")
+		return nil, apiError(err, "IDENTITY_UNAVAILABLE")
 	}
-	if len(embedding) == 0 {
-		return domain.NewError("FACE_DEMO_NO_FACE")
-	}
-	if err := s.Repos.Profiles.ReplaceFaceEmbedding(ctx, tenantID, userID, embedding); err != nil {
-		if apiErr, ok := domain.AsAPIError(err); ok {
-			return apiErr
-		}
-		if errors.Is(err, domain.ErrNotFound) {
-			return domain.NewError("IDENTITY_NOT_FOUND")
-		}
-		return domain.NewError("IDENTITY_UNAVAILABLE")
-	}
-	return nil
+	return row, nil
 }
 
 // CreateSession 复刻 CreateSessionAsync；faceReviewRequired 表示证件认证走人工审核，
@@ -82,6 +51,9 @@ func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 		normalizedCallbackHost = &validated.NormalizedOrigin
 	}
 
+	if mode == "authenticate" && faceReviewRequired && normalizedCallbackHost == nil {
+		return nil, "", domain.NewError("IDENTITY_CALLBACK_HOST_INVALID")
+	}
 	now := time.Now().UTC()
 	row, findErr := s.Repos.Profiles.Find(ctx, tenantID, userID)
 	switch {

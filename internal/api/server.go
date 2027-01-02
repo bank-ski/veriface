@@ -511,9 +511,12 @@ func (s *Server) handleFaceUnlink(w http.ResponseWriter, r *http.Request, caller
 	if apiErr != nil {
 		return apiErr
 	}
-	if apiErr := s.Service.UnlinkFace(r.Context(), caller.TenantID, userID); apiErr != nil {
+	row, apiErr := s.Service.UnlinkFace(r.Context(), caller.TenantID, userID)
+	if apiErr != nil {
 		return apiErr
 	}
+	w.Header().Set("X-Identity-Profile-ID", row.ID.String())
+	w.Header().Set("X-Identity-Profile-Revision", row.Revision())
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -536,9 +539,25 @@ func (s *Server) handleFaceEmbedding(w http.ResponseWriter, r *http.Request) *do
 	if apiErr != nil {
 		return apiErr
 	}
-	if apiErr := s.Service.ReplaceFaceEmbedding(r.Context(), caller.TenantID, userID, image); apiErr != nil {
+	profileID, err := uuid.Parse(formValue(form, "profile_id"))
+	if err != nil || profileID == uuid.Nil {
+		return domain.NewError("IDENTITY_INVALID")
+	}
+	revision, err := uuid.Parse(formValue(form, "profile_revision"))
+	if err != nil {
+		return domain.NewError("IDENTITY_INVALID")
+	}
+	operationID, err := uuid.Parse(formValue(form, "operation_id"))
+	if err != nil || operationID == uuid.Nil {
+		return domain.NewError("IDENTITY_INVALID")
+	}
+	next, apiErr := s.Service.ReplaceFaceEmbedding(r.Context(), caller.TenantID, userID, image, app.FaceEmbeddingUpdate{
+		ProfileID: profileID, Revision: revision.String(), OperationID: operationID,
+	})
+	if apiErr != nil {
 		return apiErr
 	}
+	w.Header().Set("X-Identity-Profile-Revision", next)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

@@ -53,13 +53,18 @@ func TestManualReviewSessionSkipsDocumentComparison(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, payload := range g.webhook.approved {
+		if payload["profile_id"] != row.ID.String() || payload["profile_revision"] != row.Revision() {
+			t.Fatal("送审回调缺少档案快照")
+		}
+	}
 	if row.AuthenticatedAt != nil {
 		t.Fatal("人工审核会话不应在采集阶段完成认证")
 	}
 
 	// 人工审核通过后写入人脸向量并补记认证时间。
 	g.engine.documentEmbedding = []float32{0, 1, 0, 0, 0, 0, 0, 0}
-	if apiErr := svc.ReplaceFaceEmbedding(t.Context(), tenantID, "manual-face-user", pngBytes()); apiErr != nil {
+	if _, apiErr := svc.ReplaceFaceEmbedding(t.Context(), tenantID, "manual-face-user", pngBytes(), testFaceUpdate(row)); apiErr != nil {
 		t.Fatalf("replace face embedding: %+v", apiErr)
 	}
 	updated, err := svc.Repos.Profiles.Find(t.Context(), tenantID, "manual-face-user")

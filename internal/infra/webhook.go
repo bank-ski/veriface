@@ -68,8 +68,12 @@ func callbackPhotos(photos []domain.FacePhoto) []domain.FacePhoto {
 
 // SendApproved 投递 approved 回调（enrollmentPhase 为 prepare/saved/空）。
 func (w *WebhookClient) SendApproved(ctx context.Context, callbackHost, userID string,
-	photos []domain.FacePhoto, enrollmentPhase string) app.WebhookDeliveryResult {
+	photos []domain.FacePhoto, enrollmentPhase string, target app.FaceTarget) app.WebhookDeliveryResult {
 	payload := map[string]any{"user_id": userID, "photos": callbackPhotos(photos)}
+	if target.ProfileID != "" {
+		payload["profile_id"] = target.ProfileID
+		payload["profile_revision"] = target.Revision
+	}
 	if enrollmentPhase != "" {
 		payload["enrollment_phase"] = enrollmentPhase
 	}
@@ -78,10 +82,11 @@ func (w *WebhookClient) SendApproved(ctx context.Context, callbackHost, userID s
 
 // SendFailed 投递 failed 回调。
 func (w *WebhookClient) SendFailed(ctx context.Context, callbackHost, userID, eventID,
-	occurredAt, failureCode string, photos []domain.FacePhoto) app.WebhookDeliveryResult {
+	occurredAt, failureCode string, photos []domain.FacePhoto, target app.FaceTarget) app.WebhookDeliveryResult {
 	payload := map[string]any{
 		"user_id": userID, "event_id": eventID, "occurred_at": occurredAt,
 		"failure_code": failureCode, "photos": callbackPhotos(photos),
+		"profile_id": target.ProfileID, "profile_revision": target.Revision,
 	}
 	return w.sendCore(ctx, callbackHost, "/w/v1/webhooks/face-kyc/failed", payload)
 }

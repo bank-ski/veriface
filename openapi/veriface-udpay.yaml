@@ -264,6 +264,11 @@ paths:
       responses:
         '204':
           description: 已解绑
+          headers:
+            X-Identity-Profile-ID:
+              schema: { type: string, format: uuid }
+            X-Identity-Profile-Revision:
+              schema: { type: string, format: uuid }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -276,7 +281,8 @@ paths:
       summary: 替换档案人脸向量
       operationId: replaceFaceEmbedding
       description: |
-        上传用户正面人脸照片，提取最大人脸向量替换该用户档案保存的人脸向量并轮换生命周期版本；
+        仅当租户、用户、档案 ID 和版本均匹配时，写入正面照提取的向量、补记认证时间并轮换版本。
+        同一操作号与相同目标、相同图片重试返回首次写入的版本。档案发生变化或操作号被其他请求占用返回 412 IDENTITY_CHANGED。
         保留证件绑定与人像裁剪图。档案不存在返回 404 `IDENTITY_NOT_FOUND`，未检出人脸返回 422 `FACE_DEMO_NO_FACE`。
       security:
         - ApiKeyAuth: []
@@ -288,10 +294,14 @@ paths:
               $ref: '#/components/schemas/FaceEmbeddingRequest'
       responses:
         '204':
-          description: 人脸向量已替换
+          description: 人脸向量已替换或命中相同操作回执
+          headers:
+            X-Identity-Profile-Revision:
+              schema: { type: string, format: uuid }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
         '422': { $ref: '#/components/responses/Unprocessable' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -308,7 +318,8 @@ paths:
         `verify` 要求已认证（否则 409 `IDENTITY_NOT_AUTHENTICATED`）。档案不存在时不创建空壳，直接按未满足前提拒绝。
         `callback_host` 不传时回退 `IDENTITY_FACE_WEBHOOK_HOST`；配置了回调主机时返回 `callback_enabled=true`。
         `face_review_required=true` 表示证件认证走人工审核：authenticate 活体通过后跳过人像比对直接回调送审，
-        不要求档案保存人像或人脸向量。
+        不要求档案保存人像或人脸向量。该模式必须有回调主机，prepare 明确请求送审且 saved 得到确认后才返回 matched=true。
+        未确认返回 matched=false 和 IDENTITY_CALLBACK_FAILED。
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -705,11 +716,23 @@ components:
           description: 证件背面图片（JPEG/PNG，≤10MB）；护照不传，非护照且非 CNH 必传，CNH 可缺省
         document_number:
           type: string
-          description: 人工审核确认的证件号；仅 `X-Identity-Portrait-Only: true` 时用于证件号指纹查重
+          description: "人工审核确认的证件号。仅 `X-Identity-Portrait-Only: true` 时用于证件号指纹查重"
     FaceEmbeddingRequest:
       type: object
-      required: [user_id, image]
+      required: [user_id, profile_id, profile_revision, operation_id, image]
       properties:
+        profile_id:
+          type: string
+          format: uuid
+          description: 该次审核绑定的档案 ID
+        profile_revision:
+          type: string
+          format: uuid
+          description: 审核绑定的预期生命周期版本，允许全零初始版本
+        operation_id:
+          type: string
+          format: uuid
+          description: 每次审核生成新操作号，重试时复用
         user_id:
           type: string
           maxLength: 256

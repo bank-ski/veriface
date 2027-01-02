@@ -158,19 +158,23 @@ sequenceDiagram
         A-->>U: 200 matched=false + failure_code
     else 通过且配置回调
         A->>CB: 同步 POST /w/v1/webhooks/face-kyc/approved（prepare）
-        alt 回调未确认（非 2xx 或 code≠200）
+        alt 回调未确认或人工会话没有明确的送审指令
             A->>P: 会话置 completed + failure_code=IDENTITY_CALLBACK_FAILED + 写历史（不认证档案）
             A-->>U: 200 matched=false + IDENTITY_CALLBACK_FAILED
         else 回调确认
-            opt mode=authenticate
-                A->>P: Certify 记录认证状态（CAS 轮换 revision；新档案不保存认证照与抓拍，旧档案沿用原存储）
+            opt authenticate 且非人工会话
+                A->>P: Certify 记录认证状态并轮换 revision
             end
-            A->>P: 会话置 completed + 更新 revision
             opt review_after_enrollment=true
-                A->>CB: 同步 POST /w/v1/webhooks/face-kyc/approved（saved，最多 2 次）
+                A->>CB: 用同一组照片和档案版本发送 approved（saved，最多 2 次）
             end
-            A->>P: 写 identity_history（passed）
-            A-->>U: 200 matched=true
+            alt 所需回调均已确认
+                A->>P: completed + 写通过历史
+                A-->>U: 200 matched=true
+            else saved 最终未确认
+                A->>P: completed + 保存活体结果及失败历史
+                A-->>U: 200 matched=false + IDENTITY_CALLBACK_FAILED
+            end
         end
     else 未通过（动作/活体失败、无人脸或 verify 不一致）
         A->>P: 会话置 completed + 写 identity_history（failed，不发回调）
@@ -188,6 +192,8 @@ sequenceDiagram
 - 回调照片按动作帧选出 3 张代表帧（`straight` 首帧、首个非 `straight` 动作的中间帧、末帧），类型仍为 `turn_start`/`turn_peak`/`turn_return`，每张附带实际动作 `action`（`straight`/`turn_left`/`turn_right`/`mouth_open`）；历史归档包含 `reference` 自拍与这 3 张动作帧；
 - `failed_mismatch` 会话重提交空 multipart 时回放上次结果并补发 `failed` 回调，不重新校验挑战；
 - 人证比对：`authenticate` 会话在 `face_review_required=false` 时对所有已绑定证件类型（含护照、外国身份证）强制与档案已录入的证件人像/人脸向量比对，取不到参考向量时失败；比对不通过返回 `IDENTITY_DOCUMENT_FACE_MISMATCH` 并发失败回调；比对通过即完成人脸认证。`face_review_required=true` 时（CPay 证件认证走人工审核）活体通过后跳过人像比对，仍走 approved(prepare/saved) 回调送人工审核；采集阶段不 Certify，审核通过后由 `POST /face/embedding` 写入向量并补记认证时间。
+- 送审回调和人证不匹配回调携带 `profile_id`、`profile_revision`。人工会话必须配置回调且 prepare 回执包含 `review_after_enrollment=true`。saved 未确认时不能返回采集成功。
+- 审核任务以原档案 ID、预期版本、用户及租户为条件更新。向量与 `identity_operations` 中的加密回执同事务提交。相同操作号只接受同一用户、档案、版本和图片摘要，204 通过 `X-Identity-Profile-Revision` 回传版本。目标或操作冲突返回 412，调用方不得改用最新档案重试。
 
 ## 档案状态机
 

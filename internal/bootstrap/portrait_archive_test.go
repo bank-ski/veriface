@@ -97,7 +97,7 @@ func TestPortraitOnlyArchiveFallsBackWithoutPortrait(t *testing.T) {
 
 	// 人脸认证人工审核通过后写入人脸向量并补记认证时间。
 	g.engine.documentEmbedding = []float32{0, 1, 0}
-	if apiErr := svc.ReplaceFaceEmbedding(t.Context(), caller.TenantID, "portrait-user-3", pngBytes()); apiErr != nil {
+	if _, apiErr := svc.ReplaceFaceEmbedding(t.Context(), caller.TenantID, "portrait-user-3", pngBytes(), testFaceUpdate(fallback)); apiErr != nil {
 		t.Fatalf("replace face embedding: %+v", apiErr)
 	}
 	updated, err := svc.Repos.Profiles.Find(t.Context(), caller.TenantID, "portrait-user-3")

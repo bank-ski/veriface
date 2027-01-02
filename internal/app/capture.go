@@ -303,27 +303,24 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken, challengeID, nonce
 		return sessionResponse(session, mismatchResult), nil
 	}
 
+	manual := session.Mode == "authenticate" && session.FaceReviewRequired
+	hasCallback := session.CallbackHost != nil && *session.CallbackHost != ""
 	needSavedFollowUp := false
-	if matched && session.CallbackHost != nil && *session.CallbackHost != "" {
-		enrollmentPhase := ""
+	if matched && (manual || hasCallback) {
+		phase := ""
 		if session.Mode == "authenticate" {
-			enrollmentPhase = "prepare"
+			phase = "prepare"
 		}
-		cbResult := s.deliverApprovedWebhook(ctx, session, capturedPhotos, enrollmentPhase, now)
-		if !cbResult.Accepted {
-			failedResult := buildResult(false, strPtr("IDENTITY_CALLBACK_FAILED"))
-			resultJSON := jsonString(mustJSON(failedResult))
-			if err := s.Repos.Sessions.Update(ctx, session.ID, domain.SessionUpdate{
-				Status: "completed", ResultJSON: &resultJSON,
-			}); err != nil {
-				slog.Error("更新回调失败会话结果失败", "err", err, "session_id", session.ID.String())
-				return nil, domain.NewError("IDENTITY_UNAVAILABLE")
-			}
-			s.recordHistory(ctx, session, false, "IDENTITY_CALLBACK_FAILED", liveScore,
-				distanceOf(faceMatch), capturedPhotos, now)
-			return sessionResponse(session, failedResult), nil
+		var ack WebhookDeliveryResult
+		if hasCallback {
+			ack = s.deliverApprovedWebhook(ctx, session, capturedPhotos, phase, now)
 		}
-		needSavedFollowUp = session.Mode == "authenticate" && cbResult.ReviewAfterEnrollment
+		needSavedFollowUp = session.Mode == "authenticate" && ack.ReviewAfterEnrollment
+		// 人工会话没有比对证件，必须由接收端明确确认送审。
+		if !ack.Accepted || (manual && !needSavedFollowUp) {
+			matched = false
+			failureCode = strPtr("IDENTITY_CALLBACK_FAILED")
+		}
 	}
 
 	if matched && session.Mode == "authenticate" && !session.FaceReviewRequired {
@@ -344,29 +341,39 @@ func (s *Service) Capture(ctx context.Context, rawEmbedToken, challengeID, nonce
 		session.ProfileRevisionUUID = certified.Revision()
 	}
 
+	// saved 才创建待审核记录。重试必须复用原抓拍，避免回执丢失后重复建单。
+	if matched && needSavedFollowUp {
+		accepted := false
+		for attempt := 0; attempt < 2; attempt++ {
+			if s.deliverApprovedWebhook(ctx, session, capturedPhotos, "saved", time.Now().UTC()).Accepted {
+				accepted = true
+				break
+			}
+		}
+		if !accepted {
+			matched = false
+			failureCode = strPtr("IDENTITY_CALLBACK_FAILED")
+		}
+	}
+
 	finalResult := buildResult(matched, failureCode)
 	finalJSON := jsonString(mustJSON(finalResult))
 	revision := session.ProfileRevisionUUID
-	if err := s.Repos.Sessions.Update(ctx, session.ID, domain.SessionUpdate{
+	// 回调可能耗尽请求期限，使用独立的短时上下文保存最终结果和历史。
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.Repos.Sessions.Update(saveCtx, session.ID, domain.SessionUpdate{
 		Status: "completed", ResultJSON: &finalJSON, ProfileRevisionUUID: &revision,
 	}); err != nil {
 		slog.Error("更新人脸会话完成结果失败", "err", err, "session_id", session.ID.String())
 		return nil, domain.NewError("IDENTITY_UNAVAILABLE")
 	}
 
-	if needSavedFollowUp && session.CallbackHost != nil && *session.CallbackHost != "" {
-		for attempt := 0; attempt < 2; attempt++ {
-			if saved := s.deliverApprovedWebhook(ctx, session, capturedPhotos, "saved", time.Now().UTC()); saved.Accepted {
-				break
-			}
-		}
-	}
-
 	var codeForHistory string
 	if failureCode != nil {
 		codeForHistory = *failureCode
 	}
-	s.recordHistory(ctx, session, matched, codeForHistory, liveScore,
+	s.recordHistory(saveCtx, session, matched, codeForHistory, liveScore,
 		distanceOf(faceMatch), capturedPhotos, now)
 	return sessionResponse(session, finalResult), nil
 }
@@ -450,8 +457,16 @@ func (s *Service) deliverApprovedWebhook(ctx context.Context, session *domain.Em
 		slog.Error("创建人脸回调事件失败", "err", err, "event_type", eventType)
 		return WebhookDeliveryResult{FailureCode: "IDENTITY_CALLBACK_FAILED"}
 	}
-	result := s.Webhook.SendApproved(ctx, *session.CallbackHost, session.UserID, photos, enrollmentPhase)
-	s.completeEvent(ctx, &event, result, nil)
+	var profileTarget FaceTarget
+	if session.FaceReviewRequired || enrollmentPhase == "saved" {
+		profileTarget = FaceTarget{ProfileID: session.ProfileID.String(), Revision: session.ProfileRevisionUUID}
+	}
+	result := s.Webhook.SendApproved(ctx, *session.CallbackHost, session.UserID, photos, enrollmentPhase, profileTarget)
+	var failureCode *string
+	if !result.Accepted {
+		failureCode = strPtr("IDENTITY_CALLBACK_FAILED")
+	}
+	s.completeEvent(ctx, &event, result, failureCode)
 	return result
 }
 
@@ -473,7 +488,7 @@ func (s *Service) deliverFailedWebhook(ctx context.Context, session *domain.Embe
 	for attempt := 1; attempt <= 2; attempt++ {
 		event.Attempts = attempt
 		result := s.Webhook.SendFailed(ctx, *session.CallbackHost, session.UserID,
-			event.EventID.String(), formatO(now), "IDENTITY_DOCUMENT_FACE_MISMATCH", photos)
+			event.EventID.String(), formatO(now), "IDENTITY_DOCUMENT_FACE_MISMATCH", photos, FaceTarget{ProfileID: session.ProfileID.String(), Revision: session.ProfileRevisionUUID})
 		last = &result
 		if result.Accepted {
 			break
@@ -496,7 +511,9 @@ func (s *Service) completeEvent(ctx context.Context, event *domain.CallbackEvent
 		httpStatus = nil
 	}
 	completed := time.Now().UTC()
-	if err := s.Repos.Callbacks.UpdateStatus(ctx, event.EventID, domain.CallbackEventUpdate{
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.Repos.Callbacks.UpdateStatus(saveCtx, event.EventID, domain.CallbackEventUpdate{
 		Status: status, LastHTTPStatus: httpStatus, FailureCode: failureCode, CompletedAt: &completed,
 	}); err != nil {
 		slog.Error("更新人脸回调事件状态失败", "err", err, "event_id", event.EventID.String())

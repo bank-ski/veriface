@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"veriface/internal/app"
 	"veriface/internal/domain"
 )
 
@@ -31,12 +32,23 @@ func TestReplaceFaceEmbedding(t *testing.T) {
 	}
 	newEmbedding := []float32{0, 1, 0}
 	g.engine.documentEmbedding = newEmbedding
-	if apiErr := svc.ReplaceFaceEmbedding(t.Context(), tenantID, "face-embedding-user", pngBytes()); apiErr != nil {
+	update := testFaceUpdate(before)
+	revision, apiErr := svc.ReplaceFaceEmbedding(t.Context(), tenantID, "face-embedding-user", pngBytes(), update)
+	if apiErr != nil {
 		t.Fatalf("replace face embedding: %+v", apiErr)
 	}
 	after, err := svc.Repos.Profiles.Find(t.Context(), tenantID, "face-embedding-user")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if next, e := svc.ReplaceFaceEmbedding(t.Context(), tenantID, "face-embedding-user", pngBytes(), update); e != nil || next != revision || next != after.Revision() {
+		t.Fatalf("同一操作应回放原版本 %s %v", next, e)
+	}
+	if _, e := svc.ReplaceFaceEmbedding(t.Context(), tenantID, "face-embedding-user", front, update); e == nil || e.Code != "IDENTITY_CHANGED" {
+		t.Fatal("同一操作不能换图")
+	}
+	if _, e := svc.ReplaceFaceEmbedding(t.Context(), tenantID, "face-embedding-user", pngBytes(), testFaceUpdate(before)); e == nil || e.Code != "IDENTITY_CHANGED" {
+		t.Fatal("新操作不得使用过期版本")
 	}
 	var stored []float32
 	if after.FaceEmbedding == nil || json.Unmarshal([]byte(*after.FaceEmbedding), &stored) != nil {
@@ -57,7 +69,11 @@ func TestReplaceFaceEmbedding(t *testing.T) {
 	if after.DocumentDigest == nil || *after.DocumentDigest != *before.DocumentDigest {
 		t.Fatal("证件绑定不应变化")
 	}
-	if apiErr := svc.ReplaceFaceEmbedding(t.Context(), tenantID, "missing-face-user", pngBytes()); apiErr == nil || apiErr.Code != "IDENTITY_NOT_FOUND" {
+	if _, apiErr := svc.ReplaceFaceEmbedding(t.Context(), tenantID, "missing-face-user", pngBytes(), testFaceUpdate(before)); apiErr == nil || apiErr.Code != "IDENTITY_NOT_FOUND" {
 		t.Fatalf("missing profile: %+v", apiErr)
 	}
+}
+
+func testFaceUpdate(row *domain.IdentityProfile) app.FaceEmbeddingUpdate {
+	return app.FaceEmbeddingUpdate{ProfileID: row.ID, Revision: row.Revision(), OperationID: uuid.New()}
 }

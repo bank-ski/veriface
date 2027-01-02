@@ -95,9 +95,11 @@
 
 ## 3. UDPay 身份认证适配层
 
-- 9 个 `/api/v2/identities/*` 业务端点 + 6 个健康探针路径；
+- 10 个 `/api/v2/identities/*` 业务端点 + 6 个健康探针路径；
 - 静态鉴权：`X-API-Key` 校验 `DEFAULT_API_KEY`，加密作用域固定使用 `DEFAULT_TENANT_ID`；
 - 持久化：全部表位于外部 PostgreSQL `public` schema；原地读写 `public.identity_profiles`（人脸照片 base64、人脸向量明文 JSON），适配层 5 张表由 AutoMigrate / 迁移 Job 维护；
+- 人工送审需要有效回调主机。只有 `prepare` 明确要求送审且 `saved` 得到确认后，采集才返回 `matched=true`。向量写入延迟到人工审批后执行。
+- 审批后调用 `POST /api/v2/identities/face/embedding`，必填 `user_id`、`profile_id`、`profile_revision`、`operation_id` 和 `image`。重试需复用操作号、目标与原图。详见 [OpenAPI](openapi/veriface-udpay.yaml)。
 - 抓拍认证：创建会话时服务端下发一次性多步动作挑战（首项 `straight`，随机动作后均追加 `straight` 回正；默认 5 段、每段 5 帧），采集页启动时通过 `session-exchange` 将 URL 内一次性嵌入令牌轮换为新令牌并在脚本内存中使用，`session-info` 返回 `challenge`，`capture` 提交 `challenge_id`/`nonce` 与按动作排序的 `frames`；
 - 引擎：进程内 `CoreEngine`（`internal/core/face` + `internal/core/ocr/document` + `internal/core/ocr/direction`），不依赖 `face-server`。支持 `document_type`：`passport`、`br_cin`、`br_rg`、`br_cnh`、`national_id`。
 

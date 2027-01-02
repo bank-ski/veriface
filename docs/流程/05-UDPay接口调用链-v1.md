@@ -181,11 +181,16 @@ flowchart TD
     E --> F{"authenticate 或 verify?"}
     F -->|authenticate 且非人工审核 / verify| G["读取档案人脸向量；旧档案解密参考照实时提取并回填 → 双阈值比对"]
     F -->|authenticate 且 face_review_required| G2["跳过人证比对，活体通过送入工审核"]
+    G2 --> K
     G --> I{"判定分支"}
     I -->|authenticate 人证不匹配| J["置 failed_mismatch + 同步 failed 回调 + 写历史"]
     I -->|matched 且配置回调| K["同步 approved(prepare) 回调"]
     K -->|未确认| L["置 completed + IDENTITY_CALLBACK_FAILED + 写历史"]
-    K -->|确认| M["authenticate 非人工审核时 Certify 记录认证状态 + 置 completed + 写历史"]
+    K -->|人工会话未明确送审| L
+    K -->|要求送审| S["同步 approved saved，最多 2 次"]
+    S -->|未确认| L
+    S -->|确认| M["置 completed 并写通过历史"]
+    K -->|自动通过| T["authenticate 非人工审核时 Certify"] --> M
     I -->|matched 无回调 / 其他失败| N["authenticate 通过且非人工审核时 Certify + 置 completed + 写历史"]
 ```
 
@@ -216,10 +221,13 @@ sequenceDiagram
     else 通过且配置回调
         U->>CB: 同步 POST /w/v1/webhooks/face-kyc/approved（prepare）
         CB-->>U: 2xx + {"code":200}
-        U->>P: 非人工审核时 Certify（authenticate）+ completed + 历史
-        opt review_after_enrollment=true
-            U->>CB: 同步 POST /w/v1/webhooks/face-kyc/approved（saved）
+        opt authenticate 且非人工会话
+            U->>P: Certify
         end
+        opt review_after_enrollment=true
+            U->>CB: approved（saved，原图及原档案版本，最多 2 次）
+        end
+        U->>P: 全部所需回调确认后才写通过结果，否则写回调失败结果
     end
     U-->>FE: 200 capture 结果
 ```
