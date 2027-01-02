@@ -392,7 +392,7 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) *domain
 		if apiErr != nil {
 			return apiErr
 		}
-	} else if !domain.BackOptional(businessType) {
+	} else if !portraitOnly && !domain.BackOptional(businessType) {
 		return domain.NewError("IDENTITY_DOCUMENT_BACK_REQUIRED")
 	}
 	multipartDur := msSince(multipartStart)

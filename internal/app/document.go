@@ -67,10 +67,10 @@ func (s *Service) SaveDocument(ctx context.Context, caller *domain.Authenticated
 		}
 	}
 
-	// 正反面同一张图：idswyft 对 br_cnh 保留兼容（老客户端会把正面传两次），
-	// 其余类型一律 422；CPay 以 _DUPLICATE_SIDES 后缀映射为“证件异常”。
+	// 人工补建档以审核结论为准，重复提交的背面不参与建档。
+	// 普通建档仍只兼容 br_cnh 的重复背面。
 	if same, tolerated := domain.SameSides(documentType, front, back); same {
-		if tolerated {
+		if portraitOnly || tolerated {
 			back, backContentType = nil, ""
 		} else {
 			return nil, domain.NewError("IDENTITY_DOCUMENT_DUPLICATE_SIDES")
