@@ -30,7 +30,7 @@ func TestSaveDocumentStoresPortraitAndEmbedding(t *testing.T) {
 	g.engine.documentPortrait = portrait
 	caller := &domain.AuthenticatedCaller{TenantID: uuid.MustParse(g.cfg.DefaultTenantID)}
 	if _, apiErr := svc.SaveDocument(t.Context(), caller, "archive-user", "br_rg", "BR",
-		front, "image/jpeg", back, "image/png", nil, nil, "", ""); apiErr != nil {
+		front, "image/jpeg", back, "image/png", nil, nil, "", "", false, ""); apiErr != nil {
 		t.Fatalf("save document: %+v", apiErr)
 	}
 
@@ -134,7 +134,7 @@ func TestVerifyAndSaveUseSameArchivedImage(t *testing.T) {
 	parsed := uuid.MustParse(verificationID)
 	// 票据绑定的是上传原图：换一份文件复用，摘要对不上。
 	_, apiErr = svc.SaveDocument(t.Context(), caller, "verify-user", "br_rg", "BR",
-		archiveTestJPEG(t, 2500, 1900, 98), "image/jpeg", back, "image/jpeg", &parsed, nil, "", "")
+		archiveTestJPEG(t, 2500, 1900, 98), "image/jpeg", back, "image/jpeg", &parsed, nil, "", "", false, "")
 	if apiErr == nil || apiErr.Code != "IDENTITY_VERIFICATION_INVALID" {
 		t.Fatalf("换文件复用票据应被拒绝：%+v", apiErr)
 	}
@@ -142,7 +142,7 @@ func TestVerifyAndSaveUseSameArchivedImage(t *testing.T) {
 	// 上传同一份原图：建档复用票据，档案保存票据中的人像裁剪图。
 	g.engine.documentPortrait = []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x0A, 0x0B, 0x0C}
 	if _, apiErr = svc.SaveDocument(t.Context(), caller, "verify-user", "br_rg", "BR",
-		front, "image/jpeg", back, "image/jpeg", &parsed, nil, "", ""); apiErr != nil {
+		front, "image/jpeg", back, "image/jpeg", &parsed, nil, "", "", false, ""); apiErr != nil {
 		t.Fatalf("save with verification: %+v", apiErr)
 	}
 	row, err := svc.Repos.Profiles.Find(t.Context(), caller.TenantID, "verify-user")

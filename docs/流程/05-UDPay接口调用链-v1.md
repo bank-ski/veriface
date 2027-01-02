@@ -140,7 +140,7 @@ flowchart TD
     A["业务后端 / 采集页"] --> B["POST /sessions（X-API-Key）"]
     B --> C["parent_origin 同源校验 + callback_host SSRF 校验"]
     C --> D["校验档案状态（authenticate 需已绑证件且未认证 / verify 需已认证）"]
-    D --> E["写 public.embed_sessions（token SHA-256）"]
+    D --> E["写 public.embed_sessions（token SHA-256 + face_review_required）"]
     E --> F["201 embed_url + session"]
 
     A --> X["POST /session-exchange（X-Face-Embed-Token=URL 旧令牌）"]
@@ -179,14 +179,22 @@ flowchart TD
     C --> D["原子消费 challenge 并置 processing"]
     D --> E["CoreEngine.AnalyzeLiveCapture（多步动作复核 + 静默活体 + straight 段嵌入）"]
     E --> F{"authenticate 或 verify?"}
-    F -->|是| G["读取档案人脸向量；旧档案解密参考照实时提取并回填 → 双阈值比对"]
+    F -->|authenticate 且非人工审核 / verify| G["读取档案人脸向量；旧档案解密参考照实时提取并回填 → 双阈值比对"]
+    F -->|authenticate 且 face_review_required| G2["跳过人证比对，活体通过送入工审核"]
+    G2 --> K
     G --> I{"判定分支"}
     I -->|authenticate 人证不匹配| J["置 failed_mismatch + 同步 failed 回调 + 写历史"]
     I -->|matched 且配置回调| K["同步 approved(prepare) 回调"]
     K -->|未确认| L["置 completed + IDENTITY_CALLBACK_FAILED + 写历史"]
-    K -->|确认| M["authenticate 时 Certify 记录认证状态（新档案不保存自拍/抓拍）+ 置 completed + 写历史"]
-    I -->|matched 无回调 / 其他失败| N["authenticate 通过时 Certify + 置 completed + 写历史"]
+    K -->|人工会话未明确送审| L
+    K -->|要求送审| S["同步 approved saved，最多 2 次"]
+    S -->|未确认| L
+    S -->|确认| M["置 completed 并写通过历史"]
+    K -->|自动通过| T["authenticate 非人工审核时 Certify"] --> M
+    I -->|matched 无回调 / 其他失败| N["authenticate 通过且非人工审核时 Certify + 置 completed + 写历史"]
 ```
+
+`face_review_required=true` 的 authenticate 会话在活体通过后跳过人证比对，按 matched 走 approved(prepare/saved) 回调送人工审核，采集阶段不 Certify；人工审核通过后由 `POST /face/embedding` 写入向量并补记认证时间。
 
 ```mermaid
 sequenceDiagram
@@ -201,7 +209,7 @@ sequenceDiagram
     U->>P: 查 embed_sessions + 档案 revision，校验并原子消费 challenge，置 processing
     U->>E: AnalyzeLiveCapture(frames, actions, frames_per_action, action_pass_ratio)
     E-->>U: liveness_passed / action_passed / score / embedding
-    opt authenticate 或 verify
+    opt authenticate（非人工审核）或 verify
         U->>P: 读取档案人脸向量（旧档案无向量时读取参考照并回填人像/向量）
         U->>E: 旧档案 ExtractFaceEmbedding / ExtractFacePortrait
         E-->>U: reference embedding
@@ -213,10 +221,13 @@ sequenceDiagram
     else 通过且配置回调
         U->>CB: 同步 POST /w/v1/webhooks/face-kyc/approved（prepare）
         CB-->>U: 2xx + {"code":200}
-        U->>P: Certify（authenticate）+ completed + 历史
-        opt review_after_enrollment=true
-            U->>CB: 同步 POST /w/v1/webhooks/face-kyc/approved（saved）
+        opt authenticate 且非人工会话
+            U->>P: Certify
         end
+        opt review_after_enrollment=true
+            U->>CB: approved（saved，原图及原档案版本，最多 2 次）
+        end
+        U->>P: 全部所需回调确认后才写通过结果，否则写回调失败结果
     end
     U-->>FE: 200 capture 结果
 ```

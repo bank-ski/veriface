@@ -112,6 +112,7 @@ type EmbedSessionRow struct {
 	// ProfileRevisionUUID 保存 idswyft 档案的 UUID 生命周期版本（直连档案使用）；
 	// 旧 profile_revision 列保留以满足既有库的非空约束。
 	ProfileRevisionUUID      string     `gorm:"column:profile_revision_uuid;type:varchar(36);not null;default:''"`
+	FaceReviewRequired       bool       `gorm:"column:face_review_required;type:boolean;not null;default:false"`
 	Status                   string     `gorm:"column:status;type:varchar(32);not null;default:'active'"`
 	ResultJSON               *string    `gorm:"column:result_json;type:text"`
 	MismatchPhotosEnc        *string    `gorm:"column:mismatch_photos_enc;type:text"`
@@ -140,7 +141,7 @@ func sessionToEntity(row *EmbedSessionRow) *domain.EmbedSession {
 		ID: row.ID, TenantID: row.TenantID, ProfileID: row.ProfileID, UserID: row.UserID,
 		Mode: row.Mode, TokenHash: row.TokenHash, ParentOrigin: row.ParentOrigin,
 		CallbackHost: row.CallbackHost, ProfileRevision: row.ProfileRevision,
-		ProfileRevisionUUID: row.ProfileRevisionUUID, Status: row.Status,
+		ProfileRevisionUUID: row.ProfileRevisionUUID, FaceReviewRequired: row.FaceReviewRequired, Status: row.Status,
 		ResultJSON: row.ResultJSON, MismatchPhotosEnc: row.MismatchPhotosEnc,
 		ChallengeID: row.ChallengeID, ChallengeActions: actions,
 		ChallengeFramesPerAction: row.ChallengeFramesPerAction, ChallengeFrameCount: row.ChallengeFrameCount,
@@ -162,7 +163,7 @@ func sessionFromEntity(session *domain.EmbedSession) *EmbedSessionRow {
 		ID: session.ID, TenantID: session.TenantID, ProfileID: session.ProfileID, UserID: session.UserID,
 		Mode: session.Mode, TokenHash: session.TokenHash, ParentOrigin: session.ParentOrigin,
 		CallbackHost: session.CallbackHost, ProfileRevision: session.ProfileRevision,
-		ProfileRevisionUUID: session.ProfileRevisionUUID, Status: session.Status,
+		ProfileRevisionUUID: session.ProfileRevisionUUID, FaceReviewRequired: session.FaceReviewRequired, Status: session.Status,
 		ResultJSON: session.ResultJSON, MismatchPhotosEnc: session.MismatchPhotosEnc,
 		ChallengeID: session.ChallengeID, ChallengeActions: actions,
 		ChallengeFramesPerAction: session.ChallengeFramesPerAction, ChallengeFrameCount: session.ChallengeFrameCount,

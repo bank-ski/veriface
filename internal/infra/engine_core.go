@@ -212,6 +212,15 @@ func (e *CoreEngine) ExtractDocument(ctx context.Context, documentType, issuingC
 	}, nil
 }
 
+// ExtractPortraitOnly 只执行证件正面人像门禁并提取人像与向量，不调用大模型。
+func (e *CoreEngine) ExtractPortraitOnly(_ context.Context, documentType string, front []byte) (*domain.DocumentExtractionOutcome, error) {
+	embedding, portrait, errCode := e.extractFrontPortrait(documentType, front)
+	if errCode != "" {
+		return &domain.DocumentExtractionOutcome{Success: false, ErrorCode: errCode}, nil
+	}
+	return &domain.DocumentExtractionOutcome{Success: true, FaceEmbedding: embedding, Portrait: portrait}, nil
+}
+
 // extractFrontPortrait 是证件正面人像门禁：正面必须检出清晰人像，否则在调用大模型前打回。
 // 正面照模糊与正反面顺序相反都表现为正面没有清晰人像。
 // 不再依赖 doc-ori 方向归一：原图方向未通过时依次在内存中旋转 90/180/270° 的像素上重试

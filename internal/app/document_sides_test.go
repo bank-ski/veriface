@@ -85,7 +85,7 @@ func TestByteEqualSidesPreserveExistingSemantics(t *testing.T) {
 		t.Fatalf("核验字节相同应返回 422: %v", apiErr)
 	}
 	if _, apiErr := service.SaveDocument(context.Background(), &domain.AuthenticatedCaller{}, "user-1", "br_cin", "BR",
-		img, "image/jpeg", img, "image/jpeg", nil, nil, "", ""); apiErr == nil ||
+		img, "image/jpeg", img, "image/jpeg", nil, nil, "", "", false, ""); apiErr == nil ||
 		apiErr.Code != "IDENTITY_DOCUMENT_DUPLICATE_SIDES" {
 		t.Fatalf("建档字节相同应返回 422: %v", apiErr)
 	}
@@ -133,7 +133,7 @@ func TestSameSourceVariantsNotBlockedInMainFlow(t *testing.T) {
 		t.Fatalf("核验应直接调用引擎并返回字段错误: %v", apiErr)
 	}
 	if _, apiErr := service.SaveDocument(context.Background(), &domain.AuthenticatedCaller{}, "user-1", "br_cin", "BR",
-		front, "image/jpeg", back, "image/jpeg", nil, nil, "", ""); apiErr == nil ||
+		front, "image/jpeg", back, "image/jpeg", nil, nil, "", "", false, ""); apiErr == nil ||
 		apiErr.Code != "IDENTITY_DOCUMENT_FIELDS_UNREADABLE" {
 		t.Fatalf("建档应直接调用引擎并返回字段错误: %v", apiErr)
 	}

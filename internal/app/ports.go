@@ -77,6 +77,8 @@ func (c Config) CallbackTimeoutClamped() time.Duration {
 type Engine interface {
 	ExtractDocument(ctx context.Context, documentType, issuingCountry string,
 		front []byte, frontContentType string, back []byte, backContentType string) (*domain.DocumentExtractionOutcome, error)
+	// ExtractPortraitOnly 只执行证件正面人像门禁与特征提取，不调用大模型（人工审核补建档使用）。
+	ExtractPortraitOnly(ctx context.Context, documentType string, front []byte) (*domain.DocumentExtractionOutcome, error)
 	// ExtractPreview 只读取姓名与 CPF，用于预识别回填；调用大模型前先做正面人像门禁，
 	// 并校验证件是否符合所选国家与证件类型、是否已过期。打回原因通过 ErrorCode 返回。
 	ExtractPreview(ctx context.Context, documentType, issuingCountry string,
@@ -110,13 +112,19 @@ type WebhookDeliveryResult struct {
 	FailureCode           string
 }
 
+// FaceTarget 是采集时的档案快照，供审核后条件更新。
+type FaceTarget struct {
+	ProfileID string
+	Revision  string
+}
+
 // Webhook 是 face-kyc approved/failed 回调投递端口。
 type Webhook interface {
 	// SendApproved 投递 approved 回调（enrollmentPhase 为 prepare/saved/空）。
 	SendApproved(ctx context.Context, callbackHost, userID string,
-		photos []domain.FacePhoto, enrollmentPhase string) WebhookDeliveryResult
+		photos []domain.FacePhoto, enrollmentPhase string, target FaceTarget) WebhookDeliveryResult
 	SendFailed(ctx context.Context, callbackHost, userID, eventID,
-		occurredAt, failureCode string, photos []domain.FacePhoto) WebhookDeliveryResult
+		occurredAt, failureCode string, photos []domain.FacePhoto, target FaceTarget) WebhookDeliveryResult
 }
 
 // ValidatedCallbackHost 是回调主机校验结果。

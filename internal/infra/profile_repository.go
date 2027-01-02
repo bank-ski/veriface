@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"veriface/internal/domain"
 )
@@ -122,15 +123,28 @@ func (r *ProfileRepository) Ensure(ctx context.Context, developerID uuid.UUID, u
 
 // BindDocument 写入证件绑定并轮换生命周期版本；档案只保存证件提取的人脸照片
 // （face_portrait_base64，简单 base64）与人脸向量（face_embedding，明文 JSON 数组），
-// 不再保存证件字段 JSON、证件正面密文、证件正反面完整照片。证件号指纹唯一冲突映射为已录入。
+// 不再保存证件字段 JSON、证件正面密文、证件正反面完整照片。人像或向量为空时写 NULL
+// （人工审核无人像兜底建档）；证件号指纹唯一冲突映射为已录入。
 func (r *ProfileRepository) BindDocument(ctx context.Context, row *domain.IdentityProfile, binding domain.DocumentBinding) (*domain.IdentityProfile, error) {
-	portraitBase64 := base64Std(binding.Portrait)
-	embeddingJSON, err := json.Marshal(binding.Embedding)
-	if err != nil {
-		slog.Error("序列化人脸向量失败", "err", err, "user_id", row.ExternalUserID)
-		return nil, domain.NewError("IDENTITY_UNAVAILABLE")
+	var portraitBase64 *string
+	var portraitValue any
+	if len(binding.Portrait) > 0 {
+		value := base64Std(binding.Portrait)
+		portraitBase64 = &value
+		portraitValue = value
 	}
-	embeddingText := string(embeddingJSON)
+	var embeddingText *string
+	var embeddingValue any
+	if len(binding.Embedding) > 0 {
+		embeddingJSON, err := json.Marshal(binding.Embedding)
+		if err != nil {
+			slog.Error("序列化人脸向量失败", "err", err, "user_id", row.ExternalUserID)
+			return nil, domain.NewError("IDENTITY_UNAVAILABLE")
+		}
+		value := string(embeddingJSON)
+		embeddingText = &value
+		embeddingValue = value
+	}
 
 	// 护照/外国身份证未识别到号码时不写空串，唯一索引与 CHECK 约束只接受 NULL 或合法指纹。
 	var fingerprint *string
@@ -141,8 +155,8 @@ func (r *ProfileRepository) BindDocument(ctx context.Context, row *domain.Identi
 	updates := map[string]any{
 		"document_type": binding.DocumentType, "passport_digest": binding.Digest,
 		"passport_ciphertext": nil, "document_back_ciphertext": nil,
-		"passport_fields_ciphertext": nil, "face_portrait_base64": portraitBase64,
-		"face_embedding":              embeddingText,
+		"passport_fields_ciphertext": nil, "face_portrait_base64": portraitValue,
+		"face_embedding":              embeddingValue,
 		"document_number_fingerprint": fingerprint,
 		"lifecycle_revision":          revision,
 	}
@@ -164,8 +178,8 @@ func (r *ProfileRepository) BindDocument(ctx context.Context, row *domain.Identi
 	row.DocumentFrontCiphertext = nil
 	row.DocumentBackCiphertext = nil
 	row.DocumentFieldsCiphertext = nil
-	row.FacePortraitBase64 = &portraitBase64
-	row.FaceEmbedding = &embeddingText
+	row.FacePortraitBase64 = portraitBase64
+	row.FaceEmbedding = embeddingText
 	row.DocumentNumberFingerprint = fingerprint
 	row.LifecycleRevision = &revision
 	return row, nil
@@ -278,6 +292,36 @@ func (r *ProfileRepository) BackfillFacePortrait(ctx context.Context, row *domai
 	return true, nil
 }
 
+// ReplaceFaceEmbedding 用新的人脸向量替换档案人脸向量，轮换生命周期版本并补记人脸认证时间；
+// 并发解绑或重新建档返回 IDENTITY_CHANGED。
+func (r *ProfileRepository) ReplaceFaceEmbedding(ctx context.Context, row *domain.IdentityProfile, embedding []float32, revision string) error {
+	if len(embedding) == 0 {
+		return domain.NewError("FACE_DEMO_NO_FACE")
+	}
+	encoded, err := json.Marshal(embedding)
+	if err != nil {
+		slog.Error("序列化档案人脸向量失败", "err", err, "user_id", row.ExternalUserID)
+		return domain.NewError("IDENTITY_UNAVAILABLE")
+	}
+	now := time.Now().UTC()
+	result := r.db.WithContext(ctx).Model(&IdentityProfileRow{}).
+		Where("developer_id = ? AND external_user_id = ? AND id = ? AND lifecycle_revision = ? AND passport_digest IS NOT NULL",
+			row.DeveloperID, row.ExternalUserID, row.ID, row.Revision()).
+		Updates(map[string]any{
+			"face_embedding":     string(encoded),
+			"authenticated_at":   gorm.Expr("COALESCE(authenticated_at, ?)", now),
+			"lifecycle_revision": revision,
+		})
+	if result.Error != nil {
+		slog.Error("替换档案人脸向量失败", "err", result.Error, "user_id", row.ExternalUserID)
+		return domain.NewError("IDENTITY_UNAVAILABLE")
+	}
+	if result.RowsAffected == 0 {
+		return domain.NewError("IDENTITY_CHANGED")
+	}
+	return nil
+}
+
 // UnlinkDocument 清空证件绑定并轮换版本（保留人脸绑定）。
 func (r *ProfileRepository) UnlinkDocument(ctx context.Context, developerID uuid.UUID, userID string) error {
 	result := r.db.WithContext(ctx).Model(&IdentityProfileRow{}).
@@ -299,8 +343,9 @@ func (r *ProfileRepository) UnlinkDocument(ctx context.Context, developerID uuid
 }
 
 // UnlinkFace 清空人脸绑定并轮换版本（保留证件绑定）；本来无人脸绑定时不轮换版本。
-func (r *ProfileRepository) UnlinkFace(ctx context.Context, developerID uuid.UUID, userID string) error {
-	result := r.db.WithContext(ctx).Model(&IdentityProfileRow{}).
+func (r *ProfileRepository) UnlinkFace(ctx context.Context, developerID uuid.UUID, userID string) (*domain.IdentityProfile, error) {
+	var target IdentityProfileRow
+	result := r.db.WithContext(ctx).Model(&target).Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}, {Name: "lifecycle_revision"}}}).
 		Where("developer_id = ? AND external_user_id = ? AND (certified_face_ciphertext IS NOT NULL OR authenticated_at IS NOT NULL)", developerID, userID).
 		Updates(map[string]any{
 			"certified_face_ciphertext": nil, "certified_snapshots_ciphertext": nil,
@@ -308,22 +353,22 @@ func (r *ProfileRepository) UnlinkFace(ctx context.Context, developerID uuid.UUI
 		})
 	if result.Error != nil {
 		slog.Error("解除人脸绑定失败", "err", result.Error, "user_id", userID)
-		return domain.NewError("IDENTITY_UNAVAILABLE")
+		return nil, domain.NewError("IDENTITY_UNAVAILABLE")
 	}
 	if result.RowsAffected > 0 {
-		return nil
+		return profileToEntity(&target), nil
 	}
-	var existing struct{ ID uuid.UUID }
-	err := r.db.WithContext(ctx).Model(&IdentityProfileRow{}).Select("id").
-		Where("developer_id = ? AND external_user_id = ?", developerID, userID).Take(&existing).Error
+	// 已解绑时直接返回现有版本，避免丢失回执重试再次轮换。
+	err := r.db.WithContext(ctx).Model(&IdentityProfileRow{}).Select("id", "lifecycle_revision").
+		Where("developer_id = ? AND external_user_id = ?", developerID, userID).Take(&target).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return domain.NewError("IDENTITY_NOT_FOUND")
+		return nil, domain.NewError("IDENTITY_NOT_FOUND")
 	}
 	if err != nil {
 		slog.Error("查询待解除人脸档案失败", "err", err, "user_id", userID)
-		return domain.NewError("IDENTITY_UNAVAILABLE")
+		return nil, domain.NewError("IDENTITY_UNAVAILABLE")
 	}
-	return nil
+	return profileToEntity(&target), nil
 }
 
 // DeleteByUser 物理删除该用户的档案（墓碑由 idswyft 触发器写入；无档案时也成功）。

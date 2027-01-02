@@ -61,7 +61,7 @@ func TestCreateSessionRequiresBoundDocument(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			profiles := &profileRepoStub{row: tc.profile, findErr: tc.findErr}
 			svc.Repos = domain.Repositories{Profiles: profiles, Sessions: sessions}
-			_, _, apiErr := svc.CreateSession(t.Context(), tenantID, "u1", "authenticate", "https://pay.example.com", "")
+			_, _, apiErr := svc.CreateSession(t.Context(), tenantID, "u1", "authenticate", "https://pay.example.com", "", false)
 			if apiErr == nil || apiErr.Code != "IDENTITY_DOCUMENT_REQUIRED" || apiErr.Status != 409 {
 				t.Fatalf("apiErr = %v", apiErr)
 			}
@@ -77,7 +77,7 @@ func TestCreateSessionVerifyRequiresAuthenticatedProfile(t *testing.T) {
 	profiles := &profileRepoStub{findErr: domain.ErrNotFound}
 	sessions := &sessionCreateStub{}
 	svc := testProfileService(profiles, sessions)
-	_, _, apiErr := svc.CreateSession(t.Context(), tenantID, "u1", "verify", "https://pay.example.com", "")
+	_, _, apiErr := svc.CreateSession(t.Context(), tenantID, "u1", "verify", "https://pay.example.com", "", false)
 	if apiErr == nil || apiErr.Code != "IDENTITY_NOT_AUTHENTICATED" || apiErr.Status != 409 {
 		t.Fatalf("apiErr = %v", apiErr)
 	}
@@ -94,7 +94,7 @@ func TestCreateSessionAuthenticateWithBoundDocument(t *testing.T) {
 	}}
 	sessions := &sessionCreateStub{}
 	svc := testProfileService(profiles, sessions)
-	result, token, apiErr := svc.CreateSession(t.Context(), tenantID, "u1", "authenticate", "https://pay.example.com", "")
+	result, token, apiErr := svc.CreateSession(t.Context(), tenantID, "u1", "authenticate", "https://pay.example.com", "", false)
 	if apiErr != nil {
 		t.Fatalf("apiErr = %v", apiErr)
 	}

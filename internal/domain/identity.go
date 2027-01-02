@@ -89,6 +89,7 @@ type EmbedSession struct {
 	ProfileRevision int64
 	// ProfileRevisionUUID 保存档案的 UUID 生命周期版本。
 	ProfileRevisionUUID      string
+	FaceReviewRequired       bool
 	Status                   string
 	ResultJSON               *string
 	MismatchPhotosEnc        *string

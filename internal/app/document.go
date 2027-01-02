@@ -15,23 +15,34 @@ import (
 
 // SaveDocument 复刻 SaveDocumentAsync：HMAC 字段回执校验 → 幂等重放 → 引擎提取 →
 // 过期/号码校验 → 同证件号去重 → 档案 upsert + 历史与幂等快照。
+// portraitOnly 为人工审核补建档专用：尝试正面人像门禁并保存人像裁剪图与向量，
+// 门禁不通过时按无人像兜底建档；跳过证件字段校验与大模型抽取；确认证件号 confirmedDocumentNumber
+// 用于证件号指纹查重。
 func (s *Service) SaveDocument(ctx context.Context, caller *domain.AuthenticatedCaller,
 	userID, documentType, issuingCountry string, front []byte, frontContentType string,
 	back []byte, backContentType string, verificationID, operationID *uuid.UUID, rawOperationID,
-	includeFieldsHeader string) (*ProfileResult, *domain.APIError) {
+	includeFieldsHeader string, portraitOnly bool, confirmedDocumentNumber string) (*ProfileResult, *domain.APIError) {
 	submittedType := documentType
 	documentType, ok := domain.ResolveDocumentType(documentType)
 	if !ok {
 		return nil, domain.NewError("IDENTITY_INVALID")
 	}
-	issuingCountry = strings.ToUpper(strings.TrimSpace(issuingCountry))
-	if apiErr := domain.ValidateDocumentIssuingCountry(documentType, issuingCountry); apiErr != nil {
-		return nil, apiErr
-	}
-	includeFields, apiErr := domain.ValidateFieldsReceipt(s.Config.FaceWebhookKey, caller.RawAPIKey,
-		rawOperationID, userID, submittedType, includeFieldsHeader, front, back, operationID != nil)
-	if apiErr != nil {
-		return nil, apiErr
+	includeFields := false
+	if portraitOnly {
+		if verificationID != nil || strings.TrimSpace(includeFieldsHeader) != "" {
+			return nil, domain.NewError("IDENTITY_INVALID")
+		}
+	} else {
+		issuingCountry = strings.ToUpper(strings.TrimSpace(issuingCountry))
+		if apiErr := domain.ValidateDocumentIssuingCountry(documentType, issuingCountry); apiErr != nil {
+			return nil, apiErr
+		}
+		var apiErr *domain.APIError
+		includeFields, apiErr = domain.ValidateFieldsReceipt(s.Config.FaceWebhookKey, caller.RawAPIKey,
+			rawOperationID, userID, submittedType, includeFieldsHeader, front, back, operationID != nil)
+		if apiErr != nil {
+			return nil, apiErr
+		}
 	}
 
 	if operationID != nil {
@@ -56,10 +67,10 @@ func (s *Service) SaveDocument(ctx context.Context, caller *domain.Authenticated
 		}
 	}
 
-	// 正反面同一张图：idswyft 对 br_cnh 保留兼容（老客户端会把正面传两次），
-	// 其余类型一律 422；CPay 以 _DUPLICATE_SIDES 后缀映射为“证件异常”。
+	// 人工补建档以审核结论为准，重复提交的背面不参与建档。
+	// 普通建档仍只兼容 br_cnh 的重复背面。
 	if same, tolerated := domain.SameSides(documentType, front, back); same {
-		if tolerated {
+		if portraitOnly || tolerated {
 			back, backContentType = nil, ""
 		} else {
 			return nil, domain.NewError("IDENTITY_DOCUMENT_DUPLICATE_SIDES")
@@ -69,11 +80,31 @@ func (s *Service) SaveDocument(ctx context.Context, caller *domain.Authenticated
 	// 识别与人像提取都在归档规格的图上做；档案只保存提取出的人像裁剪图与人脸向量。
 	// HMAC、票据摘要、同图判定与证件摘要仍按上传原图计算。
 	storedFront, storedFrontType := s.archivePhoto(front, frontContentType)
-	storedBack, storedBackType := s.archivePhoto(back, backContentType)
+	var storedBack []byte
+	var storedBackType string
+	if !portraitOnly {
+		storedBack, storedBackType = s.archivePhoto(back, backContentType)
+	}
 
 	var extracted *domain.DocumentExtractionOutcome
 	var verification *domain.IdentityVerification
-	if verificationID != nil {
+	if portraitOnly {
+		outcome, engineErr := s.Engine.ExtractPortraitOnly(ctx, documentType, storedFront)
+		if engineErr != nil {
+			slog.Error("证件人像门禁失败", "err", engineErr, "document_type", documentType, "user_id", userID)
+			return nil, domain.NewError("FACE_DEMO_UNAVAILABLE")
+		}
+		if outcome == nil || !outcome.Success {
+			code := "IDENTITY_DOCUMENT_NO_FACE"
+			if outcome != nil && outcome.ErrorCode != "" {
+				code = outcome.ErrorCode
+			}
+			slog.Info("人工补建档人像门禁未通过，按无人像建档", "code", code, "document_type", documentType, "user_id", userID)
+			extracted = &domain.DocumentExtractionOutcome{Success: true}
+		} else {
+			extracted = outcome
+		}
+	} else if verificationID != nil {
 		loaded, record, apiErr := s.loadVerification(ctx, caller.TenantID, *verificationID, userID, documentType, issuingCountry, front, back, time.Now().UTC())
 		if apiErr != nil {
 			return nil, apiErr
@@ -87,12 +118,25 @@ func (s *Service) SaveDocument(ctx context.Context, caller *domain.Authenticated
 		}
 		extracted = outcome
 	}
-	normalizedDocNumber, apiErr := domain.ValidateDocumentExtraction(documentType, extracted, includeFields)
-	if apiErr != nil {
-		return nil, apiErr
-	}
-	if apiErr := domain.ValidateDocumentPortrait(documentType, extracted); apiErr != nil {
-		return nil, apiErr
+	var normalizedDocNumber string
+	if portraitOnly {
+		if len(extracted.Portrait) > 0 || len(extracted.FaceEmbedding) > 0 {
+			if apiErr := domain.ValidateDocumentPortrait(documentType, extracted); apiErr != nil {
+				return nil, apiErr
+			}
+		}
+		if normalized, ok := domain.NormalizeDocumentNumber(confirmedDocumentNumber); ok {
+			normalizedDocNumber = normalized
+		}
+	} else {
+		var apiErr *domain.APIError
+		normalizedDocNumber, apiErr = domain.ValidateDocumentExtraction(documentType, extracted, includeFields)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		if apiErr := domain.ValidateDocumentPortrait(documentType, extracted); apiErr != nil {
+			return nil, apiErr
+		}
 	}
 	fingerprint := ""
 	if normalizedDocNumber != "" {
@@ -102,18 +146,21 @@ func (s *Service) SaveDocument(ctx context.Context, caller *domain.Authenticated
 	now := time.Now().UTC()
 	docFields := domain.DocumentFields{FullName: strings.TrimSpace(extracted.FullName),
 		DocumentNumber: normalizedDocNumber, CPF: strings.TrimSpace(extracted.CPF)}
-	portraitMime, ok := domain.DetectStoredImageMime(extracted.Portrait)
-	if !ok {
-		portraitMime = "image/jpeg"
+	archivePhotos := []domain.FacePhoto{}
+	if len(extracted.Portrait) > 0 {
+		portraitMime, ok := domain.DetectStoredImageMime(extracted.Portrait)
+		if !ok {
+			portraitMime = "image/jpeg"
+		}
+		archivePhotos = []domain.FacePhoto{
+			{Type: "document_portrait", MimeType: portraitMime, Timestamp: now.UnixMilli(), Base64: base64Std(extracted.Portrait)},
+		}
 	}
 	// 档案只保存证件提取的人像裁剪图与人脸向量，不再保存证件完整照片与认证自拍照。
 	binding := domain.DocumentBinding{
 		DocumentType: documentType, Portrait: extracted.Portrait, Embedding: extracted.FaceEmbedding,
 		Digest:      domain.DocumentDigest(documentType, front, back),
 		Fingerprint: fingerprint, Fields: docFields,
-	}
-	archivePhotos := []domain.FacePhoto{
-		{Type: "document_portrait", MimeType: portraitMime, Timestamp: now.UnixMilli(), Base64: base64Std(extracted.Portrait)},
 	}
 	photosEnc, photosEncErr := s.Crypto.Encrypt(caller.TenantID, string(mustJSON(archivePhotos)))
 	if photosEncErr != nil {

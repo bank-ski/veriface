@@ -13,16 +13,18 @@ import (
 )
 
 // UnlinkFace 复刻 UnlinkFaceAsync：清空人脸绑定并轮换生命周期版本。
-func (s *Service) UnlinkFace(ctx context.Context, tenantID uuid.UUID, userID string) *domain.APIError {
-	if err := s.Repos.Profiles.UnlinkFace(ctx, tenantID, userID); err != nil {
-		return apiError(err, "IDENTITY_UNAVAILABLE")
+func (s *Service) UnlinkFace(ctx context.Context, tenantID uuid.UUID, userID string) (*domain.IdentityProfile, *domain.APIError) {
+	row, err := s.Repos.Profiles.UnlinkFace(ctx, tenantID, userID)
+	if err != nil {
+		return nil, apiError(err, "IDENTITY_UNAVAILABLE")
 	}
-	return nil
+	return row, nil
 }
 
-// CreateSession 复刻 CreateSessionAsync。
+// CreateSession 复刻 CreateSessionAsync；faceReviewRequired 表示证件认证走人工审核，
+// 人脸认证活体通过后直接进入人工审核，不要求档案存在可比对的人像参考。
 func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
-	userID, mode, parentOrigin, callbackHost string) (*CreateSessionResult, string, *domain.APIError) {
+	userID, mode, parentOrigin, callbackHost string, faceReviewRequired bool) (*CreateSessionResult, string, *domain.APIError) {
 	if apiErr := domain.ValidateSessionMode(mode); apiErr != nil {
 		return nil, "", apiErr
 	}
@@ -49,6 +51,9 @@ func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 		normalizedCallbackHost = &validated.NormalizedOrigin
 	}
 
+	if mode == "authenticate" && faceReviewRequired && normalizedCallbackHost == nil {
+		return nil, "", domain.NewError("IDENTITY_CALLBACK_HOST_INVALID")
+	}
 	now := time.Now().UTC()
 	row, findErr := s.Repos.Profiles.Find(ctx, tenantID, userID)
 	switch {
@@ -94,7 +99,7 @@ func (s *Service) CreateSession(ctx context.Context, tenantID uuid.UUID,
 		ID: uuid.New(), TenantID: tenantID, ProfileID: row.ID, UserID: userID,
 		Mode: mode, TokenHash: domain.SHA256HexString(rawToken), ParentOrigin: normalizedParentOrigin,
 		CallbackHost: normalizedCallbackHost, ProfileRevisionUUID: row.Revision(),
-		Status: "active", ChallengeID: "ch_" + challengeID, ChallengeActions: actions,
+		FaceReviewRequired: faceReviewRequired, Status: "active", ChallengeID: "ch_" + challengeID, ChallengeActions: actions,
 		ChallengeFramesPerAction: framesPerAction, ChallengeFrameCount: len(actions) * framesPerAction,
 		ChallengeNonce: challengeNonce, ChallengeExpiresAt: &challengeExpires,
 		ExpiresAt: sessionExpires, CreatedAt: now,

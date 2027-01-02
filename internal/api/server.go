@@ -130,6 +130,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v2/identities/documents/verify", s.withError(s.handleDocumentsVerify))
 	mux.HandleFunc("POST /api/v2/identities/documents/preview", s.withError(s.handleDocumentsPreview))
 	mux.HandleFunc("POST /api/v2/identities/face/unlink", s.withError(s.authJSON(s.handleFaceUnlink)))
+	mux.HandleFunc("POST /api/v2/identities/face/embedding", s.withError(s.handleFaceEmbedding))
 	mux.HandleFunc("POST /api/v2/identities/sessions", s.withError(s.authJSON(s.handleCreateSession)))
 	mux.HandleFunc("POST /api/v2/identities/session-exchange", s.withError(s.handleSessionExchange))
 	mux.HandleFunc("POST /api/v2/identities/session-info", s.withError(s.handleSessionInfo))
@@ -288,6 +289,13 @@ func bodyString(body map[string]any, key string) string {
 	return ""
 }
 
+func bodyBool(body map[string]any, key string) bool {
+	if value, ok := body[key].(bool); ok {
+		return value
+	}
+	return false
+}
+
 func writeJSONStatus(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -355,6 +363,15 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) *domain
 	if apiErr != nil {
 		return apiErr
 	}
+	portraitHeader := strings.TrimSpace(r.Header.Get("X-Identity-Portrait-Only"))
+	portraitOnly := portraitHeader != ""
+	if portraitOnly && !strings.EqualFold(portraitHeader, "true") {
+		return domain.NewError("IDENTITY_INVALID")
+	}
+	if portraitOnly && (strings.TrimSpace(r.Header.Get("X-Identity-Include-Document-Fields")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Identity-Verification-ID")) != "") {
+		return domain.NewError("IDENTITY_INVALID")
+	}
 	userID, apiErr := domain.ValidateUserID(formValue(form, "user_id"))
 	if apiErr != nil {
 		return apiErr
@@ -375,7 +392,7 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) *domain
 		if apiErr != nil {
 			return apiErr
 		}
-	} else if !domain.BackOptional(businessType) {
+	} else if !portraitOnly && !domain.BackOptional(businessType) {
 		return domain.NewError("IDENTITY_DOCUMENT_BACK_REQUIRED")
 	}
 	multipartDur := msSince(multipartStart)
@@ -402,7 +419,8 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) *domain
 	processingStart := time.Now()
 	response, apiErr := s.Service.SaveDocument(r.Context(), caller, userID, documentType, issuingCountry,
 		front, frontType, back, backType, verificationID, operationID,
-		r.Header.Get("X-Identity-Operation-ID"), r.Header.Get("X-Identity-Include-Document-Fields"))
+		r.Header.Get("X-Identity-Operation-ID"), r.Header.Get("X-Identity-Include-Document-Fields"),
+		portraitOnly, formValue(form, "document_number"))
 	if apiErr != nil {
 		return apiErr
 	}
@@ -493,9 +511,53 @@ func (s *Server) handleFaceUnlink(w http.ResponseWriter, r *http.Request, caller
 	if apiErr != nil {
 		return apiErr
 	}
-	if apiErr := s.Service.UnlinkFace(r.Context(), caller.TenantID, userID); apiErr != nil {
+	row, apiErr := s.Service.UnlinkFace(r.Context(), caller.TenantID, userID)
+	if apiErr != nil {
 		return apiErr
 	}
+	w.Header().Set("X-Identity-Profile-ID", row.ID.String())
+	w.Header().Set("X-Identity-Profile-Revision", row.Revision())
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// handleFaceEmbedding 用人脸照片替换档案保存的人脸向量，供人工审核通过后更新人脸参考。
+func (s *Server) handleFaceEmbedding(w http.ResponseWriter, r *http.Request) *domain.APIError {
+	caller, apiErr := s.authenticate(w, r)
+	if apiErr != nil {
+		return apiErr
+	}
+	form, files, apiErr := parseMultipart(w, r)
+	if apiErr != nil {
+		return apiErr
+	}
+	userID, apiErr := domain.ValidateUserID(formValue(form, "user_id"))
+	if apiErr != nil {
+		return apiErr
+	}
+	image, _, apiErr := readImage(files["image"])
+	if apiErr != nil {
+		return apiErr
+	}
+	profileID, err := uuid.Parse(formValue(form, "profile_id"))
+	if err != nil || profileID == uuid.Nil {
+		return domain.NewError("IDENTITY_INVALID")
+	}
+	revision, err := uuid.Parse(formValue(form, "profile_revision"))
+	if err != nil {
+		return domain.NewError("IDENTITY_INVALID")
+	}
+	operationID, err := uuid.Parse(formValue(form, "operation_id"))
+	if err != nil || operationID == uuid.Nil {
+		return domain.NewError("IDENTITY_INVALID")
+	}
+	next, apiErr := s.Service.ReplaceFaceEmbedding(r.Context(), caller.TenantID, userID, image, app.FaceEmbeddingUpdate{
+		ProfileID: profileID, Revision: revision.String(), OperationID: operationID,
+	})
+	if apiErr != nil {
+		return apiErr
+	}
+	w.Header().Set("X-Identity-Profile-Revision", next)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -507,7 +569,8 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request, cal
 	}
 	response, _, apiErr := s.Service.CreateSession(r.Context(), caller.TenantID, userID,
 		strings.TrimSpace(bodyString(body, "mode")),
-		bodyString(body, "parent_origin"), bodyString(body, "callback_host"))
+		bodyString(body, "parent_origin"), bodyString(body, "callback_host"),
+		bodyBool(body, "face_review_required"))
 	if apiErr != nil {
 		return apiErr
 	}
